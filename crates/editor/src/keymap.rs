@@ -208,21 +208,29 @@ impl Keymap {
         Match::None
     }
 
-    /// Keys to show next to a command, preferring those without conditions.
-    pub fn keys_for(&self, command: &str, args: &Value) -> Option<String> {
-        let same = |b: &&Binding| {
-            b.command == command
-                && (b.args == *args || (b.args.is_null() && args.as_object().is_some_and(|m| m.is_empty())))
-        };
-        let found = self.bindings.iter().rev().filter(same);
-        let best = found.min_by_key(|b| b.context.len())?;
+    /// The binding to show next to a command, preferring one without
+    /// conditions.
+    fn best_for(&self, command: &str, args: &Value) -> Option<&Binding> {
+        let empty = |v: &Value| v.is_null() || v.as_object().is_some_and(|m| m.is_empty());
+        let same =
+            |b: &&Binding| b.command == command && (b.args == *args || (empty(&b.args) && empty(args)));
+        let best = self.bindings.iter().rev().filter(same).min_by_key(|b| b.context.len())?;
         // The keys may do something else by now.
         let taken = (self.by_first.get(&best.keys[0])?.iter().rev().map(|&i| &self.bindings[i]))
             .find(|b| b.keys == best.keys && b.context.is_empty());
-        if taken.is_some_and(|t| t.command != command) && best.context.is_empty() {
-            return None;
-        }
-        Some(best.keys.iter().map(Key::label).collect::<Vec<_>>().join(" "))
+        let other = taken.is_some_and(|t| t.command != command) && best.context.is_empty();
+        (!other).then_some(best)
+    }
+
+    pub fn keys_for(&self, command: &str, args: &Value) -> Option<String> {
+        let b = self.best_for(command, args)?;
+        Some(b.keys.iter().map(Key::label).collect::<Vec<_>>().join(" "))
+    }
+
+    /// Like [`Keymap::keys_for`] for menus, which show single keys only.
+    pub fn single_key_for(&self, command: &str, args: &Value) -> Option<&Key> {
+        let b = self.best_for(command, args)?;
+        (b.keys.len() == 1).then(|| &b.keys[0])
     }
 
     pub fn len(&self) -> usize {

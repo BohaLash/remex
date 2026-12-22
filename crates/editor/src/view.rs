@@ -358,7 +358,7 @@ impl View {
                 None => self.build_layout(rope, line),
             });
             let mut cache = self.layouts.borrow_mut();
-            if cache.len() > 1024 {
+            if cache.len() > 4096 {
                 cache.clear();
             }
             cache.insert(key, l.clone());

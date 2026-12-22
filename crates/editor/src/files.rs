@@ -543,7 +543,14 @@ impl App {
     pub fn check_file(&mut self, view: ViewId) {
         let b = self.buffer(view);
         let (Some(path), Some(stamp)) = (&b.file, b.stamp) else { return };
-        let Ok(now) = Stamp::read(path) else { return };
+        let now = Stamp::read(path);
+        let missing = now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if missing != b.missing {
+            self.buffer_mut(view).missing = missing;
+            self.redraw = true;
+        }
+        let Ok(now) = now else { return };
+        let b = self.buffer(view);
         if now == stamp {
             return;
         }

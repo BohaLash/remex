@@ -152,6 +152,8 @@ impl LineLayout {
                 let next_ascii = text.as_bytes().get(i + 1).is_none_or(u8::is_ascii);
                 let (len, width, kind) = match b {
                     b'\t' => (1, tab - x % tab, GlyphKind::Tab),
+                    // Files edited on disk keep the line endings of Windows.
+                    b'\r' if at + i + 1 == range.end => (1, 0.0, GlyphKind::Tab),
                     0..0x20 | 0x7F => (1, em * 6.0, GlyphKind::Control),
                     _ if b < 0x80 && next_ascii => {
                         let w = &mut ascii[b as usize];

@@ -87,6 +87,8 @@ pub trait PluginHost {
 #[derive(Default)]
 pub struct Plugins {
     pub hosts: Vec<Rc<dyn PluginHost>>,
+    /// Shown in the status bar, such as a note about slow plugins.
+    pub status: Option<String>,
 }
 
 impl App {

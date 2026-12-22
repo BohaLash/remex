@@ -113,6 +113,14 @@ pub struct Huge {
     pub cancel: Arc<AtomicBool>,
 }
 
+impl Huge {
+    /// How much of the file was looked through for line breaks, from 0 to 1.
+    pub fn progress(&self) -> f32 {
+        let blocks = self.source.len().div_ceil(self.source.block_size()).max(1);
+        (self.index.len() as f32 / blocks as f32).min(1.0)
+    }
+}
+
 pub struct Buffer {
     pub id: BufferId,
     pub rope: Rope,
@@ -125,6 +133,8 @@ pub struct Buffer {
     pub highlighter: Highlighter,
     pub scratch: bool,
     pub read_only: bool,
+    /// The file was deleted or moved away.
+    pub missing: bool,
     pub huge: Option<Huge>,
     /// Settings that come from the syntax and the project.
     pub settings: Arc<Map>,
@@ -162,6 +172,7 @@ impl Buffer {
             highlighter,
             scratch: false,
             read_only: false,
+            missing: false,
             huge: None,
             settings: Arc::default(),
             change_count: 0,
@@ -416,6 +427,17 @@ impl Buffer {
             Some(f) => f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             None => self.name.clone(),
         }
+    }
+
+    /// What tabs and windows show: text without a name goes by its first line.
+    pub fn title(&self) -> String {
+        let name = self.display_name();
+        if !name.is_empty() {
+            return name;
+        }
+        let end = self.rope.line_end(0).min(200);
+        let first: String = self.rope.text(0..end).trim().chars().take(40).collect();
+        if first.is_empty() { "untitled".into() } else { first }
     }
 }
 

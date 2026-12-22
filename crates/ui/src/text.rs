@@ -12,19 +12,35 @@ use remex_editor::view::region_flags as rf;
 use remex_editor::{App, Region, ViewId, WindowId};
 use remex_text::Rope;
 use remex_theme::{Attrs, Color, ColorScheme, Style};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Things that depend on text and selection and take a while to find.
 #[derive(Default)]
 pub struct ViewCache {
     brackets: Option<(u64, usize, Option<(usize, usize)>)>,
     hunks: Option<(u64, Rc<Vec<Hunk>>)>,
-    minimap: Option<(MinimapKey, Vec<Bar>)>,
+    minimap: Minimap,
 }
 
-type MinimapKey = (u64, usize, usize, bool, usize, String);
+/// Change count, rows, whether the text is highlighted, and the color scheme.
+type MinimapKey = (u64, usize, bool, String);
+
+/// Rows of the minimap that are built together.
+const CHUNK: usize = 64;
+
+/// A picture of the text that is built bit by bit, so that no frame has to
+/// wait for all of it.
+#[derive(Default)]
+struct Minimap {
+    key: MinimapKey,
+    built: Option<Instant>,
+    chunks: HashMap<usize, Vec<Bar>>,
+    /// Chunks that show an older state of the text.
+    stale: HashSet<usize>,
+}
 
 /// Part of a line in the minimap: row, columns, and color.
 #[derive(Clone, Copy)]
@@ -1067,26 +1083,48 @@ fn draw_minimap(
     let first = (top / f64::from(MINI_ROW)) as usize;
     let count = (r.h / MINI_ROW) as usize + 2;
     let done = app.buffer_mut(v).highlighter.is_done();
-    let key: MinimapKey =
-        (app.buffer(v).change_count, first, count, done, app.view(v).row_count(), s.path.clone());
-    let cached = ui.views.entry(v).or_default().minimap.take().filter(|m| m.0 == key);
-    let bars = match cached {
-        Some((_, bars)) => bars,
-        None => {
-            let (bars, complete) = minimap_bars(app, v, s, rope, first, count, r.w / MINI_COLUMN);
-            if !complete {
-                ui.wake_in(Duration::from_millis(50));
-            }
-            bars
+    let key: MinimapKey = (app.buffer(v).change_count, app.view(v).row_count(), done, s.path.clone());
+    let mut map = std::mem::take(&mut ui.views.entry(v).or_default().minimap);
+    if map.key != key {
+        // While someone types the old picture is good enough.
+        const REST: Duration = Duration::from_millis(80);
+        let resting = map.key.3 == key.3 && map.built.is_some_and(|b| b.elapsed() < REST);
+        if resting {
+            ui.wake_in(REST);
+        } else {
+            (map.key, map.built) = (key, Some(Instant::now()));
+            map.stale.extend(map.chunks.keys().copied());
         }
-    };
+    }
+    let wanted = first / CHUNK..(first + count).div_ceil(CHUNK);
+    map.chunks.retain(|c, _| wanted.contains(c));
+    let begin = Instant::now();
+    for c in wanted {
+        if map.chunks.contains_key(&c) && !map.stale.contains(&c) {
+            continue;
+        }
+        if begin.elapsed() > Duration::from_micros(1500) {
+            ui.moving = true;
+            break;
+        }
+        let (bars, complete) = minimap_bars(app, v, s, rope, c * CHUNK, CHUNK, r.w / MINI_COLUMN);
+        map.chunks.insert(c, bars);
+        if complete {
+            map.stale.remove(&c);
+        } else {
+            map.stale.insert(c);
+            ui.wake_in(Duration::from_millis(50));
+        }
+    }
     p.clipped(r, |p| {
         let hover = p.hovered(r) || ui.drags_minimap(v);
         let props = p.props("minimap_control", Attrs::default().with(Attrs::HOVER, hover));
-        let y0 = r.y - (top - first as f64 * f64::from(MINI_ROW)) as f32;
+        let y0 = f64::from(r.y) - top;
         let one = 1.0 / p.scale.min(2.0);
-        for Bar(row, x, w, color) in &bars {
-            let y = y0 + *row as f32 * MINI_ROW;
+        for (chunk, Bar(row, x, w, color)) in
+            map.chunks.iter().flat_map(|(c, b)| b.iter().map(move |b| (*c, b)))
+        {
+            let y = (y0 + (chunk * CHUNK + *row as usize) as f64 * f64::from(MINI_ROW)) as f32;
             p.rect(Rect::new(r.x + x * MINI_COLUMN + 2.0, y, w * MINI_COLUMN, MINI_ROW - one), *color);
         }
         let always = app.view(v).settings.bool("always_show_minimap_viewport", false);
@@ -1095,7 +1133,7 @@ fn draw_minimap(
         let color = props.color("viewport_color").unwrap_or(s.foreground().fade(0.4));
         p.rect(Rect::new(r.x, r.y + view_y as f32, r.w, view_h as f32), color.fade(opacity));
     });
-    ui.views.entry(v).or_default().minimap = Some((key, bars));
+    ui.views.entry(v).or_default().minimap = map;
 }
 
 fn minimap_bars(

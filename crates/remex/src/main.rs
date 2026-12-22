@@ -51,10 +51,9 @@ fn main() -> ExitCode {
 #[cfg(target_os = "macos")]
 fn start(paths: Paths, args: Args) -> ExitCode {
     let (home, request) = (paths.clone(), args.request());
+    let open = args.open.iter().map(|o| o.0.clone()).collect();
     remex_mac::run(remex_mac::Options {
-        paths,
-        bundle: bundle(),
-        fresh: args.fresh,
+        preloaded: remex_editor::preload::start(paths, bundle, open, !args.fresh),
         setup: Box::new(move |app| {
             if !args.fresh {
                 ipc::listen(app, &home);

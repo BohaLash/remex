@@ -20,7 +20,8 @@ use objc2_quartz_core::CATransaction;
 use remex_config::{Settings, Value};
 use remex_editor::app::{ChoiceDone, FileDialog, PathsDone};
 use remex_editor::layout::Measure;
-use remex_editor::prefs::{Bundle, Paths, Prefs};
+use remex_editor::prefs::Prefs;
+use remex_editor::preload::Preloaded;
 use remex_editor::{App, Effect, Platform, WindowId};
 use remex_ui::Ui;
 use std::cell::{Cell, RefCell};
@@ -34,10 +35,8 @@ use std::time::{Duration, Instant};
 
 /// How to start.
 pub struct Options {
-    pub paths: Paths,
-    pub bundle: Bundle,
-    /// Do not restore the last session.
-    pub fresh: bool,
+    /// Comes from [`remex_editor::preload::start`].
+    pub preloaded: Receiver<Preloaded>,
     /// Called before the first window is shown, to open files.
     pub setup: Box<dyn FnOnce(&mut App)>,
 }
@@ -157,6 +156,8 @@ pub fn run(o: Options) {
     let mtm = MainThreadMarker::new().expect("called from the main thread");
     let (tx, device) = channel();
     std::thread::spawn(move || drop(tx.send(Device::new())));
+    // Core Text loads its fonts while AppKit starts.
+    std::thread::spawn(crate::fonts::warm_up);
     let ns = NSApplication::sharedApplication(mtm);
     ns.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     register_defaults();
@@ -164,10 +165,12 @@ pub fn run(o: Options) {
     ns.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     let fonts = Rc::new(Fonts::default());
-    let mut prefs = Prefs::load(o.paths, o.bundle);
+    let mut preloaded = o.preloaded.recv().expect("the thread that loads packages works");
+    let session = preloaded.session.take();
+    let mut prefs = Prefs::from_preloaded(preloaded);
     prefs.dark = system_is_dark();
     let mut app = App::new(prefs, Box::new(Mac { fonts: fonts.clone(), waker: waker() }));
-    let restored = !o.fresh && app.restore_session();
+    let restored = session.is_some_and(|s| app.restore(&s));
     if !restored || app.windows.is_empty() {
         app.new_window();
     }

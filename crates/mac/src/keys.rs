@@ -59,7 +59,9 @@ pub fn press(e: &NSEvent) -> KeyPress {
     let with = if held & mods::SUPER != 0 { Flags::Command } else { Flags::empty() };
     let plain = e.charactersByApplyingModifiers(with).map_or(String::new(), |s| s.to_string());
     let c = plain.chars().next();
-    let name = c.and_then(special).unwrap_or_else(|| {
+    // Layouts give arrows and the like as control characters.
+    let raw = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+    let name = raw.and_then(special).unwrap_or_else(|| {
         let shortcut = held & (mods::SUPER | mods::CTRL | mods::ALT) != 0;
         match c {
             Some(c) if shortcut && !c.is_ascii() => US

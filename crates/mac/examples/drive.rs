@@ -1,0 +1,176 @@
+//! Checks the whole way of input: posts native events to a real window and
+//! looks at what the editor made of them. Needs a screen.
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Flags, NSEventType};
+    use objc2_foundation::{NSPoint, NSString};
+    use remex_editor::app::Handle;
+    use remex_editor::prefs::{Bundle, Paths};
+    use remex_editor::{App, preload};
+    use std::path::Path;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    /// Posts a key as the keyboard would.
+    fn key(text: &str, plain: &str, code: u16, flags: Flags) {
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let Some(w) = app.keyWindow() else { panic!("no window has the keyboard") };
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind,
+                NSPoint::ZERO,
+                flags,
+                0.0,
+                w.windowNumber(),
+                None,
+                &NSString::from_str(text),
+                &NSString::from_str(plain),
+                false,
+                code,
+            );
+            app.postEvent_atStart(&e.unwrap(), false);
+        }
+    }
+
+    fn click(x: f64, y: f64, clicks: isize, flags: Flags) {
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let w = app.keyWindow().unwrap();
+        let height = w.contentView().unwrap().bounds().size.height;
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                NSPoint::new(x, height - y),
+                flags,
+                0.0,
+                w.windowNumber(),
+                None,
+                0,
+                clicks,
+                1.0,
+            );
+            app.postEvent_atStart(&e.unwrap(), false);
+        }
+    }
+
+    struct Driver(Handle);
+
+    impl Driver {
+        fn get<T: Send + 'static>(&self, f: impl FnOnce(&mut App) -> T + Send + 'static) -> T {
+            let (tx, rx) = channel();
+            self.0.post(move |app| drop(tx.send(f(app))));
+            rx.recv_timeout(Duration::from_secs(5)).expect("the editor answers")
+        }
+
+        /// Does something on the main thread, and waits until it had effect.
+        fn act(&self, f: impl FnOnce() + Send + 'static) {
+            self.get(|_| f());
+            std::thread::sleep(Duration::from_millis(60));
+        }
+
+        fn shown(&self) -> String {
+            self.get(|app| {
+                let Some(v) = app.focused_view() else { return "no view".into() };
+                let mut text = app.text(v);
+                for r in app.view(v).selection.iter().rev() {
+                    text.insert(r.end(), if r.is_empty() { '|' } else { '»' });
+                    if !r.is_empty() {
+                        text.insert(r.begin(), '«');
+                    }
+                }
+                text
+            })
+        }
+
+        fn expect(&self, what: &str, text: &str) {
+            let shown = self.shown();
+            let ok = shown == text;
+            println!(
+                "{} {what}{}",
+                if ok { "ok  " } else { "FAIL" },
+                if ok { String::new() } else { format!(": {shown:?} instead of {text:?}") }
+            );
+        }
+    }
+
+    fn script(d: &Driver) {
+        while d.get(|app| app.focused_view().is_none() && app.windows.is_empty()) {}
+        std::thread::sleep(Duration::from_millis(500));
+        let none = Flags::empty();
+        for (c, code) in [("a", 0), ("b", 11), (" ", 49), ("c", 8)] {
+            d.act(move || key(c, c, code, none));
+        }
+        d.expect("typing", "ab c|");
+        d.act(move || key("(", "(", 25, Flags::Shift));
+        d.expect("brackets are closed", "ab c(|)");
+        d.act(move || key("\u{7f}", "\u{7f}", 51, none));
+        d.expect("backspace", "ab c|");
+        d.act(move || key("\u{F702}", "\u{F702}", 123, Flags::Option | Flags::Function | Flags::NumericPad));
+        d.expect("option with an arrow", "ab |c");
+        d.act(|| key("a", "a", 0, Flags::Command));
+        d.expect("command with a letter", "«ab c»");
+        d.act(move || key("\u{F703}", "\u{F703}", 124, Flags::Function | Flags::NumericPad));
+        d.act(move || key("\u{F702}", "\u{F702}", 123, Flags::Shift | Flags::Function | Flags::NumericPad));
+        d.act(move || key("d", "d", 2, none));
+        d.expect("typing over a selection", "ab d|");
+        d.act(|| key("z", "z", 6, Flags::Command));
+        d.expect("undo", "ab «c»");
+        d.act(|| key("\u{1}", "a", 0, Flags::Control));
+        d.expect("control with a letter", "|ab c");
+        d.act(move || click(120.0, 40.0, 2, none));
+        d.expect("double click", "ab «c»");
+        d.act(|| key("P", "p", 35, Flags::Command | Flags::Shift));
+        let open = d.get(|app| app.windows[0].overlay.is_some());
+        println!("{} command palette", if open { "ok  " } else { "FAIL" });
+        d.act(move || key("\u{1b}", "\u{1b}", 53, none));
+        let open = d.get(|app| app.windows[0].overlay.is_some());
+        println!("{} escape", if open { "FAIL" } else { "ok  " });
+        d.act(|| key("a", "a", 0, Flags::Command));
+        let begin = Instant::now();
+        for _ in 0..200 {
+            d.get(move |_| key("x", "x", 7, none));
+        }
+        while d.get(|app| app.focused_view().map_or(0, |v| app.buffer(v).rope.len())) < 200 {}
+        println!("200 letters in {:?}", begin.elapsed());
+        d.act(|| key("n", "n", 45, Flags::Command | Flags::Shift));
+        println!("{} new window", if d.get(|app| app.windows.len()) == 2 { "ok  " } else { "FAIL" });
+        d.act(|| key("w", "w", 13, Flags::Command | Flags::Shift));
+        std::thread::sleep(Duration::from_millis(200));
+        println!("{} close window", if d.get(|app| app.windows.len()) == 1 { "ok  " } else { "FAIL" });
+        // The editor asks before it closes unsaved text, or keeps it.
+        d.act(|| key("q", "q", 12, Flags::Command));
+        std::thread::sleep(Duration::from_millis(1500));
+        println!("FAIL quit");
+        std::process::exit(1);
+    }
+
+    pub fn main() {
+        let home = std::env::temp_dir().join(format!("remex-drive-{}", std::process::id()));
+        let packages = home.join("Packages");
+        std::fs::create_dir_all(packages.join("User")).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+        for dir in ["vendor", "core"] {
+            for e in std::fs::read_dir(root.join(dir)).unwrap().flatten().filter(|e| e.path().is_dir()) {
+                std::os::unix::fs::symlink(e.path().canonicalize().unwrap(), packages.join(e.file_name()))
+                    .unwrap();
+            }
+        }
+        remex_mac::run(remex_mac::Options {
+            preloaded: preload::start(Paths { root: home }, Bundle::default, vec![], false),
+            setup: Box::new(|app| {
+                let d = Driver(app.handle());
+                app.new_file(app.windows[0].id);
+                std::thread::spawn(move || script(&d));
+            }),
+        });
+    }
+}

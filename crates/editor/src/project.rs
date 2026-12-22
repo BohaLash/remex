@@ -10,6 +10,9 @@ use remex_config::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// Unsaved text up to this size is kept in the session.
+/// Name of the file with the last session, in the local folder.
+pub const SESSION: &str = "Session.remex_session";
+
 const MAX_UNSAVED: usize = 32 << 20;
 
 fn text_list(v: Option<&Value>) -> Vec<String> {
@@ -166,17 +169,19 @@ impl App {
     pub fn save_session(&self) -> std::io::Result<()> {
         let dir = self.prefs.paths.local();
         std::fs::create_dir_all(&dir)?;
-        let (file, temp) = (dir.join("Session.remex_session"), dir.join("Session.tmp"));
+        let (file, temp) = (dir.join(SESSION), dir.join("Session.tmp"));
         std::fs::write(&temp, json::to_string(&self.session()))?;
         std::fs::rename(temp, file)
     }
 
     /// Opens the windows of the last session. Returns whether there were any.
     pub fn restore_session(&mut self) -> bool {
-        let file = self.prefs.paths.local().join("Session.remex_session");
-        let Some(v) = std::fs::read_to_string(file).ok().and_then(|t| json::parse(&t).ok()) else {
-            return false;
-        };
+        let file = self.prefs.paths.local().join(SESSION);
+        let v = std::fs::read_to_string(file).ok().and_then(|t| json::parse(&t).ok());
+        v.is_some_and(|v| self.restore(&v))
+    }
+
+    pub fn restore(&mut self, v: &Value) -> bool {
         self.recent_files = paths(v.get("recent_files"));
         self.recent_projects = paths(v.get("recent_projects"));
         for (k, list) in v.get("histories").and_then(Value::as_object).iter().flat_map(|m| m.iter()) {

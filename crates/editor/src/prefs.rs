@@ -114,6 +114,34 @@ impl Prefs {
         }
     }
 
+    pub(crate) fn into_preloaded(self, session: Option<Value>) -> crate::preload::Preloaded {
+        crate::preload::Preloaded {
+            paths: self.paths,
+            bundle: self.bundle,
+            packages: self.packages,
+            syntaxes: self.syntaxes,
+            keymap: self.keymap,
+            files: self.files.into_inner(),
+            session,
+        }
+    }
+
+    pub fn from_preloaded(p: crate::preload::Preloaded) -> Prefs {
+        Prefs {
+            paths: p.paths,
+            bundle: p.bundle,
+            packages: p.packages,
+            syntaxes: p.syntaxes,
+            metadata: Arc::default(),
+            keymap: p.keymap,
+            files: RefCell::new(p.files),
+            schemes: RefCell::default(),
+            themes: RefCell::default(),
+            dark: false,
+            errors: RefCell::default(),
+        }
+    }
+
     /// All files of a name merged, in package order.
     pub fn settings_file(&self, name: &str) -> Arc<Map> {
         if let Some(m) = self.files.borrow().get(name) {

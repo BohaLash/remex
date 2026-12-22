@@ -28,6 +28,7 @@ pub mod metadata;
 pub mod motion;
 pub mod plugin;
 pub mod prefs;
+pub mod preload;
 pub mod project;
 pub mod quick;
 pub mod region;

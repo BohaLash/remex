@@ -149,6 +149,20 @@ impl Font {
     }
 }
 
+/// Draws a few letters and throws them away, so that Core Text has its caches
+/// ready when the first window needs them.
+pub fn warm_up() {
+    let f = Fonts::default();
+    for (family, bold, italic) in
+        [("monospace", false, false), ("", false, false), ("", true, false), ("monospace", false, true)]
+    {
+        let id = f.font(&FontSpec { family: family.into(), size: 12.0, bold, italic });
+        for c in ["a", "M", "1", "/"] {
+            f.glyph(id, c, 2.0, 0);
+        }
+    }
+}
+
 impl Fonts {
     fn get(&self, id: FontId) -> Rc<Font> {
         self.fonts.borrow()[id.0 as usize].clone()

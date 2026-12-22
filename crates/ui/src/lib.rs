@@ -12,4 +12,5 @@ mod text;
 mod ui;
 
 pub use scene::{Backend, FontId, FontMetrics, FontSpec, Instance, Rect, Scene, Sprite};
+pub use text::mono_family;
 pub use ui::{Button, Cursor, Ui};

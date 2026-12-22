@@ -119,7 +119,7 @@ pub struct Sprite {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSpec {
-    /// Empty for the font of the system.
+    /// Empty for the font of the system, `monospace` for its monospaced one.
     pub family: String,
     pub size: f32,
     pub bold: bool,

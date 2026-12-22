@@ -3,7 +3,7 @@
 use crate::paint::{self, Painter};
 use crate::scene::{FontId, FontSpec, Rect};
 use crate::ui::{Target, Ui};
-use remex_config::Value;
+use remex_config::{Settings, Value};
 use remex_editor::cmd_diff::{self, Hunk};
 use remex_editor::find::{FindFlags, Finder};
 use remex_editor::highlight::LineSpans;
@@ -38,7 +38,7 @@ pub struct Fonts {
 impl Fonts {
     pub fn new(p: &Painter, app: &App, v: ViewId) -> Fonts {
         let s = &app.view(v).settings;
-        let family = s.str("font_face").unwrap_or("").to_owned();
+        let family = mono_family(s);
         let size = s.float("font_size", 12.0) as f32;
         let options = s.strings("font_options");
         let has = |o: &str| options.iter().any(|x| x == o);
@@ -69,6 +69,11 @@ pub struct Look {
     pub filled: bool,
 }
 
+/// Views without a font of their own use the monospaced one of the system.
+pub fn mono_family(s: &Settings) -> String {
+    s.str("font_face").filter(|f| !f.is_empty()).unwrap_or("monospace").to_owned()
+}
+
 /// The color scheme of a view. Inputs may have one that fits the theme.
 pub fn scheme_of(app: &App, v: ViewId) -> Rc<ColorScheme> {
     let view = app.view(v);
@@ -84,6 +89,10 @@ pub fn scheme_of(app: &App, v: ViewId) -> Rc<ColorScheme> {
     }
     app.prefs.scheme(&view.settings)
 }
+
+/// The line before the first one: no position is inside.
+#[allow(clippy::reversed_empty_ranges)]
+const NOWHERE: Range<usize> = usize::MAX..0;
 
 /// Colors of a line while going through it.
 struct Colors<'a> {
@@ -107,7 +116,7 @@ impl<'a> Colors<'a> {
             v,
             scheme,
             rope,
-            line: usize::MAX..0,
+            line: NOWHERE,
             spans: None,
             next: 0,
             until: 0,

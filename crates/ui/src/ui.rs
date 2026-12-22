@@ -161,6 +161,7 @@ pub struct Ui {
     last_click: Option<(Instant, f32, f32)>,
     /// Where the groups of tabs are drawn.
     pub(crate) content: Rect,
+    title_color: Color,
 }
 
 impl Ui {
@@ -189,7 +190,22 @@ impl Ui {
             covers: vec![],
             last_click: None,
             content: Rect::default(),
+            title_color: Color::BLACK,
         }
+    }
+
+    /// Does something move by itself right now?
+    pub fn is_moving(&self) -> bool {
+        self.moving
+    }
+
+    pub fn mouse_position(&self) -> Option<(f32, f32)> {
+        self.mouse
+    }
+
+    /// The color for the title bar of the window.
+    pub fn title_color(&self) -> Color {
+        self.title_color
     }
 
     pub(crate) fn hit(&mut self, r: Rect, t: Target) {
@@ -278,6 +294,11 @@ impl Ui {
             p.mouse = None;
         }
         p.scene.background = scheme.background();
+        let tabs = p.props("tabset_control", brightness);
+        let tint = |l: &remex_theme::Layer| l.tint.filter(|_| l.texture.is_none() && l.opacity.target > 0.9);
+        let title = p.props("title_bar", brightness);
+        let title = title.color("bg").or_else(|| tabs.layers.iter().rev().find_map(tint));
+        self.title_color = title.unwrap_or(scheme.background());
         p.node("edit_window", brightness, 0, all, |p, _| {
             let mut r = all;
             let (status, side, free) = app.window(self.window).map_or((true, false, false), |w| {

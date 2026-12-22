@@ -75,6 +75,8 @@ pub fn field(ui: &mut Ui, p: &mut Painter, app: &mut App, name: &str, r: Rect, h
     let attrs = Attrs::default().with(Attrs::FOCUSED, focused);
     let h = app.view(v).line_height();
     let empty = app.buffer(v).rope.is_empty();
+    // Themes may tint the field with the background of its own scheme.
+    let before = std::mem::replace(&mut p.scheme_background, text::scheme_of(app, v).background());
     p.node("text_line_control", attrs, v.0, r, |p, props| {
         if let Some(c) = props.color("border_color") {
             p.outline(r, c, props.num("corner_radius").unwrap_or(4.0), 1.0);
@@ -88,6 +90,7 @@ pub fn field(ui: &mut Ui, p: &mut Painter, app: &mut App, name: &str, r: Rect, h
         }
         text::draw(ui, p, app, ui.window, v, inner, Look { focused, ..Look::default() });
     });
+    p.scheme_background = before;
     // The margins around the text belong to the field as well.
     ui.hits.insert(ui.hits.len() - 1, (r, Target::Text(v)));
 }

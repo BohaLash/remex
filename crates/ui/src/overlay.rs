@@ -143,6 +143,8 @@ fn label_colors(p: &Painter, props: &Props, selected: bool) -> [Color; 2] {
 fn input_field(ui: &mut Ui, p: &mut Painter, app: &mut App, v: remex_editor::ViewId, r: Rect, hint: &str) {
     let h = app.view(v).line_height();
     let empty = app.buffer(v).rope.is_empty();
+    // Themes may tint the field with the background of its own scheme.
+    let before = std::mem::replace(&mut p.scheme_background, text::scheme_of(app, v).background());
     p.node("text_line_control", Attrs::FOCUSED, v.0, r, |p, props| {
         if let Some(c) = props.color("border_color") {
             p.outline(r, c, props.num("corner_radius").unwrap_or(4.0), 1.0);
@@ -156,11 +158,15 @@ fn input_field(ui: &mut Ui, p: &mut Painter, app: &mut App, v: remex_editor::Vie
         }
         text::draw(ui, p, app, ui.window, v, inner, text::Look { focused: true, ..Default::default() });
     });
+    p.scheme_background = before;
 }
 
 /// The small colored letter for functions, types and so on.
 fn kind(p: &mut Painter, k: Kind, r: Rect) {
     let (class, letter) = k.style();
+    if letter.is_empty() {
+        return;
+    }
     let class: &'static str = match class {
         "kind_keyword" => "kind_container kind_keyword",
         "kind_type" => "kind_container kind_type",
@@ -173,9 +179,6 @@ fn kind(p: &mut Painter, k: Kind, r: Rect) {
         _ => "kind_container kind_ambiguous",
     };
     p.node(class, Attrs::default(), 0, r, |p, _| {
-        if letter.is_empty() {
-            return;
-        }
         let label = p.props("kind_label", Attrs::default());
         let font = p.backend.font(&FontSpec {
             family: String::new(),
@@ -288,7 +291,7 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     let Some(place) = ui.position_rect(app, v, at) else { return };
     let scheme = text::scheme_of(app, v);
     let settings = app.view(v).settings.clone();
-    let mono = settings.str("font_face").unwrap_or("").to_owned();
+    let mono = text::mono_family(&settings);
     let size = settings.float("font_size", 12.0) as f32;
     let doc = html::layout(p, &source, &scheme, &mono, size, width - 20.0);
     let (w, h) = (doc.width + 20.0, (doc.height + 12.0).min(height.max(60.0)));

@@ -55,6 +55,13 @@ define_class!(
             true
         }
 
+        // Tabs in the title bar are dragged themselves. `press` moves the
+        // window from the free places.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             true
@@ -445,7 +452,17 @@ impl RemexView {
     fn press(&self, e: &NSEvent, button: Button) {
         let (at, clicks) = (self.at(e), e.clickCount().max(1) as usize);
         let held = keys::modifiers(e.modifierFlags());
-        self.ui(|app, ui| ui.mouse_down(app, at, button, clicks, held));
+        let (mut title, mut plain) = (false, false);
+        self.ui(|app, ui| {
+            (title, plain) = (ui.is_title_bar(at), ui.is_plain_title_bar(at));
+            ui.mouse_down(app, at, button, clicks, held);
+        });
+        let Some(w) = self.window().filter(|_| title && button == Button::Left) else { return };
+        match clicks {
+            1 => w.performWindowDragWithEvent(e),
+            2 if plain => shell::title_bar_clicked_twice(&w),
+            _ => {}
+        }
     }
 
     fn moved(&self, e: &NSEvent) {

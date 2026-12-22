@@ -387,3 +387,25 @@ fn an_empty_window_says_what_to_do() {
     s.t.open("", "text");
     assert!(!s.sees("Create"));
 }
+
+#[test]
+fn tabs_share_the_title_bar() {
+    let mut s = Screen::new("ui-title");
+    s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = false;
+    s.ui.title_bar = (28.0, 80.0);
+    let file = s.t.file("tab.txt", "text");
+    s.t.app.open_file(s.t.w, &file, Default::default());
+    s.t.settle();
+    // The tab is next to the buttons, and the text below follows at once.
+    let (x, y) = s.find("tab.txt");
+    assert!((80.0..110.0).contains(&x) && y < 28.0);
+    assert!(s.find("text").1 < 28.0 + 25.0);
+    assert!(!s.ui.is_title_bar((x, y)) && s.ui.is_title_bar((900.0, y)) && !s.ui.is_title_bar((900.0, 40.0)));
+    // The side bar starts below the buttons, and tabs need no gap then.
+    let w = s.t.app.window_mut(s.t.w).unwrap();
+    (w.side_bar_visible, w.side_bar_width) = (true, 200.0);
+    assert!(s.find("FOLDERS").1 > 28.0 && (200.0..230.0).contains(&s.find("tab.txt").0));
+    assert!(s.ui.is_plain_title_bar((120.0, 10.0)));
+    s.t.app.window_mut(s.t.w).unwrap().tabs_visible = false;
+    assert!(s.find("text").1 > 28.0 && s.ui.is_plain_title_bar((900.0, 10.0)));
+}

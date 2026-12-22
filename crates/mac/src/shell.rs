@@ -374,6 +374,7 @@ impl Shell {
         }
         w.dirty = false;
         w.ui.key = !w.shown || w.ns.isKeyWindow();
+        w.ui.title_bar = title_bar(&w.ns);
         let next = w.ui.draw(app, &**fonts);
         w.due = next.map(|d| Instant::now() + d);
         let layer = &w.view.ivars().layer;
@@ -455,7 +456,10 @@ impl Win {
             (None, Some(p)) => p,
             (None, None) => "Remex".into(),
         };
-        let file = view.and_then(|v| app.buffer(v).file.clone());
+        // Tabs take the place of the title and its icon. The title is still in
+        // the Window menu.
+        let tabs = window.has_tab_bar() && self.ui.title_bar.0 > 0.0;
+        let file = view.filter(|_| !tabs).and_then(|v| app.buffer(v).file.clone());
         let dirty = view.is_some_and(|v| app.buffer(v).is_dirty() && !app.buffer(v).scratch);
         let new = (title, file, dirty);
         if new != self.title {
@@ -464,6 +468,10 @@ impl Win {
             self.ns.setRepresentedURL(url.as_deref());
             self.ns.setDocumentEdited(new.2);
             self.title = new;
+        }
+        let title = if tabs { NSWindowTitleVisibility::Hidden } else { NSWindowTitleVisibility::Visible };
+        if self.ns.titleVisibility() != title {
+            self.ns.setTitleVisibility(title);
         }
         let c = self.ui.title_color();
         let color = [c.r, c.g, c.b, c.a];
@@ -575,7 +583,8 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
-        | NSWindowStyleMask::Resizable;
+        | NSWindowStyleMask::Resizable
+        | NSWindowStyleMask::FullSizeContentView;
     let screen = NSScreen::mainScreen(mtm).map_or(NSRect::ZERO, |s| s.visibleFrame());
     let (w, h) = (1100.0f64.min(screen.size.width * 0.8), 760.0f64.min(screen.size.height * 0.85));
     let middle = NSPoint::new(
@@ -940,6 +949,31 @@ fn on_window(ns: &NSWindow, f: impl FnOnce(&mut Shell, WindowId)) {
 fn on_notification(n: &NSNotification, f: impl FnOnce(&mut Shell, WindowId)) {
     if let Some(w) = n.object().and_then(|o| o.downcast::<NSWindow>().ok()) {
         on_window(&w, f);
+    }
+}
+
+/// Height of the title bar, and where the buttons in it end. Both are zero in
+/// full screen.
+fn title_bar(w: &NSWindow) -> (f32, f32) {
+    if w.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return (0.0, 0.0);
+    }
+    let height = w.frame().size.height - w.contentLayoutRect().size.height;
+    let end = w.standardWindowButton(NSWindowButton::ZoomButton).map_or(0.0, |b| {
+        let r = b.convertRect_toView(b.bounds(), None);
+        r.origin.x + r.size.width + 12.0
+    });
+    (height as f32, end as f32)
+}
+
+/// Does what the system settings say for a double click on a title bar.
+pub fn title_bar_clicked_twice(w: &NSWindow) {
+    let key = ns_string!("AppleActionOnDoubleClick");
+    let action = NSUserDefaults::standardUserDefaults().stringForKey(key).map(|s| s.to_string());
+    match action.as_deref() {
+        Some("Minimize") => w.performMiniaturize(None),
+        Some("None") => {}
+        _ => w.performZoom(None),
     }
 }
 

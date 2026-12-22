@@ -25,7 +25,7 @@ fn button_size(props: &Props, default: f32) -> (f32, f32) {
 pub fn groups(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
     let Some(w) = app.window(ui.window) else { return };
     let (layout, count) = (w.layout.clone(), w.groups.len());
-    let show_tabs = w.tabs_visible && !w.distraction_free;
+    let show_tabs = w.has_tab_bar();
     ui.tab_scroll.resize(count, 0.0);
     ui.tab_shown.resize(count, None);
     let at = |list: &[f32], i: usize| list.get(i).copied().unwrap_or(1.0);
@@ -35,7 +35,7 @@ pub fn groups(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
         let right = (r.x + at(&layout.cols, cell[2]) * r.w).round();
         let bottom = (r.y + at(&layout.rows, cell[3]) * r.h).round();
         let c = Rect::new(x, y, right - x, bottom - y);
-        p.clipped(c, |p| group(ui, p, app, g, c, show_tabs));
+        p.clipped(c, |p| group(ui, p, app, g, c, show_tabs, y == r.y));
     }
     let props = p.props("grid_layout_control", Attrs::default());
     let color = props.color("border_color").unwrap_or(Color::BLACK.with_alpha(0.3));
@@ -57,7 +57,7 @@ pub fn groups(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
     }
 }
 
-fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, show_tabs: bool) {
+fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, show_tabs: bool, top: bool) {
     let window = app.window(ui.window).expect("checked by the caller");
     let group = window.groups[g].clone();
     let is_active = window.active_group == g;
@@ -68,8 +68,11 @@ fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, sho
     if show_tabs {
         let props = p.props("tabset_control", Attrs::default());
         let height = props.num("tab_height").unwrap_or(30.0) + props.margin("content_margin")[1].min(8.0);
-        let strip = r.cut_top(height);
-        tabs(ui, p, app, g, strip, is_active);
+        // At the top the tabs are in the title bar, however tall the theme
+        // wants them, next to the buttons of the window.
+        let (title, buttons) = if top { ui.title_bar } else { (0.0, 0.0) };
+        let strip = r.cut_top(if title > 0.0 { title } else { height });
+        tabs(ui, p, app, g, strip, is_active, (buttons - strip.x).max(0.0));
     }
     let mut shown: Vec<ViewId> =
         group.tabs.iter().chain(&group.transient).copied().filter(|v| group.selected.contains(v)).collect();
@@ -136,7 +139,7 @@ fn welcome(p: &mut Painter, app: &App, r: Rect) {
     }
 }
 
-fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_active: bool) {
+fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_active: bool, lead: f32) {
     ui.hit(r, Target::Tabs(g));
     let window = app.window(ui.window).expect("checked by the caller");
     let group = window.groups[g].clone();
@@ -149,7 +152,9 @@ fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_activ
         let widest = set.num("tab_width").unwrap_or(200.0);
         let narrowest = set.num("tab_min_width").unwrap_or(60.0);
         let [left, top, ..] = set.margin("content_margin");
-        let strip = r.inset([left, top.min(8.0), 0.0, 0.0]);
+        // Some room always stays free to move the window.
+        let free = if ui.title_bar.0 > 0.0 && r.y < ui.title_bar.0 { 32.0 } else { 0.0 };
+        let strip = r.inset([left.max(lead), top.min(8.0), free, 0.0]);
         // Sizes first: a tab is as wide as its name if there is room.
         let sample = p.props("tab_control", Attrs::default());
         let margin = sample.margin("content_margin");
@@ -214,7 +219,8 @@ fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_activ
                     .with(Attrs::RIGHT_OF_HOVER, hovered.is_some_and(|h| h + 1 == i));
                 let place = places[i];
                 let missing = b.file.as_ref().is_some_and(|_| b.missing);
-                ui.hit(place.inset([overlap / 2.0, 0.0, overlap / 2.0, 0.0]), Target::Tab(g, v));
+                let area = place.inset([overlap / 2.0, 0.0, overlap / 2.0, 0.0]).intersect(&strip);
+                ui.hit(area, Target::Tab(g, v));
                 let before = p.scheme_background;
                 p.scheme_background = text::scheme_of(app, v).background();
                 p.node("tab_control", attrs, v.0, place, |p, props| {
@@ -232,7 +238,7 @@ fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_activ
                             let a = Attrs::default().with(Attrs::HOVER, over);
                             p.icon("tab_close_button", a, 1, c, paint::cross);
                         }
-                        ui.hit(c, Target::TabClose(v));
+                        ui.hit(c.intersect(&strip), Target::TabClose(v));
                     }
                     let a = Attrs::default().with(Attrs::TRANSIENT, transient).with(Attrs::DELETED, missing);
                     let label = p.props("tab_label", a);
@@ -263,7 +269,8 @@ pub fn side_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
     let dirty: Vec<_> =
         app.buffers.values().filter(|b| b.is_dirty()).filter_map(|b| b.file.clone()).collect();
     p.node("sidebar_container", Attrs::default(), 0, r, |p, props| {
-        let inner = r.inset(props.margin("content_margin"));
+        let title = ui.title_bar.0;
+        let inner = r.inset([0.0, title, 0.0, 0.0]).inset(props.margin("content_margin"));
         p.node("sidebar_tree", Attrs::default(), 0, inner, |p, tree| {
             let pad = tree.size("row_padding").unwrap_or([8.0, 3.0]);
             let indent = tree.num("indent").unwrap_or(14.0);
@@ -363,6 +370,8 @@ pub fn side_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
     if let Some(w) = app.window_mut(ui.window) {
         w.side_bar.scroll = scroll;
     }
+    // Above the rows, which may be scrolled up to there.
+    ui.hit(Rect::new(r.x, r.y, r.w, ui.title_bar.0), Target::TitleBar);
     ui.hit(Rect::new(r.right() - 3.0, r.y, 6.0, r.h), Target::SideEdge);
 }
 

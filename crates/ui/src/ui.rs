@@ -28,6 +28,8 @@ pub enum Target {
     Tab(usize, ViewId),
     TabClose(ViewId),
     Tabs(usize),
+    /// The top of the window where there are no tabs.
+    TitleBar,
     SideBar,
     SideRow(PathBuf, bool),
     SideScroll,
@@ -175,6 +177,9 @@ pub struct Ui {
     /// Where the groups of tabs are drawn.
     pub(crate) content: Rect,
     title_color: Color,
+    /// Height of the title bar, which the tabs share with the buttons of the
+    /// window, and where these buttons end. Zero if there is none.
+    pub title_bar: (f32, f32),
 }
 
 impl Ui {
@@ -206,6 +211,7 @@ impl Ui {
             last_click: None,
             content: Rect::default(),
             title_color: Color::BLACK,
+            title_bar: (0.0, 0.0),
         }
     }
 
@@ -216,6 +222,16 @@ impl Ui {
 
     pub fn mouse_position(&self) -> Option<(f32, f32)> {
         self.mouse
+    }
+
+    /// Can the window be moved from here?
+    pub fn is_title_bar(&self, at: (f32, f32)) -> bool {
+        at.1 < self.title_bar.0 && matches!(self.target(at), Some((_, Target::Tabs(_) | Target::TitleBar)))
+    }
+
+    /// Nothing but the title is at the top, without any tabs.
+    pub fn is_plain_title_bar(&self, at: (f32, f32)) -> bool {
+        self.is_title_bar(at) && matches!(self.target(at), Some((_, Target::TitleBar)))
     }
 
     /// The color for the title bar of the window.
@@ -340,15 +356,21 @@ impl Ui {
         self.title_color = title.unwrap_or(scheme.background());
         p.node("edit_window", brightness, 0, all, |p, _| {
             let mut r = all;
-            let (status, side, free) = app.window(self.window).map_or((true, false, false), |w| {
-                (w.status_bar_visible, w.side_bar_visible, w.distraction_free)
-            });
+            let (status, side, free, tabs) =
+                app.window(self.window).map_or((true, false, false, true), |w| {
+                    (w.status_bar_visible, w.side_bar_visible, w.distraction_free, w.has_tab_bar())
+                });
             if status && !free {
                 chrome::status_bar(self, p, app, r.cut_bottom(24.0));
             }
             if side && !free {
                 let width = app.window(self.window).map_or(0.0, |w| w.side_bar_width).min(self.size.0 * 0.7);
                 chrome::side_bar(self, p, app, r.cut_left(width));
+            }
+            if !tabs && self.title_bar.0 > 0.0 {
+                let bar = r.cut_top(self.title_bar.0);
+                p.rect(bar, self.title_color);
+                self.hit(bar, Target::TitleBar);
             }
             panel::draw(self, p, app, &mut r);
             self.content = r;

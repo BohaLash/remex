@@ -43,7 +43,11 @@ fn list(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     // Only the rows on the screen are needed.
     const ROW: f32 = 26.0;
     let width = (ui.size.0 * 0.6).clamp(320.0, 620.0).min(ui.size.0 - 20.0);
-    let top = if window.tabs_visible { 34.0 } else { 4.0 };
+    let top = match ui.title_bar.0 {
+        title if title > 0.0 => title + 4.0,
+        _ if window.tabs_visible => 34.0,
+        _ => 4.0,
+    };
     let space = ((ui.size.1 - top - 80.0) / ROW).max(3.0) as usize;
     let shown = rows.len().min(space).min(14);
     let mut scroll = o.scroll.round() as usize;

@@ -120,6 +120,11 @@ pub struct Window {
 }
 
 impl Window {
+    /// Are there tabs above the text?
+    pub fn has_tab_bar(&self) -> bool {
+        self.tabs_visible && !self.distraction_free
+    }
+
     pub fn new(id: WindowId) -> Window {
         Window {
             id,

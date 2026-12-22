@@ -243,7 +243,7 @@ pub fn expand_snippet(app: &mut App, v: ViewId) {
 }
 
 /// Words of the buffer near the cursor and of other open files.
-fn words(app: &App, v: ViewId, prefix: &str, at: usize) -> Vec<Completion> {
+pub(crate) fn words(app: &App, v: ViewId, prefix: &str, at: usize) -> Vec<Completion> {
     const NEAR: usize = 256 * 1024;
     let mut seen: HashSet<String> = HashSet::from([prefix.to_owned()]);
     let mut out = Vec::new();
@@ -265,7 +265,8 @@ fn words(app: &App, v: ViewId, prefix: &str, at: usize) -> Vec<Completion> {
     };
     let rope = &app.buffer(v).rope;
     let from = rope.floor_char(at.saturating_sub(NEAR));
-    scan(&rope.text_lossless(from..at - prefix.len()), &mut out);
+    let start = rope.floor_char(at.saturating_sub(prefix.len())).max(from);
+    scan(&rope.text_lossless(from..start), &mut out);
     out.reverse();
     scan(&rope.text_lossless(at..rope.floor_char((at + NEAR).min(rope.len()))), &mut out);
     let syntax = app.buffer(v).syntax();

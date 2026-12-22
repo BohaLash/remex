@@ -11,3 +11,5 @@ remex-editor.workspace = true
 
 [dev-dependencies]
 remex-config.workspace = true
+remex-syntax.workspace = true
+remex-theme.workspace = true

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct Fake {
+pub struct Fake {
     clipboard: RefCell<String>,
 }
 

@@ -215,6 +215,38 @@ class SaveCommand(sublime_plugin.ApplicationCommand):
     l.run("save", "null");
 }
 
+/// Packages can also be archives, with folders that have no `__init__.py`.
+#[test]
+fn archives() {
+    let Some(python) = python() else { return };
+    let mut t = Test::new("py-archives");
+    let folder = t.home.join("Installed Packages");
+    std::fs::create_dir_all(&folder).unwrap();
+    let pack = r#"
+import zipfile
+z = zipfile.ZipFile("Packed.sublime-package", "w")
+z.writestr("main.py", """
+import sublime, pkgutil
+from .lib.deep import tool
+from .pack import NAME
+print(__package__, tool.PLACE, NAME, pkgutil.get_data("Packed.pack", "data.txt"))
+print(sublime.load_resource("Packages/Packed/pack/data.txt"))
+""")
+z.writestr("lib/deep/tool.py", "from ...pack import NAME\nPLACE = __package__")
+z.writestr("pack/__init__.py", "NAME = 'é'")
+z.writestr("pack/data.txt", "data")
+z.close()
+"#;
+    let ok = std::process::Command::new(&python).args(["-c", pack]).current_dir(&folder).status().unwrap();
+    assert!(ok.success());
+    t.app.reload_packages();
+    let host = remex_legacy::install(&mut t.app);
+    host.use_python(python);
+    let mut l = Legacy { t, host };
+    l.until("the archive loads", |l| l.said("Packed Packed.lib.deep é b'data'"));
+    l.until("the resource is read", |l| l.t.app.console.iter().any(|c| c == "data"));
+}
+
 #[test]
 fn problems() {
     let Some(mut l) = with(

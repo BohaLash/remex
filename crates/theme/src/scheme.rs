@@ -202,6 +202,12 @@ impl ColorScheme {
         self.global("foreground").unwrap_or(if on.brightness() < 0.5 { Color::WHITE } else { Color::BLACK })
     }
 
+    /// The colors by name that a scheme gives to themes, such as `redish`.
+    pub fn palette(&self) -> Vec<(&str, Color)> {
+        let color = |name: &str| Color::eval(self.vars.get(name)?, &self.vars);
+        HUES.iter().filter_map(|(name, ..)| Some((&name[2..], color(name)?))).collect()
+    }
+
     pub fn is_dark(&self) -> bool {
         self.background().brightness() < 0.5
     }

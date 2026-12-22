@@ -167,6 +167,9 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
             app.add_jump(v);
             app.go_to(v, line.unwrap_or(1), 1);
         }
+        // For pages that plugins make out of HTML.
+        "remex_set_text" => app.set_text(v, args.str("text").unwrap_or("")),
+        "add_jump_record" => app.add_jump(v),
         "toggle_bookmark" => crate::cmd_marks::toggle(app, v, args),
         "next_bookmark" => crate::cmd_marks::go(app, v, args, true),
         "prev_bookmark" => crate::cmd_marks::go(app, v, args, false),

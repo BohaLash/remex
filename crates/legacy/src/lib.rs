@@ -24,10 +24,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-const FILES: [(&str, &str); 3] = [
+const FILES: &[(&str, &str)] = &[
     ("remex_host.py", include_str!("../python/remex_host.py")),
     ("sublime.py", include_str!("../python/sublime.py")),
     ("sublime_plugin.py", include_str!("../python/sublime_plugin.py")),
+    ("sublime_api.py", include_str!("../python/sublime_api.py")),
+    ("package_control/__init__.py", include_str!("../python/package_control/__init__.py")),
+    ("package_control/events.py", include_str!("../python/package_control/events.py")),
+    ("Default/__init__.py", include_str!("../python/Default/__init__.py")),
+    ("Default/exec.py", include_str!("../python/Default/exec.py")),
+    ("Default/history_list.py", include_str!("../python/Default/history_list.py")),
+    ("Default/indentation.py", include_str!("../python/Default/indentation.py")),
+    ("Default/open_context_url.py", include_str!("../python/Default/open_context_url.py")),
+    ("Default/paste_from_history.py", include_str!("../python/Default/paste_from_history.py")),
+    ("Default/send2trash.py", include_str!("../python/Default/send2trash.py")),
+    ("Default/sort.py", include_str!("../python/Default/sort.py")),
 ];
 
 /// The editor does not wait longer for a plugin.
@@ -103,8 +114,57 @@ fn modules(app: &App) -> Vec<String> {
 
 fn module(path: &str) -> Option<String> {
     let (package, file) = path.strip_prefix("Packages/")?.strip_suffix(".py")?.split_once('/')?;
-    (!file.contains(['/', '.']) && file != "__init__" && !package.contains('.'))
-        .then(|| format!("{package}.{file}"))
+    (!file.contains(['/', '.']) && !package.contains('.')).then(|| format!("{package}.{file}"))
+}
+
+/// Plugins look for the default packages next to the program. This makes a
+/// folder that is like that, with a link to the real program.
+fn program(app: &App) -> std::io::Result<PathBuf> {
+    // As on a Mac: some also start `subl`, which they find from here.
+    let root = install::folder(app).join("app");
+    let folder = root.join("MacOS");
+    let link = folder.join("remex");
+    let real = std::env::current_exe()?;
+    let changed = std::fs::metadata(&real)?.modified()?;
+    if std::fs::read_link(&link).ok().as_ref() == Some(&real)
+        && std::fs::metadata(folder.join("Packages")).and_then(|m| m.modified()).is_ok_and(|m| m >= changed)
+    {
+        return Ok(link);
+    }
+    drop(std::fs::remove_dir_all(&root));
+    let packages = folder.join("Packages");
+    std::fs::create_dir_all(&packages)?;
+    if let Some(bundle) = &app.prefs.bundle.packages {
+        let mut all: std::collections::BTreeMap<&str, Vec<(String, Vec<u8>)>> = Default::default();
+        for path in bundle.names() {
+            let (Some((package, file)), Some(bytes)) = (path.split_once('/'), bundle.read(path)) else {
+                continue;
+            };
+            all.entry(package).or_default().push((file.to_owned(), bytes));
+        }
+        for (name, text) in FILES {
+            if let Some(file) = name.strip_prefix("Default/") {
+                all.entry("Default").or_default().push((file.to_owned(), text.as_bytes().to_vec()));
+            }
+        }
+        for (name, mut files) in all {
+            files.sort();
+            std::fs::write(
+                packages.join(format!("{name}.sublime-package")),
+                remex_config::zip::write(&files),
+            )?;
+        }
+    }
+    // Package Control wants to see which versions of Python there are.
+    std::fs::write(folder.join("plugin_host-3.8"), "")?;
+    #[cfg(unix)]
+    {
+        let tools = root.join("SharedSupport/bin");
+        std::fs::create_dir_all(&tools)?;
+        std::os::unix::fs::symlink(&real, tools.join("subl"))?;
+        std::os::unix::fs::symlink(&real, &link)?;
+    }
+    Ok(link)
 }
 
 /// Adds the support to the editor. Plugins start after the first window.
@@ -158,10 +218,12 @@ impl Host {
 
     fn launch(&self, app: &App, python: &Path) -> std::io::Result<()> {
         let folder = install::folder(app).join("host");
-        std::fs::create_dir_all(&folder)?;
+        for part in ["Default", "package_control"] {
+            std::fs::create_dir_all(folder.join(part))?;
+        }
         for (name, text) in FILES {
             let path = folder.join(name);
-            if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(*text) {
                 std::fs::write(path, text)?;
             }
         }
@@ -319,6 +381,11 @@ impl Host {
                 let args = m.get(3).map_or(&[][..], Value::items);
                 if name == "app.ask" {
                     return self.ask(app, id, args);
+                }
+                if name == "app.executable_path" {
+                    let path = program(app).unwrap_or_default();
+                    self.send(vec!["r".into(), id.into(), path.display().to_string().into()]);
+                    return;
                 }
                 let back: Rc<dyn Callbacks> = self.me.upgrade().expect("it runs");
                 let reply = match api::call(app, &back, name, args) {

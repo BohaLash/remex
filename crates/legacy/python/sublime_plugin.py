@@ -13,7 +13,19 @@ listeners, view_listener_classes, text_change_classes = [], [], []
 view_listeners, text_change_listeners = {}, {}
 # What each module brought, to take it away before it is loaded again.
 modules = {}
-all_callbacks = {}
+# Listeners by event. Plugins keep parts of this, so it always stays the same.
+all_callbacks = {
+    name: []
+    for name in """on_init on_exit on_new on_new_async on_associate_buffer on_associate_buffer_async on_clone
+    on_clone_async on_load on_load_async on_reload on_reload_async on_revert on_revert_async on_pre_move
+    on_post_move on_post_move_async on_pre_close on_close on_pre_save on_pre_save_async on_post_save
+    on_post_save_async on_modified on_modified_async on_selection_modified on_selection_modified_async
+    on_activated on_activated_async on_deactivated on_deactivated_async on_query_context on_query_completions
+    on_hover on_text_command on_window_command on_post_text_command on_post_window_command on_new_window
+    on_new_window_async on_pre_close_window on_new_project on_new_project_async on_load_project
+    on_load_project_async on_pre_save_project on_post_save_project on_post_save_project_async
+    on_pre_close_project on_activated_project""".split()
+}
 
 
 class CommandInputHandler:
@@ -245,18 +257,17 @@ def register(c, classes):
 
 def tell():
     """Tells the editor which commands and events there are now."""
-    global all_callbacks
-    events = {}
+    for known in all_callbacks.values():
+        known.clear()
     for x in listeners:
         for name in dir(type(x)):
             if name.startswith("on_"):
-                events.setdefault(name, []).append(x)
-    names = set(events)
+                all_callbacks.setdefault(name, []).append(x)
+    names = {name for name, known in all_callbacks.items() if known}
     for c in view_listener_classes:
         names.update(n for n in dir(c) if n.startswith("on_"))
     if text_change_classes or any(text_change_listeners.values()):
         names.add("on_text_changed")
-    all_callbacks = events
     commands = {}
     for kind, known in (("text", text_commands), ("window", window_commands), ("app", application_commands)):
         for name, c in known.items():
@@ -290,7 +301,7 @@ def run_command(name, window, view, args):
     if command is None:
         return
     args = drop_event(command, args)
-    if not command.is_enabled(**args):
+    if not ask(command.is_enabled, args):
         return
     try:
         if isinstance(command, TextCommand):
@@ -366,10 +377,15 @@ def is_enabled(name, window, view, args):
     if command is None:
         return False
     args = drop_event(command, args)
+    return bool(ask(command.is_enabled, args)) and ask(command.is_visible, args) is not False
+
+
+def ask(f, args):
+    """Many commands forget that these get the arguments, too."""
     try:
-        return bool(command.is_enabled(**args)) and command.is_visible(**args) is not False
+        return f(**args)
     except TypeError:
-        return True
+        return f()
 
 
 def attach(view, classes):
@@ -392,10 +408,6 @@ def attach_changes(view):
             x = c()
             x.buffer = buffer
             known.append(x)
-
-
-def in_scope(function, view):
-    return function
 
 
 def each_listener(event, view):

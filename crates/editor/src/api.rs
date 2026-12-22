@@ -158,6 +158,11 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
         "installed_packages_path" => path_value(&app.prefs.paths.installed()),
         "local_path" => path_value(&app.prefs.paths.local()),
         "cache_path" => path_value(&app.prefs.paths.local().join("Cache")),
+        "auto_setting" => auto_setting(app, &app.prefs.global(), a.str(0)?),
+        "trash" => {
+            app.effects.push(crate::Effect::Trash(a.str(0)?.into()));
+            Value::Null
+        }
         "executable_path" => std::env::current_exe().map_or(Value::Null, |p| path_value(&p)),
         "active_window" => id_of_window(app.active_window),
         "windows" => list(&app.windows, |w| (w.id.0 as i64).into()),
@@ -263,12 +268,15 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
         "ui_info" => {
             let settings = app.prefs.global();
             let scheme = app.prefs.scheme(&settings);
+            let named = scheme.palette().into_iter();
+            let colors: Map = named.map(|(name, c)| (name.to_owned(), Value::from(hex(c)))).collect();
             map! {
                 "dark" => app.prefs.dark,
                 "color_scheme" => app.prefs.resolve_auto(&settings, "color_scheme"),
                 "theme" => app.prefs.resolve_auto(&settings, "theme"),
                 "background" => hex(scheme.background()),
                 "foreground" => hex(scheme.foreground()),
+            "colors" => colors,
             }
             .into()
         }
@@ -672,6 +680,14 @@ fn change(app: &mut App, v: ViewId, changes: Vec<(Range<usize>, Vec<u8>)>) {
 
 fn finder(pattern: &str, flags: i64) -> Result<Finder, String> {
     Finder::new(pattern, FindFlags { regex: flags & 1 == 0, case: flags & 2 == 0, word: flags & 4 != 0 })
+}
+
+/// What "auto" stands for now. Color schemes with their path, as plugins read
+/// the file.
+fn auto_setting(app: &App, settings: &Settings, key: &str) -> Value {
+    let name = app.prefs.resolve_auto(settings, key);
+    let path = app.prefs.packages.named(&name).into_iter().next();
+    path.filter(|_| key == "color_scheme").unwrap_or(name).into()
 }
 
 fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a: &Args) -> Res {
@@ -1086,6 +1102,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                 Value::Array(r) if r.first().is_some_and(|x| matches!(x, Value::Array(_))) => {
                     regions(&rope, a.get(0))?
                 }
+                Value::Array(r) if r.is_empty() => vec![],
                 r => vec![region(&rope, r)?],
             };
             let ranges: Vec<_> = given.iter().map(Region::range).collect();
@@ -1094,6 +1111,19 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                 "fold" => app.view_mut(v).fold(&rope, ranges).into(),
                 _ => list(app.view_mut(v).unfold(&rope, &ranges), both),
             }
+        }
+        "auto_setting" => auto_setting(app, &app.view(v).settings, a.str(0)?),
+        "clear_undo_stack" => {
+            app.buffer_mut(v).clear_history();
+            Value::Null
+        }
+        "extract_completions" => {
+            let at = match a.int(1, -1) {
+                n if n < 0 => app.view(v).selection.last().b,
+                n => rope.char_to_byte(n as usize).min(rope.len()),
+            };
+            let words = crate::complete::words(app, v, a.str(0)?, at);
+            strings(words.iter().map(|c| c.trigger.as_str()))
         }
         "folded_regions" => list(app.view(v).folds(), |r| both(r.clone())),
         // Content, place, width, height, and what gets links and the end.

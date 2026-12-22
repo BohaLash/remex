@@ -10,7 +10,10 @@ The editor starts this program and talks to it with one JSON list per line:
 """
 
 import heapq
+import html
+import html.parser
 import importlib
+import importlib.abc
 import importlib.machinery
 import importlib.util
 import json
@@ -20,6 +23,7 @@ import threading
 import time
 import traceback
 import types
+import zipfile
 from collections import deque
 
 
@@ -36,6 +40,10 @@ class Loop:
         with self.changed:
             self.ready.append(item)
             self.changed.notify()
+
+    def put_back(self, items):
+        with self.changed:
+            self.ready.extendleft(reversed(items))
 
     def put_later(self, item, delay):
         with self.changed:
@@ -91,9 +99,16 @@ def call(name, *args):
         event = waiting[me] = threading.Event()
     send(["c", me, name, args])
     if on_main:
-        # The editor may ask for something else before it answers.
+        # The editor may ask for something else before it answers. All that it
+        # does not wait for has to come after what runs now.
+        held = []
         while me not in replies:
-            serve(main_loop.get(timers=False))
+            m = main_loop.get(timers=False)
+            if callable(m) or m[0] == "n":
+                held.append(m)
+            else:
+                serve(m)
+        main_loop.put_back(held)
     else:
         event.wait()
         del waiting[me]
@@ -141,7 +156,8 @@ def serve(m):
 def guarded(f, *args, **kw):
     try:
         return f(*args, **kw)
-    except Exception:
+    except (Exception, SystemExit):
+        # A plugin that wants to exit does not end the others.
         log(traceback.format_exc())
 
 
@@ -181,6 +197,7 @@ class Output:
 # and its archive.
 
 folders, archives = "", ""
+SUFFIX = ".sublime-package"
 
 
 class PackageFinder:
@@ -191,28 +208,22 @@ class PackageFinder:
         folder = os.path.join(folders, name)
         if os.path.isdir(folder):
             places.append(folder)
-        archive = os.path.join(archives, name + ".sublime-package")
+        if name == "Default":
+            places.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), name))
+        archive = os.path.join(archives, name + SUFFIX)
         if os.path.isfile(archive):
-            places.append(archive)
+            places.insert(1 if os.path.isdir(folder) else 0, archive)
         if not places:
             return None
         found = None
         for p in places:
-            finder = sys.path_importer_cache.get(p) or next(filter(None, map(lambda h: hook(h, p), sys.path_hooks)), None)
-            found = finder and finder.find_spec("__init__")
+            found = importlib.machinery.PathFinder.find_spec("__init__", [p])
             if found:
                 break
         loader = PackageLoader(found)
         spec = importlib.machinery.ModuleSpec(name, loader, origin=places[0], is_package=True)
         spec.submodule_search_locations = places
         return spec
-
-
-def hook(h, path):
-    try:
-        return h(path)
-    except ImportError:
-        return None
 
 
 class PackageLoader:
@@ -227,6 +238,97 @@ class PackageLoader:
             code = self.init.loader.get_code(self.init.name)
             module.__file__ = self.init.origin
             exec(code, module.__dict__)
+
+
+class ArchiveFinder:
+    """Finds modules in an archive, below a folder of it. That of Python does
+    not tell modules their package before 3.10."""
+
+    known = {}
+
+    def __init__(self, path):
+        end = path.find(SUFFIX) + len(SUFFIX)
+        if end < len(SUFFIX) or not os.path.isfile(path[:end]):
+            raise ImportError("not an archive of a package")
+        self.path, self.archive = path, path[:end]
+        self.prefix = path[end:].replace(os.sep, "/").strip("/")
+        self.prefix += "/" if self.prefix else ""
+
+    def files(self):
+        changed = os.stat(self.archive).st_mtime_ns
+        known = self.known.get(self.archive)
+        if not known or known[0] != changed:
+            files = zipfile.ZipFile(self.archive)
+            folders = set()
+            for name in files.namelist():
+                while "/" in name:
+                    name = name.rpartition("/")[0]
+                    folders.add(name)
+            known = self.known[self.archive] = changed, files, set(files.namelist()), folders
+        return known[1:]
+
+    def find_spec(self, name, target=None):
+        _, files, folders = self.files()
+        inside = self.prefix + name.rpartition(".")[2]
+        for file, is_package in (inside + "/__init__.py", True), (inside + ".py", False):
+            if file in files:
+                loader = ArchiveLoader(self, file, is_package)
+                origin = os.path.join(self.archive, file)
+                spec = importlib.machinery.ModuleSpec(name, loader, origin=origin, is_package=is_package)
+                spec.has_location = True
+                if is_package:
+                    spec.submodule_search_locations = [os.path.join(self.archive, inside)]
+                return spec
+        if inside in folders:
+            spec = importlib.machinery.ModuleSpec(name, None, is_package=True)
+            spec.submodule_search_locations = [os.path.join(self.archive, inside)]
+            return spec
+        return None
+
+
+class ArchiveLoader(importlib.abc.InspectLoader):
+    def __init__(self, finder, file, package):
+        self.finder, self.file, self.package = finder, file, package
+
+    def is_package(self, name):
+        return self.package
+
+    def get_filename(self, name=None):
+        return os.path.join(self.finder.archive, self.file)
+
+    def get_data(self, path):
+        inside = os.path.relpath(path, self.finder.archive).replace(os.sep, "/")
+        try:
+            return self.finder.files()[0].read(inside)
+        except KeyError:
+            raise FileNotFoundError(path) from None
+
+    def get_source(self, name):
+        return importlib.util.decode_source(self.get_data(self.get_filename()))
+
+    def get_code(self, name):
+        return compile(self.get_data(self.get_filename()), self.get_filename(), "exec", dont_inherit=True)
+
+
+def be_older():
+    """Brings back what plugins for Python 3.3 use and later versions lack."""
+    if "imp" not in sys.modules and not importlib.util.find_spec("imp"):
+        imp = types.ModuleType("imp")
+        imp.reload = importlib.reload
+        imp.new_module = types.ModuleType
+        sys.modules["imp"] = imp
+    if not hasattr(importlib.abc, "PyLoader"):
+        importlib.abc.PyLoader = type("PyLoader", (importlib.abc.Loader,), {})
+    if not hasattr(time, "clock"):
+        time.clock = time.perf_counter
+    if not hasattr(html.parser.HTMLParser, "unescape"):
+        html.parser.HTMLParser.unescape = staticmethod(html.unescape)
+    loads = json.loads
+
+    def loads_with_encoding(s, encoding=None, **options):
+        return loads(s, **options)
+
+    json.loads = loads_with_encoding
 
 
 def load_plugins(names):
@@ -253,13 +355,9 @@ def main():
     sys.modules["remex_host"] = sys.modules[__name__]
     for lib in ("python3", "python33", "python38"):
         sys.path.append(os.path.join(libraries, lib))
+    sys.path_hooks.insert(0, ArchiveFinder)
     sys.meta_path.append(PackageFinder())
-    # Many old plugins use modules that newer versions of Python lack.
-    if "imp" not in sys.modules and not importlib.util.find_spec("imp"):
-        imp = types.ModuleType("imp")
-        imp.reload = importlib.reload
-        imp.new_module = types.ModuleType
-        sys.modules["imp"] = imp
+    be_older()
 
     import sublime
     import sublime_plugin

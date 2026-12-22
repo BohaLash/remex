@@ -445,6 +445,8 @@ version = "0.1.0"
 dependencies = [
  "remex-config",
  "remex-editor",
+ "remex-syntax",
+ "remex-theme",
 ]
 
 [[package]]

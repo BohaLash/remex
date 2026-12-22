@@ -322,11 +322,13 @@ def expand_variables(value, variables):
 
 
 def set_timeout(callback, delay=0):
-    _host.main_loop.put_later(callback, delay / 1000)
+    if callable(callback):
+        _host.main_loop.put_later(callback, delay / 1000)
 
 
 def set_timeout_async(callback, delay=0):
-    _host.async_loop.put_later(callback, delay / 1000)
+    if callable(callback):
+        _host.async_loop.put_later(callback, delay / 1000)
 
 
 def active_window():
@@ -353,11 +355,13 @@ def folder_history():
 def ui_info():
     i = _call("app.ui_info")
     style = "dark" if i["dark"] else "light"
-    palette = {k: i[k] for k in ("background", "foreground")}
+    palette = dict(i["colors"], background=i["background"], foreground=i["foreground"])
     return {
         "system": {"style": style},
-        "theme": {"resolved_value": i["theme"], "value": i["theme"]},
-        "color_scheme": {"resolved_value": i["color_scheme"], "value": i["color_scheme"], "palette": palette},
+        "theme": {"resolved_value": i["theme"], "value": i["theme"], "style": style, "palette": palette},
+        "color_scheme": {
+            "resolved_value": i["color_scheme"], "value": i["color_scheme"], "style": style, "palette": palette,
+        },
     }
 
 
@@ -416,8 +420,14 @@ class Settings:
 
     def get(self, key, default=None):
         if self._name is None:
-            return _call("view.get_setting", self.settings_id, key, default)
+            value = _call("view.get_setting", self.settings_id, key, default)
+            # Plugins look for the file of this name.
+            if value == "auto" and key in ("color_scheme", "theme"):
+                value = _call("view.auto_setting", self.settings_id, key)
+            return value
         value = self._all().get(key)
+        if value == "auto" and key in ("color_scheme", "theme"):
+            value = _call("app.auto_setting", key)
         return default if value is None else value
 
     def has(self, key):
@@ -1492,6 +1502,12 @@ class View(_Thing):
     def folded_regions(self):
         return _regions(self._do("folded_regions"))
 
+    def extract_completions(self, prefix, location=-1):
+        return self._do("extract_completions", prefix, location)
+
+    def clear_undo_stack(self):
+        self._do("clear_undo_stack")
+
     def fold(self, x):
         return bool(self._do("fold", x))
 
@@ -1642,3 +1658,9 @@ def _open_link(on_navigate, view):
 
 def _image_error(*_):
     raise NotImplementedError("images cannot be shown")
+
+
+# Names that only occur in hints about types.
+ViewId = WindowId = BufferId = SheetId = int
+
+import sublime_api  # noqa: E402, F401  Some use it from here.

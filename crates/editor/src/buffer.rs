@@ -209,6 +209,11 @@ impl Buffer {
         self.highlighter = Highlighter::new(set, meta, path, &self.rope);
     }
 
+    pub fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
     /// Replaces the text without a trace in the history.
     pub fn load(&mut self, rope: Rope) {
         self.rope = rope;

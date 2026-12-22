@@ -195,7 +195,7 @@ pub fn expand(snippet: &str, indent: &str, tab: &str, vars: &dyn Fn(&str) -> Opt
 }
 
 fn transform(text: &str, re: &str, format: &str, flags: &str) -> String {
-    let options = Options { ignore_case: flags.contains('i'), ..Options::default() };
+    let options = Options { ignore_case: flags.contains('i'), search: true, ..Options::default() };
     match Regex::with_options(re, options) {
         Ok(re) => crate::metadata::replace(&re, text, format, flags.contains('g')),
         Err(_) => text.to_owned(),

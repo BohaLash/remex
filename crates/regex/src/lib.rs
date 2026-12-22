@@ -32,6 +32,10 @@ impl std::error::Error for Error {}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
+    /// As in the find panel of Sublime Text, not as in syntaxes: `\h` is a
+    /// space or tab, `\<` and `\>` are ends of words, and `[` and `&&` have no
+    /// meaning in classes.
+    pub search: bool,
     pub ignore_case: bool,
     pub extended: bool,
     /// `.` also matches a line feed.

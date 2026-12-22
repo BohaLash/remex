@@ -70,6 +70,7 @@ struct Parser<'a> {
     groups: usize,
     names: Vec<(String, usize)>,
     depth: usize,
+    search: bool,
     /// With named groups, Oniguruma stops capturing plain ones.
     named_only: bool,
 }
@@ -77,7 +78,8 @@ struct Parser<'a> {
 type Flags = Options;
 
 pub fn parse(src: &str, options: Options) -> Result<Parsed, Error> {
-    let mut p = Parser { src, pos: 0, groups: 1, names: vec![], depth: 0, named_only: false };
+    let mut p =
+        Parser { src, pos: 0, groups: 1, names: vec![], depth: 0, search: options.search, named_only: false };
     let mut flags = options;
     let ast = p.alternation(&mut flags)?;
     if p.pos < src.len() {
@@ -420,8 +422,18 @@ impl Parser<'_> {
             'D' => Item::Prop(Prop::Digit, true),
             's' => Item::Prop(Prop::Space, false),
             'S' => Item::Prop(Prop::Space, true),
+            'h' | 'H' if self.search => {
+                let blank =
+                    Class::new(vec![Item::Range(' ', ' '), Item::Range('\t', '\t')], vec![], c == 'H', false);
+                Item::Nested(blank)
+            }
             'h' => Item::Prop(Prop::XDigit, false),
             'H' => Item::Prop(Prop::XDigit, true),
+            'p' | 'P' if self.search && self.peek().is_some_and(|c| "LMNPSZC".contains(c)) => {
+                let name = self.bump().unwrap_or_default().to_string();
+                let prop = Prop::from_name(&name).ok_or_else(|| self.err("unknown character property"))?;
+                Item::Prop(prop, c == 'P')
+            }
             // Without a brace it is only a letter.
             'p' | 'P' if self.eat("{") => {
                 let name = self.until('}')?;
@@ -442,6 +454,16 @@ impl Parser<'_> {
             return Ok(Ast::Set(Class::new(vec![item], vec![], false, false)));
         }
         Ok(match c {
+            '<' | '>' if self.search => {
+                let word = Class::new(vec![Item::Prop(Prop::Word, false)], vec![], false, false);
+                let node = Box::new(Ast::Set(word));
+                Ast::Concat(vec![
+                    Ast::Assert(Assert::Word),
+                    Ast::Look { node, behind: c == '>', negated: false },
+                ])
+            }
+            '`' if self.search => Ast::Assert(Assert::TextStart),
+            '\'' if self.search => Ast::Assert(Assert::TextEnd),
             'A' => Ast::Assert(Assert::TextStart),
             'z' => Ast::Assert(Assert::TextEnd),
             'Z' => Ast::Assert(Assert::TextEndNl),
@@ -499,6 +521,14 @@ impl Parser<'_> {
         })
     }
 
+    /// Whether a name such as `:alpha:]` follows, and not only a colon.
+    fn is_posix(&self) -> bool {
+        let rest = self.src[self.pos..].strip_prefix(':').unwrap_or_default();
+        let name =
+            rest.strip_prefix('^').unwrap_or(rest).trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+        name.starts_with(":]")
+    }
+
     /// Parses the inside of `[...]`; the opening bracket was consumed.
     fn class(&mut self, flags: &Flags) -> Result<Class, Error> {
         self.depth += 1;
@@ -513,7 +543,7 @@ impl Parser<'_> {
             let c = self.bump().ok_or_else(|| self.err("missing ]"))?;
             let item = match c {
                 ']' if !first => break,
-                '[' if self.eat(":") => {
+                '[' if self.is_posix() && self.eat(":") => {
                     let name = self.until(':')?;
                     if !self.eat("]") {
                         return Err(self.err("invalid POSIX class"));
@@ -524,8 +554,8 @@ impl Parser<'_> {
                     };
                     Item::Prop(Prop::from_name(name).ok_or_else(|| self.err("unknown POSIX class"))?, neg)
                 }
-                '[' => Item::Nested(self.class(flags)?),
-                '&' if self.eat("&") => {
+                '[' if !self.search => Item::Nested(self.class(flags)?),
+                '&' if !self.search && self.eat("&") => {
                     parts.push(Class::new(std::mem::take(&mut items), vec![], false, flags.ignore_case));
                     first = false;
                     continue;
@@ -574,7 +604,7 @@ impl Parser<'_> {
                 }
                 self.char_escape(e)?
             }
-            '[' => {
+            '[' if !self.search || self.is_posix() => {
                 self.pos = save;
                 return Ok(Item::Range(lo, lo));
             }

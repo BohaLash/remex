@@ -143,3 +143,26 @@ fn invalid_utf8_is_tolerated() {
     assert!(re.find_at(b"\xff\xfeb\x80", 0, &mut s, &mut c));
     assert_eq!(c.start(), 2);
 }
+
+#[test]
+fn searches_as_in_the_find_panel() {
+    let find = |pattern: &str, text: &str| {
+        let re = Regex::with_options(pattern, Options { search: true, ..Options::default() }).unwrap();
+        re.find(text).map(|m| m.start()..m.end())
+    };
+    assert_eq!(find(r"\h+", "ab \tc"), Some(2..4));
+    assert_eq!(find(r"[\h]\H", "ab c"), Some(2..4));
+    assert_eq!(find(r"\<a", "ba a"), Some(3..4));
+    assert_eq!(find(r"a\>", "ab a"), Some(3..4));
+    assert_eq!(find(r"[a&&b]+", "x&b"), Some(1..3));
+    assert_eq!(find(r"[^[]+", "[[ab["), Some(2..4));
+    assert_eq!(find(r"[[:digit:]x]+", "a1x"), Some(1..3));
+    assert_eq!(find(r"\pL+", "1ab"), Some(1..3));
+    assert_eq!(find(r"b\'", "b b"), Some(2..3));
+}
+
+#[test]
+fn colon_in_a_nested_class() {
+    let re = Regex::new(r"[^[:$,]b]").unwrap();
+    assert_eq!(re.find(":$,xb").map(|m| m.start()), Some(3));
+}

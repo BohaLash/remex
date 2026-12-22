@@ -37,7 +37,7 @@ impl Finder {
             return Ok(Finder { engine, word: flags.word, by_line: false });
         }
         let source = if flags.regex { pattern.to_owned() } else { remex_regex::escape(pattern) };
-        let options = Options { ignore_case: !flags.case, ..Options::default() };
+        let options = Options { ignore_case: !flags.case, search: true, ..Options::default() };
         let re = Regex::with_options(&source, options).map_err(|e| e.to_string())?;
         let multi = ["\\n", "\n", "\\s", "[^", "(?s", "\\W", "\\D", "\\R", "\\H", "\\X", "\\x", "\\P"];
         let by_line = !multi.iter().any(|m| source.contains(m));

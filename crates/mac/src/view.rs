@@ -4,11 +4,13 @@ use crate::keys;
 use crate::shell::{self, Shell};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
     NSPasteboardTypeFileURL, NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsRedrawPolicy,
+    NSViewLayerContentsRedrawPolicy, NSWindow,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSPoint, NSRange,
@@ -398,6 +400,11 @@ fn plain(text: &AnyObject) -> String {
         return s.string().to_string();
     }
     text.downcast_ref::<NSString>().map_or(String::new(), |s| s.to_string())
+}
+
+/// Is this a window with text to edit, and not a dialog of the system?
+pub fn is_editor(w: &NSWindow) -> bool {
+    w.contentView().is_some_and(|v| v.isKindOfClass(RemexView::class()))
 }
 
 impl RemexView {

@@ -2,9 +2,10 @@
 //! asks the system to do.
 
 use crate::fonts::{Fonts, ViewFont};
+use crate::keys;
 use crate::menubar;
 use crate::metal::{Device, Renderer};
-use crate::view::RemexView;
+use crate::view::{self, RemexView};
 use crate::watch::Watcher;
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -28,7 +29,7 @@ use remex_ui::{Instance, Ui};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::ptr::null_mut;
+use std::ptr::{NonNull, null_mut};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -299,6 +300,7 @@ pub fn run(o: Options) {
     start_pump();
     pump();
     menubar::install(mtm, &delegate);
+    send_keys_directly(mtm);
     #[allow(deprecated)]
     ns.activateIgnoringOtherApps(true);
     CATransaction::flush();
@@ -307,6 +309,28 @@ pub fn run(o: Options) {
         s.watch();
     });
     ns.run();
+}
+
+/// Gives plain keys directly to editor windows. The system would look for them
+/// in all menus first, and make its own menus for that at the first key.
+fn send_keys_directly(mtm: MainThreadMarker) {
+    let handler = RcBlock::new(move |e: NonNull<NSEvent>| -> *mut NSEvent {
+        // Safety: the event lives as long as this call.
+        let event = unsafe { e.as_ref() };
+        let window = event.window(mtm).filter(|w| w.isKeyWindow() && w.attachedSheet().is_none());
+        match window.filter(|w| view::is_editor(w)) {
+            Some(w) if !keys::may_be_in_menu(event) => {
+                w.sendEvent(event);
+                null_mut()
+            }
+            _ => e.as_ptr(),
+        }
+    });
+    // Safety: the handler returns the event it got, or nothing.
+    let monitor =
+        unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler) };
+    // It is there until the application ends.
+    std::mem::forget(monitor);
 }
 
 fn register_defaults() {

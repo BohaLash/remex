@@ -16,6 +16,15 @@ pub fn modifiers(f: Flags) -> u8 {
     .fold(0, |all, (_, m)| all | m)
 }
 
+/// Can this key be a shortcut of the system? Those have the command, control
+/// or globe key. Arrows and the like always count as made with the globe key.
+pub fn may_be_in_menu(e: &NSEvent) -> bool {
+    let flags = e.modifierFlags();
+    let first = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+    let named = first.is_some_and(|c| ('\u{F700}'..='\u{F8FF}').contains(&c));
+    flags.intersects(Flags::Command | Flags::Control) || flags.contains(Flags::Function) && !named
+}
+
 /// Names of keys that do not stand for a character.
 fn special(c: char) -> Option<String> {
     Some(

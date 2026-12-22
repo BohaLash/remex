@@ -2,10 +2,10 @@
 
 use crate::keys;
 use crate::shell::{self, Delegate, with};
-use crate::view::RemexView;
+use crate::view::{self, RemexView};
 use objc2::rc::Retained;
-use objc2::runtime::{NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, sel};
+use objc2::runtime::{ProtocolObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSEventType, NSMenu,
     NSMenuItem,
@@ -68,7 +68,7 @@ fn load() {
 fn only_looks_for_key(mtm: MainThreadMarker) -> bool {
     let app = NSApplication::sharedApplication(mtm);
     app.currentEvent().is_some_and(|e| e.r#type() == NSEventType::KeyDown)
-        && app.keyWindow().and_then(|w| w.contentView()).is_some_and(|v| v.isKindOfClass(RemexView::class()))
+        && app.keyWindow().is_some_and(|w| view::is_editor(&w))
 }
 
 pub fn fill(menu: &NSMenu, delegate: &Delegate) {

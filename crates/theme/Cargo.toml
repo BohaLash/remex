@@ -1,0 +1,11 @@
+[package]
+name = "remex-theme"
+description = "Sublime Text color schemes and themes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true
+remex-config.workspace = true
+remex-syntax.workspace = true

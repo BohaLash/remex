@@ -14,6 +14,7 @@ miniz_oxide = "0.9"
 remex-config = { path = "crates/config" }
 remex-regex = { path = "crates/regex" }
 remex-syntax = { path = "crates/syntax" }
+remex-theme = { path = "crates/theme" }
 remex-text = { path = "crates/text" }
 
 [profile.release]

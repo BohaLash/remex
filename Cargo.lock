@@ -55,3 +55,12 @@ dependencies = [
  "libc",
  "memchr",
 ]
+
+[[package]]
+name = "remex-theme"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+ "remex-config",
+ "remex-syntax",
+]

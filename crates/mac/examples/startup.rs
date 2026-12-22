@@ -8,8 +8,10 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2_core_foundation::CFArray;
 use objc2_core_graphics::{
-    CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
+    CGWindowListCreate, CGWindowListCreateDescriptionFromArray, CGWindowListOption, kCGWindowBounds,
+    kCGWindowLayer, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use std::process::{Command, Stdio};
@@ -21,11 +23,23 @@ fn number(info: &Info, key: &NSString) -> f64 {
     info.objectForKey(key).and_then(|v| v.downcast::<NSNumber>().ok()).map_or(-1.0, |n| n.doubleValue())
 }
 
-/// Does the process show a window that is large enough for an editor?
-fn has_window(pid: u32) -> bool {
-    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, 0) else {
-        return false;
+/// Windows on the screen, as numbers only: descriptions of all of them would
+/// take longer than what is measured.
+fn windows() -> Vec<usize> {
+    let Some(list) = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, 0) else { return vec![] };
+    let count = list.count();
+    // The numbers are stored in place of pointers.
+    (0..count).map(|i| unsafe { list.value_at_index(i) } as usize).collect()
+}
+
+/// Is one of these windows large enough for an editor, and of the process?
+fn is_editor(ids: &[usize], pid: u32) -> bool {
+    let mut ids: Vec<*const std::ffi::c_void> = ids.iter().map(|i| *i as *const _).collect();
+    let list = unsafe {
+        let ids = CFArray::new(None, ids.as_mut_ptr(), ids.len() as isize, std::ptr::null());
+        CGWindowListCreateDescriptionFromArray(ids.as_deref())
     };
+    let Some(list) = list else { return false };
     // Arrays, dictionaries and strings of both frameworks are the same.
     let list: &NSArray<Info> = unsafe { &*(&raw const *list).cast() };
     let key =
@@ -39,6 +53,22 @@ fn has_window(pid: u32) -> bool {
         });
         number(&w, owner) == f64::from(pid) && number(&w, layer) == 0.0 && size.is_some_and(|s| s > 200.0)
     })
+}
+
+/// Waits for the window of a process, and returns when it was there.
+fn wait_for_window(pid: u32, before: &[usize]) -> Instant {
+    let begin = Instant::now();
+    let mut known = before.to_vec();
+    loop {
+        let now = windows();
+        let seen = Instant::now();
+        let new: Vec<usize> = now.into_iter().filter(|i| !known.contains(i)).collect();
+        if (!new.is_empty() && is_editor(&new, pid)) || begin.elapsed() > Duration::from_secs(20) {
+            return seen;
+        }
+        known.extend(new);
+        std::thread::sleep(Duration::from_micros(500));
+    }
 }
 
 fn children(pid: u32) -> Vec<u32> {
@@ -72,6 +102,7 @@ fn main() {
     let (program, args) = args.split_first().expect("a program");
     let (mut took, mut memory) = (vec![], vec![]);
     for _ in 0..times {
+        let before = windows();
         let begin = Instant::now();
         let mut child = Command::new(program)
             .args(args)
@@ -81,10 +112,8 @@ fn main() {
             .spawn()
             .expect("the program starts");
         let pid = child.id();
-        while !has_window(pid) && begin.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        took.push(begin.elapsed().as_secs_f64() * 1000.0);
+        let shown = wait_for_window(pid, &before);
+        took.push((shown - begin).as_secs_f64() * 1000.0);
         std::thread::sleep(Duration::from_secs_f64(seconds));
         let family = children(pid);
         memory.push(footprint(pid) + family.iter().map(|p| footprint(*p)).sum::<f64>());

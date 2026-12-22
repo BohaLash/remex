@@ -141,6 +141,9 @@ mod mac {
         println!("{} close tab", if tabs() == before { "ok  " } else { "FAIL" });
         d.act(move || click(120.0, 40.0, 2, none));
         d.expect("double click", "ab «c»");
+        d.act(move || click(120.0, 40.0, 1, Flags::Control | Flags::Shift));
+        d.expect("a click that a mouse map wants", "ab «C»");
+        d.act(|| key("z", "z", 6, Flags::Command));
         d.act(|| key("P", "p", 35, Flags::Command | Flags::Shift));
         let open = d.get(|app| app.windows[0].overlay.is_some());
         println!("{} command palette", if open { "ok  " } else { "FAIL" });
@@ -171,6 +174,9 @@ mod mac {
         let home = std::env::temp_dir().join(format!("remex-drive-{}", std::process::id()));
         let packages = home.join("Packages");
         std::fs::create_dir_all(packages.join("User")).unwrap();
+        let clicks = r#"[{"button": "button1", "modifiers": ["ctrl", "shift"],
+            "press_command": "drag_select", "press_args": {"by": "words"}, "command": "upper_case"}]"#;
+        std::fs::write(packages.join("User/Default.sublime-mousemap"), clicks).unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for dir in ["vendor", "core"] {
             for e in std::fs::read_dir(root.join(dir)).unwrap().flatten().filter(|e| e.path().is_dir()) {

@@ -64,7 +64,8 @@ settings; Zed ran without language servers and AI. How to read this:
   milliseconds, as for Find, mean nothing. The minimap of Zed is off by default,
   as in the other rows; with it the first change comes after 33 to 55 ms, and
   without it the last one after 57 ms. Smooth scrolling after Page Down ends
-  after about 140 ms in Remex, 160 ms in Sublime Text and 50 ms in Zed.
+  after about 140 ms in Remex, 160 ms in Sublime Text and 50 ms in Zed. With
+  `"animation_enabled": false` it is 20 ms in Remex and 48 ms in Sublime Text.
 - With ↓ or Page Down pressed 60 times per second, Remex and Zed both show 60
   frames per second.
 - To start and open a Rust file with 60,000 lines, with all of its colors, takes

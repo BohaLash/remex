@@ -474,6 +474,12 @@ class Settings:
         for k, v in dict(other, **kwargs).items():
             self.set(k, v)
 
+    def __eq__(self, other):
+        return isinstance(other, Settings) and self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
     def _key(self):
         return self.settings_id if self._name is None else "file:" + self._name
 
@@ -491,7 +497,25 @@ class Settings:
         return self.get(key)
 
 
-_files, _changes, _watchers = {}, {}, {}
+class _WindowSettings(Settings):
+    """What plugins keep for a window. Neither views nor files know of it."""
+
+    def __init__(self, window):
+        super().__init__(name="window:%s" % window)
+        self._values = self._own = {}
+
+    def set(self, key, value):
+        value = _json.loads(_json.dumps(value, default=_host.plain))
+        if key not in self._own or self._own[key] != value:
+            self._own[key] = value
+            _notify(self._key())
+
+    def erase(self, key):
+        if self._own.pop(key, None) is not None:
+            _notify(self._key())
+
+
+_files, _changes, _watchers, _window_settings = {}, {}, {}, {}
 
 
 def load_settings(base_name):
@@ -1003,7 +1027,6 @@ def _views(ids):
 class Window(_Thing):
     def __init__(self, me):
         self.window_id = me
-        self.settings_object = None
 
     def _do(self, name, *args):
         return _call("window." + name, self.window_id, *args)
@@ -1202,13 +1225,11 @@ class Window(_Thing):
         self._do("set_project_data", data)
 
     def settings(self):
-        # Windows have no settings of their own.
-        if self.settings_object is None:
-            self.settings_object = Settings(name="Preferences.sublime-settings")
-        return self.settings_object
+        return _window_settings.setdefault(self.window_id, _WindowSettings(self.window_id))
 
     def template_settings(self):
-        return self.settings()
+        key = "%d:template" % self.window_id
+        return _window_settings.setdefault(key, _WindowSettings(key))
 
     def symbol_locations(self, sym, source=0, type=0, kind_id=0, kind_letter=""):
         out = []

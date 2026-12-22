@@ -793,6 +793,8 @@ fn new_windows_have_a_view() {
         class LookCommand(sublime_plugin.ApplicationCommand):\n    def run(self):\n\
         \x20       show('before')\n        v = sublime.active_window().active_view()\n\
         \x20       v.run_command('append', {'characters': 'ab'})\n        show('typed')\n\
+        \x20       v.window().settings().set('mine', {'a': 1})\n        s = v.window().settings()\n\
+        \x20       print('kept', s.get('mine'), s.get('tab_size'))\n\
         \x20       v.set_scratch(True)\n        v.close()\n        show('closed')\n\
         \x20       sublime.run_command('new_window')\n        old = sublime.active_window().active_view()\n\
         \x20       sublime.active_window().new_file()\n        show('new')\n        print('old', old.is_valid())\n";
@@ -801,6 +803,7 @@ fn new_windows_have_a_view() {
     for line in [
         "before (0, (0, -1), True, True) 0 False",
         "typed (2, (0, 0), True, True) 1 False",
+        "kept {'a': 1} None",
         "closed None 0 True",
         "new (0, (0, 0), True, True) 1 False",
         "old False",

@@ -207,10 +207,6 @@ fn main() {
     // Plugins
     let modules = own("py").into_iter().filter(|p| !p[start.len()..].contains('/')).count();
     if modules > 0 {
-        // There is a file open, as nearly always. Many plugins count on it.
-        std::fs::create_dir_all(home.join("project")).unwrap();
-        std::fs::write(home.join("project/first.txt"), "first\n").unwrap();
-        app.open_file(w, &home.join("project/first.txt"), Default::default());
         let host = remex_legacy::install(&mut app);
         let begin = Instant::now();
         while !host.is_ready() && begin.elapsed() < Duration::from_secs(20) {

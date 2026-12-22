@@ -1,0 +1,111 @@
+{
+	// The theme of Remex. Everything is drawn from shapes and colors, so other
+	// themes can extend it and change nothing but the variables.
+	"variables": {
+		"chrome": "#e6e7ea",
+		"chrome_text": "#3c4048",
+		"chrome_line": "#c9cbd1",
+		"muted": "#737985",
+		"hover": "color(black alpha(0.06))",
+		"selected": "color(black alpha(0.10))",
+		"accent": "#2f74d0",
+		"accent_text": "#ffffff",
+		"raised": "#f7f8fa",
+		"raised_line": "color(black alpha(0.16))",
+		"input": "#ffffff",
+		"input_line": "color(black alpha(0.18))",
+		"button": "#ffffff",
+		"button_hover": "#eef0f3",
+		"sidebar": "#eceef1",
+		"match": "#1c5fbd",
+		"puck": "black"
+	},
+	"rules": [
+		// Tabs
+		{ "class": "tabset_control", "layer0.tint": "var(chrome)", "layer0.opacity": 1.0,
+			"tab_height": 32, "tab_overlap": 0, "tab_width": 220, "tab_min_width": 60, "content_margin": [0, 0, 0, 0] },
+		{ "class": "tab_control", "content_margin": [13, 0, 7, 0],
+			"layer0.tint": "var(hover)", "layer0.opacity": { "target": 0.0, "speed": 6.0, "interpolation": "smoothstep" },
+			"layer1.tint": "var(--background)", "layer1.opacity": 0.0 },
+		{ "class": "tab_control", "attributes": ["hover"], "layer0.opacity": { "target": 1.0, "speed": 10.0, "interpolation": "smoothstep" } },
+		{ "class": "tab_control", "attributes": ["selected"], "layer1.opacity": 1.0 },
+		{ "class": "tab_label", "fg": "var(muted)", "font.size": 12, "highlight_color": "var(accent)" },
+		{ "class": "tab_label", "parents": [{ "class": "tab_control", "attributes": ["hover"] }], "fg": "var(chrome_text)" },
+		{ "class": "tab_label", "parents": [{ "class": "tab_control", "attributes": ["selected", "file_light"] }], "fg": "#26292f" },
+		{ "class": "tab_label", "parents": [{ "class": "tab_control", "attributes": ["selected", "file_medium"] }], "fg": "#26292f" },
+		{ "class": "tab_label", "parents": [{ "class": "tab_control", "attributes": ["selected", "file_medium_dark"] }], "fg": "#eceef2" },
+		{ "class": "tab_label", "parents": [{ "class": "tab_control", "attributes": ["selected", "file_dark"] }], "fg": "#eceef2" },
+		{ "class": "tab_label", "attributes": ["transient"], "font.italic": true },
+		{ "class": "tab_label", "attributes": ["deleted"], "fg": "#cf4a4a" },
+		{ "class": "tab_close_button", "content_margin": [8, 8], "color": "var(muted)" },
+		{ "class": "tab_close_button", "attributes": ["hover"], "color": "var(accent)" },
+
+		// Side bar
+		{ "class": "sidebar_container", "layer0.tint": "var(sidebar)", "layer0.opacity": 1.0, "content_margin": [0, 6, 0, 0] },
+		{ "class": "sidebar_tree", "row_padding": [10, 4], "indent": 14, "indent_offset": 14, "indent_top_level": false },
+		{ "class": "sidebar_heading", "fg": "var(muted)", "font.size": 11, "font.bold": true },
+		{ "class": "sidebar_label", "fg": "var(chrome_text)", "font.size": 12 },
+		{ "class": "tree_row", "layer0.tint": "var(hover)", "layer0.opacity": 0.0, "layer1.tint": "var(selected)", "layer1.opacity": 0.0 },
+		{ "class": "tree_row", "attributes": ["hover"], "layer0.opacity": 1.0 },
+		{ "class": "tree_row", "attributes": ["selected"], "layer1.opacity": 1.0 },
+		{ "class": "disclosure_button_control", "color": "var(muted)" },
+		{ "class": "icon_folder", "color": "var(muted)" },
+		{ "class": "icon_file_type", "color": "var(muted)" },
+
+		// Status bar
+		{ "class": "status_bar", "layer0.tint": "var(chrome)", "layer0.opacity": 1.0, "content_margin": [6, 0, 4, 0] },
+		{ "class": "label_control", "fg": "var(chrome_text)", "font.size": 12 },
+		{ "class": "label_control", "parents": [{ "class": "status_bar" }], "fg": "var(muted)", "font.size": 11.5 },
+		{ "class": "sidebar_button_control", "color": "var(muted)" },
+		{ "class": "sidebar_button_control", "attributes": ["hover"], "color": "var(chrome_text)" },
+
+		// Panels
+		{ "class": "panel_control", "layer0.tint": "var(chrome)", "layer0.opacity": 1.0, "border_color": "var(chrome_line)" },
+		{ "class": "panel_close_button", "color": "var(muted)" },
+		{ "class": "panel_close_button", "attributes": ["hover"], "color": "var(chrome_text)" },
+		{ "class": "text_line_control", "layer0.tint": "var(input)", "layer0.opacity": 1.0, "corner_radius": 5,
+			"border_color": "var(input_line)", "color_scheme_tint": "var(input)" },
+		{ "class": "text_line_control", "attributes": ["focused"], "border_color": "var(accent)" },
+		{ "class": "button_control", "layer0.tint": "var(button)", "layer0.opacity": 1.0, "corner_radius": 5 },
+		{ "class": "button_control", "attributes": ["hover"], "layer0.tint": "var(button_hover)" },
+		{ "class": "icon_button_control", "layer0.tint": "var(hover)", "layer0.opacity": 0.0, "corner_radius": 5, "fg": "var(muted)", "font.size": 11.5 },
+		{ "class": "icon_button_control", "attributes": ["hover"], "layer0.opacity": 1.0, "fg": "var(chrome_text)" },
+		{ "class": "icon_button_control", "attributes": ["selected"], "layer0.tint": "color(var(accent) alpha(0.20))", "layer0.opacity": 1.0, "fg": "var(accent)" },
+
+		// Lists
+		{ "class": "overlay_control", "layer0.tint": "var(raised)", "layer0.opacity": 1.0, "corner_radius": 8, "border_color": "var(raised_line)" },
+		{ "class": "quick_panel_row", "layer0.tint": "var(accent)", "layer0.opacity": 0.0, "corner_radius": 5 },
+		{ "class": "quick_panel_row", "attributes": ["hover"], "layer0.tint": "var(hover)", "layer0.opacity": 1.0 },
+		{ "class": "quick_panel_row", "attributes": ["selected"], "layer0.tint": "var(accent)", "layer0.opacity": 1.0 },
+		{ "class": "quick_panel_label", "fg": "var(chrome_text)", "match_fg": "var(match)",
+			"selected_fg": "var(accent_text)", "selected_match_fg": "var(accent_text)", "font.size": 12.5 },
+		{ "class": "quick_panel_label", "parents": [{ "class": "quick_panel_row", "attributes": ["selected"] }], "fg": "var(accent_text)" },
+		{ "class": "quick_panel_path_label", "fg": "var(muted)", "font.size": 11 },
+		{ "class": "quick_panel_path_label", "parents": [{ "class": "quick_panel_row", "attributes": ["selected"] }], "fg": "color(var(accent_text) alpha(0.75))" },
+		{ "class": "auto_complete", "layer0.tint": "var(raised)", "layer0.opacity": 1.0, "corner_radius": 6, "border_color": "var(raised_line)" },
+		{ "class": "table_row", "layer0.tint": "var(accent)", "layer0.opacity": 0.0, "corner_radius": 4 },
+		{ "class": "table_row", "attributes": ["selected"], "layer0.opacity": 1.0 },
+		{ "class": "auto_complete_label", "fg": "var(chrome_text)", "match_fg": "var(match)",
+			"selected_fg": "var(accent_text)", "selected_match_fg": "var(accent_text)" },
+		{ "class": "auto_complete_hint", "opacity": 0.6 },
+
+		// Kinds of symbols
+		{ "class": "kind_container", "layer0.tint": "#8a909c", "layer0.opacity": 0.22, "corner_radius": 4 },
+		{ "class": "kind_container kind_keyword", "layer0.tint": "#d0578c" },
+		{ "class": "kind_container kind_type", "layer0.tint": "#3a94c5" },
+		{ "class": "kind_container kind_function", "layer0.tint": "#8b62d6" },
+		{ "class": "kind_container kind_namespace", "layer0.tint": "#3e9a86" },
+		{ "class": "kind_container kind_navigation", "layer0.tint": "#c78a1e" },
+		{ "class": "kind_container kind_markup", "layer0.tint": "#d1662f" },
+		{ "class": "kind_container kind_variable", "layer0.tint": "#5a9e3a" },
+		{ "class": "kind_container kind_snippet", "layer0.tint": "#c94f4f" },
+		{ "class": "kind_label", "fg": "var(chrome_text)", "font.size": 11 },
+		{ "class": "kind_label", "parents": [{ "class": "quick_panel_row", "attributes": ["selected"] }], "fg": "var(accent_text)" },
+		{ "class": "kind_label", "parents": [{ "class": "table_row", "attributes": ["selected"] }], "fg": "var(accent_text)" },
+
+		// Edges
+		{ "class": "grid_layout_control", "border_color": "var(chrome_line)", "border_size": 1 },
+		{ "class": "minimap_control", "viewport_color": "var(puck)", "viewport_opacity": 0.10 },
+		{ "class": "fold_button_control", "color": "var(muted)" }
+	]
+}

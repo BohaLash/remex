@@ -1,0 +1,23 @@
+{
+	"extends": "Default.sublime-theme",
+	"variables": {
+		"chrome": "#1b1d22",
+		"chrome_text": "#c8ccd4",
+		"chrome_line": "#101115",
+		"muted": "#858b98",
+		"hover": "color(white alpha(0.05))",
+		"selected": "color(white alpha(0.09))",
+		"accent": "#3b6fc4",
+		"accent_text": "#ffffff",
+		"raised": "#292c34",
+		"raised_line": "color(white alpha(0.10))",
+		"input": "#17191d",
+		"input_line": "color(white alpha(0.10))",
+		"button": "#343842",
+		"button_hover": "#3f4450",
+		"sidebar": "#1f2127",
+		"match": "#7fb2ff",
+		"puck": "white"
+	},
+	"rules": []
+}

@@ -1,0 +1,23 @@
+{
+	// Takes its colors from the color scheme.
+	"extends": "Default.sublime-theme",
+	"variables": {
+		"chrome": "color(var(--background) blend(var(--foreground) 92%))",
+		"chrome_text": "color(var(--foreground) alpha(0.9))",
+		"chrome_line": "color(var(--background) blend(var(--foreground) 82%))",
+		"muted": "color(var(--foreground) alpha(0.6))",
+		"hover": "color(var(--foreground) alpha(0.06))",
+		"selected": "color(var(--foreground) alpha(0.11))",
+		"accent": "color(var(--accent) blend(var(--background) 80%))",
+		"raised": "color(var(--background) blend(var(--foreground) 94%))",
+		"raised_line": "color(var(--foreground) alpha(0.16))",
+		"input": "var(--background)",
+		"input_line": "color(var(--foreground) alpha(0.18))",
+		"button": "color(var(--background) blend(var(--foreground) 86%))",
+		"button_hover": "color(var(--background) blend(var(--foreground) 80%))",
+		"sidebar": "color(var(--background) blend(var(--foreground) 95%))",
+		"match": "var(--accent)",
+		"puck": "var(--foreground)"
+	},
+	"rules": []
+}

@@ -80,6 +80,9 @@ class ShoutLoudCommand(sublime_plugin.TextCommand):
 class InnerCommand(sublime_plugin.TextCommand):
     def run(self, edit, n):
         self.view.insert(edit, self.view.size(), "." * n)
+        # What a command stores is still there the next time.
+        self.runs = getattr(self, "runs", 0) + 1
+        print("runs", self.view.id(), self.runs)
 
 class PickCommand(sublime_plugin.WindowCommand):
     def run(self):
@@ -97,6 +100,11 @@ class PickCommand(sublime_plugin.WindowCommand):
     assert_eq!(l.t.shown(), "é«o»ne TWO? three...");
     l.run("undo", "null");
     assert_eq!(l.t.app.text(v), "one two three");
+    l.run("inner", r#"{"n": 0}"#);
+    let other = l.t.open("", "|");
+    l.run("inner", r#"{"n": 0}"#);
+    l.until("both ran", |l| l.said(&format!("runs {} 1", other.0)));
+    assert!(l.said(&format!("runs {} 2", v.0)), "{:?}", l.t.app.console);
     l.run("pick", "null");
     l.run("move_selection", r#"{"by": 1}"#);
     l.run("select", "null");

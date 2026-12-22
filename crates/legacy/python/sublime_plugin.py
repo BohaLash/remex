@@ -184,6 +184,9 @@ def unload_module(name):
     for commands in (application_commands, window_commands, text_commands):
         for key in [k for k, c in commands.items() if c in classes]:
             del commands[key]
+    for own in instances.values():
+        for key in [k for k, c in own.items() if type(c) in classes]:
+            del own[key]
     listeners[:] = [x for x in listeners if type(x) not in classes]
     for known in (view_listener_classes, text_change_classes):
         known[:] = [c for c in known if c not in classes]
@@ -270,6 +273,8 @@ def tell():
         names.update(n for n in dir(c) if n.startswith("on_"))
     if text_change_classes or any(text_change_listeners.values()):
         names.add("on_text_changed")
+    # What belongs to a view goes with it.
+    names.add("on_close")
     commands = {}
     for kind, known in (("text", text_commands), ("window", window_commands), ("app", application_commands)):
         for name, c in known.items():
@@ -282,13 +287,24 @@ def tell():
 # Requests of the editor
 
 
+# Commands keep what they store on themselves, for each view or window.
+instances = {}
+
+
 def instance(name, window, view):
     """The command of a name for a view or window."""
     if name in text_commands:
-        return text_commands[name](sublime.View(view)) if view is not None else None
-    if name in window_commands:
-        return window_commands[name](sublime.Window(window)) if window is not None else None
-    return application_commands.get(name)
+        cls, owner = text_commands[name], None if view is None else sublime.View(view)
+    elif name in window_commands:
+        cls, owner = window_commands[name], None if window is None else sublime.Window(window)
+    else:
+        return application_commands.get(name)
+    if owner is None:
+        return None
+    own = instances.setdefault((type(owner), owner.id()), {})
+    if type(own.get(name)) is not cls:
+        own[name] = cls(owner)
+    return own[name]
 
 
 def drop_event(command, args):
@@ -447,6 +463,7 @@ def event(name, target, *args):
             run(f, first + args, suffix)
     if name == "on_close" and view is not None:
         view_listeners.pop(view.id(), None)
+        instances.pop((sublime.View, view.id()), None)
     if name in ("on_new", "on_load") and text_change_classes:
         attach_changes(view)
 

@@ -59,7 +59,7 @@ impl App {
         let folders = data.get("folders").map_or(&[][..], Value::items);
         let folders: Vec<Folder> = folders.iter().filter_map(|f| Folder::from_value(f, base)).collect();
         let Some(w) = self.window_mut(window) else { return };
-        w.project = data;
+        w.project = Some(data);
         w.project_file = Some(path.to_owned());
         w.side_bar.folders.clone_from(&folders);
         w.side_bar.open.clear();
@@ -82,10 +82,10 @@ impl App {
 
     pub fn save_project(&mut self, window: WindowId, path: &Path) {
         let Some(w) = self.window_mut(window) else { return };
-        let mut data = w.project.clone();
+        let mut data = w.project.clone().unwrap_or_default();
         data.insert("folders", Value::Array(w.side_bar.folders.iter().map(Folder::to_value).collect()));
         let text = json::to_string_pretty(&Value::Object(data.clone())) + "\n";
-        w.project = data;
+        w.project = Some(data);
         w.project_file = Some(path.to_owned());
         if let Err(e) = std::fs::write(path, text) {
             self.status(Some(window), &format!("Unable to save the project: {e}"));
@@ -259,7 +259,7 @@ impl App {
         w.side_bar.folders = folders.iter().filter_map(|f| Folder::from_value(f, None)).collect();
         if let Some(p) = v.str("project").map(PathBuf::from) {
             let data = std::fs::read_to_string(&p).ok().and_then(|t| json::parse(&t).ok());
-            w.project = data.and_then(Value::into_object).unwrap_or_default();
+            w.project = data.and_then(Value::into_object);
             w.project_file = Some(p);
         }
         let filters = self.filters(id);

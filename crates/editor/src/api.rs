@@ -503,26 +503,28 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
         "folders" => list(&win.side_bar.folders, |f| path_value(&f.path)),
         "project_file_name" => win.project_file.as_deref().map(path_value).into(),
         "project_data" => {
-            if win.project_file.is_none() && win.side_bar.folders.is_empty() {
+            let folders = &win.side_bar.folders;
+            if win.project_file.is_none() && win.project.is_none() && folders.is_empty() {
                 return Ok(Value::Null);
             }
-            let mut data = win.project.clone();
-            data.insert("folders", list(&win.side_bar.folders, |f| f.to_value()));
+            let mut data = win.project.clone().unwrap_or_default();
+            if !folders.is_empty() || data.get("folders").is_some() {
+                data.insert("folders", list(folders, |f| f.to_value()));
+            }
             data.into()
         }
         "set_project_data" => {
             let base = win.project_file.as_ref().and_then(|p| p.parent()).map(Path::to_owned);
-            let mut data = a.get(0).as_object().cloned().unwrap_or_default();
-            let folders = data.remove("folders").unwrap_or_default();
+            let data = a.get(0).as_object().cloned();
+            let folders = data.as_ref().and_then(|d| d.get("folders")).map_or(&[][..], Value::items);
             let folders = folders
-                .items()
                 .iter()
                 .filter_map(|f| crate::sidebar::Folder::from_value(f, base.as_deref()))
                 .collect();
             let win = app.window_mut(w).expect("known");
             win.project = data;
             win.side_bar.folders = folders;
-            app.folders_changed(w);
+            app.project_changed(w);
             if let Some(p) = app.window(w).and_then(|w| w.project_file.clone()) {
                 app.save_project(w, &p);
             }

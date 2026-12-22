@@ -794,6 +794,28 @@ fn builds_and_numbers_with_names() {
 }
 
 #[test]
+fn projects_cache_and_names() {
+    let code = "import os, sublime, sublime_plugin\n\
+        class LookCommand(sublime_plugin.WindowCommand):\n    def run(self):\n        w = self.window\n\
+        \x20       data = [w.project_data()]\n\
+        \x20       for d in ({}, None, {'folders': []}, {'settings': {'tab_size': 7}}):\n\
+        \x20           w.set_project_data(d)\n            data.append(w.project_data())\n\
+        \x20       print('data', data, w.new_file().settings().get('tab_size'))\n\
+        \x20       path = os.path.join(sublime.cache_path(), 'Tool', 'x.json')\n\
+        \x20       with open(path, 'w') as f: f.write('1')\n\
+        \x20       print('kept', open(path).read())\n\
+        \x20       try: open(os.path.join(sublime.packages_path(), 'none', 'x'), 'w')\n\
+        \x20       except FileNotFoundError: print('elsewhere not')\n";
+    let Some(mut l) = with("projects", code) else { return };
+    l.run("look", "null");
+    for line in
+        ["data [None, {}, None, {'folders': []}, {'settings': {'tab_size': 7}}] 7", "kept 1", "elsewhere not"]
+    {
+        l.until(line, |l| l.said(line));
+    }
+}
+
+#[test]
 fn commands_know_where_the_mouse_is() {
     let code = "import sublime_plugin\n\
         class ClickedCommand(sublime_plugin.TextCommand):\n    def want_event(self): return True\n\

@@ -576,6 +576,9 @@ def query_completions(view, prefix, locations, request):
             continue
         if isinstance(found, tuple) and len(found) == 2 and isinstance(found[1], int):
             found, flags = found
+        if found is not None and not hasattr(found, "__iter__"):
+            # Some answer with `False` for nothing.
+            continue
         sublime.send_completions(request, found, flags)
 
 

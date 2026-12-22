@@ -758,7 +758,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         "close_workspace" | "close_project" => {
             let x = app.window_mut(w).expect("checked above");
             x.project_file = None;
-            x.project = Map::new();
+            x.project = None;
             x.side_bar = Default::default();
             app.project_changed(w);
         }

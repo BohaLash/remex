@@ -370,7 +370,8 @@ impl App {
         }
         if element.is_none() {
             let project = self.windows.iter().find(|w| w.tabs().any(|v| self.views[&v].buffer == buffer));
-            let project = project.and_then(|w| w.project.get("settings")).and_then(Value::as_object);
+            let project =
+                project.and_then(|w| w.project.as_ref()?.get("settings")).and_then(Value::as_object);
             layers.extend(project.map(|m| Arc::new(m.clone())));
         }
         layers.push(self.prefs.syntax_settings(b.syntax()));

@@ -860,7 +860,8 @@ impl App {
 
     pub fn filters(&self, window: WindowId) -> Filters {
         let mut layers = self.prefs.global_layers();
-        let project = self.window(window).and_then(|w| w.project.get("settings")).and_then(Value::as_object);
+        let project =
+            self.window(window).and_then(|w| w.project.as_ref()?.get("settings")).and_then(Value::as_object);
         layers.extend(project.map(|m| Arc::new(m.clone())));
         let s = remex_config::Settings::new(layers);
         Filters {

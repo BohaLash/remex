@@ -123,7 +123,8 @@ pub struct Window {
     /// Files that were closed, with their cursor.
     pub closed: Vec<(PathBuf, usize)>,
     pub project_file: Option<PathBuf>,
-    pub project: Map,
+    /// What the project file says, or a plugin.
+    pub project: Option<Map>,
     pub build_system: String,
     pub build_variant: Option<String>,
     pub results_view: Option<ViewId>,
@@ -171,7 +172,7 @@ impl Window {
             jump_at: 0,
             closed: vec![],
             project_file: None,
-            project: Map::new(),
+            project: None,
             build_system: String::new(),
             build_variant: None,
             results_view: None,

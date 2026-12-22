@@ -86,7 +86,8 @@ pub fn systems(app: &App, w: WindowId) -> Vec<BuildSystem> {
             Some(BuildSystem { path, name, data })
         })
         .collect();
-    let project = app.window(w).and_then(|w| w.project.get("build_systems")).map_or(&[][..], Value::items);
+    let project =
+        app.window(w).and_then(|w| w.project.as_ref()?.get("build_systems")).map_or(&[][..], Value::items);
     for s in project.iter().filter_map(Value::as_object) {
         let name = s.get("name").and_then(Value::as_str).unwrap_or("Project").to_owned();
         out.push(BuildSystem { path: format!("project:{name}"), name, data: s.clone() });

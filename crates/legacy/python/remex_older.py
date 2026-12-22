@@ -138,14 +138,25 @@ def add(module, **names):
 
 @patch("builtins")
 def _(m):
-    """Files could be opened with `U`, which is how all are read now."""
+    """Files could be opened with `U`, which is how all are read now. And
+    plugins count on a folder for each package in the cache."""
     real = m.open
 
     @functools.wraps(real)
     def open(file, mode="r", *args, **options):
         if isinstance(mode, str) and "U" in mode:
             mode = mode.replace("U", "") or "r"
-        return real(file, mode, *args, **options)
+        try:
+            return real(file, mode, *args, **options)
+        except FileNotFoundError:
+            if mode[0] == "r" or not isinstance(file, str) or not in_cache(file):
+                raise
+            os.makedirs(os.path.dirname(file), exist_ok=True)
+            return real(file, mode, *args, **options)
+
+    def in_cache(file):
+        sublime = sys.modules.get("sublime")
+        return sublime and os.path.abspath(file).startswith(os.path.join(sublime.cache_path(), ""))
 
     m.open = open
 

@@ -197,18 +197,26 @@ folders, archives = "", ""
 SUFFIX = ".sublime-package"
 
 
+def is_there(folder, name):
+    """With this very name, even if capitals do not matter for the system."""
+    return os.path.exists(os.path.join(folder, name)) and name in os.listdir(folder)
+
+
 class PackageFinder:
+    """Packages come before libraries with the same name, as in Sublime Text,
+    but not before those of Python."""
+
     def find_spec(self, name, path=None, target=None):
-        if "." in name or not name:
+        if "." in name or not name or name in getattr(sys, "stdlib_module_names", ()):
             return None
         places = []
         folder = os.path.join(folders, name)
-        if os.path.isdir(folder):
+        if is_there(folders, name) and os.path.isdir(folder):
             places.append(folder)
         if name == "Default":
             places.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), name))
         archive = os.path.join(archives, name + SUFFIX)
-        if os.path.isfile(archive):
+        if is_there(archives, name + SUFFIX):
             places.insert(1 if os.path.isdir(folder) else 0, archive)
         if not places:
             return None
@@ -370,7 +378,7 @@ def main():
     # Libraries that plugins expect to be there, unless a package brought them.
     sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libraries"))
     sys.path_hooks.insert(0, ArchiveFinder)
-    sys.meta_path.append(PackageFinder())
+    sys.meta_path.insert(0, PackageFinder())
     import remex_older
 
     remex_older.install()

@@ -133,6 +133,10 @@ pub struct App {
     pub recent_files: Vec<PathBuf>,
     pub recent_projects: Vec<PathBuf>,
     pub console: Vec<String>,
+    /// Files written here, to tell them from what other programs change.
+    pub(crate) written: HashMap<PathBuf, remex_text::source::Stamp>,
+    /// Whoever waits for files to be closed.
+    pub(crate) waiting: Vec<(Vec<ViewId>, Box<dyn FnOnce()>)>,
     /// Keys typed so far of a longer binding.
     pub pending_keys: Vec<Key>,
     /// Something visible changed.
@@ -184,6 +188,8 @@ impl App {
             recent_files: vec![],
             recent_projects: vec![],
             console: vec![],
+            written: HashMap::new(),
+            waiting: vec![],
             pending_keys: vec![],
             redraw: true,
             caret_moved: Instant::now(),

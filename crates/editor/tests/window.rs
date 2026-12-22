@@ -320,3 +320,47 @@ fn bundled_commands_exist() {
     missing.dedup();
     assert_eq!(missing, Vec::<String>::new());
 }
+
+#[test]
+fn composes_text() {
+    let mut t = Test::new("compose");
+    let v = t.open("", "a|b c|");
+    t.app.compose(v, "k", 1..1);
+    t.app.compose(v, "ka", 2..2);
+    t.expect("aka|b cka|");
+    assert_eq!(t.app.composing(v), Some(6..8));
+    // The final text replaces what was composed.
+    t.app.compose(v, "", 0..0);
+    let w = t.w;
+    t.app.type_text(w, "か");
+    t.expect("aか|b cか|");
+    assert_eq!(t.app.composing(v), None);
+}
+
+#[test]
+fn follows_changes_on_disk() {
+    let mut t = Test::new("disk");
+    let file = t.file("p/a.txt", "one");
+    let dir = t.home.join("p");
+    t.app.open_paths(t.w, &[dir.clone(), file.clone()], true);
+    t.settle();
+    let v = t.app.focused_view().unwrap();
+    std::fs::write(&file, "two two").unwrap();
+    let new = t.file("p/b.txt", "");
+    t.app.files_changed(&[file.clone(), new.clone()]);
+    t.settle();
+    assert_eq!(t.app.text(v), "two two");
+    let rows = |t: &Test| t.app.window(t.w).unwrap().side_bar.rows().len();
+    assert_eq!(rows(&t), 3);
+    std::fs::remove_file(&new).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    t.app.files_changed(&[file, new]);
+    assert_eq!(rows(&t), 1);
+    assert!(t.app.buffer(v).missing);
+    assert!(t.app.watched().contains(&dir));
+    // Preferences apply as soon as they are saved elsewhere.
+    let user = t.home.join("Packages/User/Preferences.sublime-settings");
+    std::fs::write(&user, r#"{"tab_size": 7}"#).unwrap();
+    t.app.files_changed(&[user]);
+    assert_eq!(t.app.view(v).options.tab_size, 7);
+}

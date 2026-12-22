@@ -1,0 +1,98 @@
+//! Reactions to files that other programs changed.
+
+use crate::app::App;
+use crate::cmd_window;
+use crate::plugin::Event;
+use crate::window::WindowId;
+use remex_text::source::Stamp;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+
+impl App {
+    /// The window started or stopped to get the keyboard input.
+    pub fn window_focused(&mut self, window: WindowId, on: bool) {
+        let view = self.window(window).and_then(|w| w.active_view());
+        if on {
+            self.active_window = Some(window);
+            if let Some(v) = view {
+                self.check_file(v);
+                self.emit(Event::Activated(v));
+            }
+            return;
+        }
+        let views: Vec<_> = self.window(window).map_or(vec![], |w| w.tabs().collect());
+        for v in views {
+            let b = self.buffer(v);
+            let wants = self.view(v).settings.bool("save_on_focus_lost", false);
+            if wants && b.file.is_some() && b.is_dirty() {
+                self.save(v);
+            }
+        }
+        if let Some(v) = view {
+            self.emit(Event::Deactivated(v));
+        }
+    }
+
+    /// Folders whose changes matter: packages, open folders, and the folders
+    /// of open files.
+    pub fn watched(&self) -> BTreeSet<PathBuf> {
+        let mut out = BTreeSet::new();
+        out.insert(self.prefs.paths.packages());
+        out.insert(self.prefs.paths.installed());
+        for w in &self.windows {
+            out.extend(w.side_bar.folders.iter().map(|f| f.path.clone()));
+            out.extend(w.project_file.as_ref().and_then(|p| p.parent()).map(Path::to_owned));
+        }
+        let files = self.buffers.values().filter_map(|b| b.file.as_ref()?.parent().map(Path::to_owned));
+        let files: Vec<PathBuf> = files.collect();
+        for dir in files {
+            if !out.iter().any(|d| dir.starts_with(d)) {
+                out.insert(dir);
+            }
+        }
+        out
+    }
+
+    /// Something happened to these files or folders.
+    pub fn files_changed(&mut self, paths: &[PathBuf]) {
+        let changed: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let near = |p: &Path| changed.contains(p) || p.parent().is_some_and(|d| changed.contains(d));
+        let open: Vec<_> = (self.views.iter())
+            .filter(|(_, v)| self.buffers[&v.buffer].file.as_deref().is_some_and(near))
+            .map(|(id, _)| *id)
+            .collect();
+        for v in open {
+            if self.views.contains_key(&v) {
+                self.check_file(v);
+            }
+        }
+        let packages = [self.prefs.paths.packages(), self.prefs.paths.installed()];
+        for p in paths.iter().filter(|p| packages.iter().any(|d| p.starts_with(d))) {
+            let now = Stamp::read(p).ok();
+            // Files that were saved here are already known.
+            if self.written.get(p.as_path()).is_some_and(|s| Some(*s) == now) {
+                continue;
+            }
+            if p.starts_with(&packages[1]) || p.is_dir() && p.parent() == Some(&packages[0]) {
+                self.reload_packages();
+                self.emit(Event::PackagesChanged);
+                break;
+            }
+            self.file_written(p);
+        }
+        for id in self.windows.iter().map(|w| w.id).collect::<Vec<_>>() {
+            let Some(w) = self.window(id) else { continue };
+            // Only what comes and goes changes the tree, not what is edited.
+            let shown = |p: &&PathBuf| {
+                let dir = p.parent().unwrap_or(p);
+                let listed = w.side_bar.open.get(dir).map(|l| l.iter().any(|e| e.path == **p));
+                listed.is_some_and(|l| l != p.exists()) || w.side_bar.open.contains_key(p.as_path())
+            };
+            if paths.iter().any(|p| shown(&p)) {
+                cmd_window::refresh(self, id);
+            } else if paths.iter().any(|p| w.side_bar.folder_of(p).is_some()) {
+                self.index_folders(id);
+            }
+        }
+    }
+}

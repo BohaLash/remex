@@ -23,6 +23,7 @@ pub enum Event {
     NewWindow(WindowId),
     PreCloseWindow(WindowId),
     PostCommand(Option<ViewId>, String, Value),
+    PackagesChanged,
     Exit,
 }
 
@@ -44,6 +45,7 @@ impl Event {
             Event::NewWindow(_) => "on_new_window",
             Event::PreCloseWindow(_) => "on_pre_close_window",
             Event::PostCommand(..) => "on_post_command",
+            Event::PackagesChanged => "on_packages_changed",
             Event::Exit => "on_exit",
         }
     }

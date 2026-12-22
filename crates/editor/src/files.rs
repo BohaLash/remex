@@ -420,6 +420,9 @@ impl App {
 
     /// Follows changes to the user's own configuration.
     pub fn file_written(&mut self, path: &Path) {
+        if let Ok(stamp) = Stamp::read(path) {
+            self.written.insert(path.to_owned(), stamp);
+        }
         let Ok(rel) = path.strip_prefix(self.prefs.paths.packages()) else { return };
         let rel = format!("Packages/{}", rel.to_string_lossy());
         let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
@@ -446,6 +449,22 @@ impl App {
         }
         for h in self.plugins.hosts.clone() {
             h.file_changed(self, &rel);
+        }
+    }
+
+    /// Calls back when all of the views are closed.
+    pub fn when_closed(&mut self, views: Vec<ViewId>, done: Box<dyn FnOnce()>) {
+        self.waiting.push((views, done));
+        self.check_waiting();
+    }
+
+    pub(crate) fn check_waiting(&mut self) {
+        for (views, done) in std::mem::take(&mut self.waiting) {
+            if views.iter().any(|v| self.views.contains_key(v)) {
+                self.waiting.push((views, done));
+            } else {
+                done();
+            }
         }
     }
 
@@ -681,6 +700,7 @@ impl App {
         if !self.views.values().any(|o| o.buffer == v.buffer) {
             self.buffers.remove(&v.buffer);
         }
+        self.check_waiting();
     }
 
     /// Closes a window. Unsaved text is kept in the session if hot exit is on.

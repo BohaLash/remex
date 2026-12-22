@@ -142,6 +142,7 @@ impl App {
 
     pub fn add_tab(&mut self, window: WindowId, view: ViewId, flags: OpenFlags) {
         let mut replaced = None;
+        let was = self.window(window).and_then(|w| w.active_view());
         let Some(w) = self.window_mut(window) else { return };
         let g = w.active_group;
         let group = &mut w.groups[g];
@@ -167,13 +168,17 @@ impl App {
         }
         self.refresh_settings(view);
         if !flags.keep_focus {
-            self.activate(window, view);
+            self.activate_after(window, was, view);
         }
     }
 
     /// Moves the focus to a tab.
     pub fn activate(&mut self, window: WindowId, view: ViewId) {
         let before = self.window(window).and_then(|w| w.active_view());
+        self.activate_after(window, before, view);
+    }
+
+    fn activate_after(&mut self, window: WindowId, before: Option<ViewId>, view: ViewId) {
         if let Some(w) = self.window_mut(window) {
             w.focus_view(view);
         }

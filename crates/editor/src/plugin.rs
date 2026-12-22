@@ -75,22 +75,32 @@ impl Event {
 /// Runs the plugins of one language. Methods may be entered again while a
 /// plugin is running, since plugins run commands themselves.
 pub trait PluginHost {
-    fn run_text(&self, app: &mut App, view: ViewId, name: &str, args: &Value) -> bool;
-    fn run_window(&self, app: &mut App, window: Option<WindowId>, name: &str, args: &Value) -> bool;
-    fn event(&self, app: &mut App, event: &Event);
-    fn query_context(&self, app: &mut App, view: ViewId, c: &Condition) -> Option<bool>;
+    fn run_text(&self, _: &mut App, _view: ViewId, _name: &str, _args: &Value) -> bool {
+        false
+    }
+    fn run_window(&self, _: &mut App, _window: Option<WindowId>, _name: &str, _args: &Value) -> bool {
+        false
+    }
+    fn event(&self, _: &mut App, _event: &Event) {}
+    fn query_context(&self, _: &mut App, _view: ViewId, _: &Condition) -> Option<bool> {
+        None
+    }
     /// Lets plugins replace a command before it runs.
-    fn rewrite(&self, app: &mut App, view: ViewId, name: &str, args: &Value) -> Option<(String, Value)>;
+    fn rewrite(&self, _: &mut App, _view: ViewId, _name: &str, _args: &Value) -> Option<(String, Value)> {
+        None
+    }
     /// Asks for completions, which may arrive later through
     /// [`crate::complete::add`].
-    fn completions(&self, app: &mut App, view: ViewId, prefix: &str, at: &[usize], request: u64);
-    fn is_enabled(&self, app: &mut App, view: Option<ViewId>, name: &str, args: &Value) -> Option<bool>;
+    fn completions(&self, _: &mut App, _view: ViewId, _prefix: &str, _at: &[usize], _request: u64) {}
+    fn is_enabled(&self, _: &mut App, _view: Option<ViewId>, _name: &str, _args: &Value) -> Option<bool> {
+        None
+    }
     /// Says what is special about a command, for lists of commands.
     fn label(&self, _name: &str) -> Option<&'static str> {
         None
     }
     /// A file of a package was changed, added or removed.
-    fn file_changed(&self, app: &mut App, path: &str);
+    fn file_changed(&self, _: &mut App, _path: &str) {}
 }
 
 #[derive(Default)]

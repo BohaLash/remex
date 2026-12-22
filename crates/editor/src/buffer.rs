@@ -147,6 +147,7 @@ pub struct Buffer {
     pub missing: bool,
     pub huge: Option<Huge>,
     pub saving: Option<Saving>,
+    changes: Vec<Value>,
     /// Settings that come from the syntax and the project.
     pub settings: Arc<Map>,
     pub change_count: u64,
@@ -186,6 +187,7 @@ impl Buffer {
             missing: false,
             huge: None,
             saving: None,
+            changes: vec![],
             settings: Arc::default(),
             change_count: 0,
             reference: None,
@@ -308,6 +310,44 @@ impl Buffer {
                 });
             }
         }
+    }
+
+    /// Keeps changes that are about to happen, for plugins that follow them.
+    pub(crate) fn record(&mut self, changes: &[(Range<usize>, Vec<u8>)]) {
+        let rope = self.rope.clone();
+        self.record_in(&rope, changes);
+    }
+
+    pub(crate) fn record_in(&mut self, rope: &Rope, changes: &[(Range<usize>, Vec<u8>)]) {
+        let place = |at: usize| {
+            let start = rope.line_start(at);
+            let before = rope.text(start..at);
+            let col = before.chars().count();
+            let numbers = [
+                rope.byte_to_char(at),
+                rope.byte_to_line(at),
+                col,
+                before.encode_utf16().count(),
+                at - start,
+            ];
+            Value::Array(numbers.into_iter().map(Value::from).collect())
+        };
+        // From the end to the start, so that each is right for the text that
+        // the ones before it left.
+        for (range, new) in changes.iter().rev() {
+            let old = rope.text(range.clone());
+            let new = String::from_utf8_lossy(new).into_owned();
+            let sizes = [Value::from(old.len()), Value::from(old.encode_utf16().count())];
+            let [len8, len16] = sizes;
+            self.changes.push(vec![place(range.start), place(range.end), len8, len16, new.into()].into());
+        }
+    }
+
+    /// Changes since the last call: places of the start and the end, sizes of
+    /// the old text in bytes and in units of UTF-16, and the new text. A
+    /// place is position, row, column, and column in UTF-16 and in bytes.
+    pub fn take_changes(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.changes)
     }
 
     /// Is a command changing the text right now?

@@ -233,6 +233,14 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             let path = a.str(0)?;
             app.prefs.packages.read_text(path).ok_or_else(|| format!("{path} was not found"))?.into()
         }
+        // Each byte as a character with that number.
+        "load_binary_resource" => {
+            let path = a.str(0)?;
+            let bytes = app.prefs.packages.read(path).ok_or_else(|| format!("{path} was not found"))?;
+            bytes.into_iter().map(char::from).collect::<String>().into()
+        }
+        "recent_files" => list(&app.recent_files, |p| path_value(p)),
+        "recent_projects" => list(&app.recent_projects, |p| path_value(p)),
         "packages" => strings(app.prefs.packages.names()),
         "package_files" => strings(app.prefs.packages.package_files(a.str(0)?)),
         "encode_value" => match a.bool(1, false) {
@@ -916,6 +924,14 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             Selector::new(a.str(1)?).matches(scopes).into()
         }
         "score_selector" => score(app.buffer_mut(v).scope_at(at(0)), a.str(1)?),
+        "style_for_scope" => {
+            let scheme = app.prefs.scheme(&app.view(v).settings);
+            let s = scheme.style(ScopeStack::parse(a.str(0)?));
+            map! {
+                "foreground" => hex(s.fg), "background" => s.bg.map(hex), "bold" => s.bold, "italic" => s.italic
+            }
+            .into()
+        }
         "extract_scope" => {
             let at = at(0);
             let scopes = app.buffer_mut(v).scope_at(at);

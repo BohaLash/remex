@@ -531,6 +531,9 @@ pub fn show_commands(app: &mut App, w: WindowId, text: &str) {
             }
             let mut item = Item::new(caption);
             item.annotation = app.prefs.keymap.keys_for(command, &args).unwrap_or_default();
+            if let Some(label) = app.command_label(command) {
+                item.annotation = format!("{label}  {}", item.annotation).trim_end().to_owned();
+            }
             found.push((item, (command.to_owned(), args)));
         }
     }

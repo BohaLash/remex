@@ -413,6 +413,7 @@ dependencies = [
  "libc",
  "remex-config",
  "remex-editor",
+ "remex-legacy",
  "remex-lua",
  "remex-mac",
  "remex-syntax",
@@ -436,6 +437,14 @@ dependencies = [
  "remex-syntax",
  "remex-text",
  "remex-theme",
+]
+
+[[package]]
+name = "remex-legacy"
+version = "0.1.0"
+dependencies = [
+ "remex-config",
+ "remex-editor",
 ]
 
 [[package]]

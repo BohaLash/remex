@@ -1,0 +1,258 @@
+//! Runs plugins for Sublime Text against an editor without a screen. Any
+//! Python will do for that; without one the tests are skipped.
+
+#[path = "../../editor/tests/common/mod.rs"]
+mod common;
+
+use common::Test;
+use remex_config::{Value, json, map};
+use remex_editor::Effect;
+use remex_editor::keymap::{Condition, Op};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+struct Legacy {
+    t: Test,
+    host: Rc<remex_legacy::Host>,
+}
+
+fn python() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("REMEX_PYTHON") {
+        return Some(p.into());
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("python3")).find(|p| p.is_file())
+}
+
+fn with(name: &str, code: &str) -> Option<Legacy> {
+    let Some(python) = python() else {
+        eprintln!("skipped, as there is no Python");
+        return None;
+    };
+    let mut t = Test::new(name);
+    t.file("Packages/Tool/tool.py", code);
+    t.file("Packages/Tool/lib/helper.py", "NAME = 'helper'");
+    t.app.reload_packages();
+    let host = remex_legacy::install(&mut t.app);
+    host.use_python(python);
+    let mut l = Legacy { t, host };
+    l.until("the plugin loads", |l| !l.host.loaded().is_empty() || l.said("did not load"));
+    assert!(!l.said("did not load"), "{:?}", l.t.app.console);
+    Some(l)
+}
+
+impl Legacy {
+    fn until(&mut self, what: &str, f: impl Fn(&Legacy) -> bool) {
+        let begin = Instant::now();
+        while !f(self) {
+            assert!(begin.elapsed() < Duration::from_secs(15), "{what}: {:?}", self.t.app.console);
+            self.t.settle();
+        }
+    }
+
+    fn said(&self, text: &str) -> bool {
+        self.t.app.console.iter().any(|l| l.contains(text))
+    }
+
+    fn run(&mut self, name: &str, args: &str) {
+        let args = json::parse(args).unwrap();
+        assert!(self.t.app.run(name, &args), "{name} is unknown: {:?}", self.t.app.console);
+    }
+}
+
+#[test]
+fn commands() {
+    let Some(mut l) = with(
+        "py-commands",
+        r#"
+import sublime, sublime_plugin
+
+class ShoutLoudCommand(sublime_plugin.TextCommand):
+    def run(self, edit, mark="!"):
+        for r in self.view.sel():
+            self.view.replace(edit, r, self.view.substr(r).upper() + mark)
+        self.view.insert(edit, 0, "é")
+        self.view.run_command("inner", {"n": 3})
+        self.view.sel().clear()
+        self.view.sel().add(sublime.Region(1, 2))
+
+class InnerCommand(sublime_plugin.TextCommand):
+    def run(self, edit, n):
+        self.view.insert(edit, self.view.size(), "." * n)
+
+class PickCommand(sublime_plugin.WindowCommand):
+    def run(self):
+        self.window.show_quick_panel(["a", sublime.QuickPanelItem("b", "more")], self.done)
+    def done(self, i):
+        print("picked", i)
+    def is_enabled(self, off=False):
+        return not off
+"#,
+    ) else {
+        return;
+    };
+    let v = l.t.open("", "one «two» three");
+    l.run("shout_loud", r#"{"mark": "?"}"#);
+    assert_eq!(l.t.shown(), "é«o»ne TWO? three...");
+    l.run("undo", "null");
+    assert_eq!(l.t.app.text(v), "one two three");
+    l.run("pick", "null");
+    l.run("move_selection", r#"{"by": 1}"#);
+    l.run("select", "null");
+    l.until("the choice arrives", |l| l.said("picked 1"));
+    assert!(l.t.app.is_enabled("pick", &Value::Null));
+    assert!(!l.t.app.is_enabled("pick", &map! { "off" => true }.into()));
+    assert_eq!(l.t.app.command_label("pick"), Some("legacy"));
+}
+
+#[test]
+fn listeners() {
+    let Some(mut l) = with(
+        "py-listeners",
+        r#"
+import sublime, sublime_plugin
+
+class Listener(sublime_plugin.EventListener):
+    def on_modified(self, view):
+        view.set_status("size", str(view.size()))
+    def on_modified_async(self, view):
+        print("async", view.size())
+    def on_pre_save(self, view):
+        view.run_command("append", {"characters": "saved"})
+    def on_query_context(self, view, key, operator, operand, match_all):
+        if key == "tool_ready":
+            return operand if operator == sublime.OP_EQUAL else not operand
+    def on_query_completions(self, view, prefix, locations):
+        return [sublime.CompletionItem("hello_py", completion="hello()"), ("other\tnote", "o$0")]
+    def on_text_command(self, view, name, args):
+        if name == "left_delete":
+            return ("insert", {"characters": "<"})
+
+class Viewer(sublime_plugin.ViewEventListener):
+    @classmethod
+    def is_applicable(cls, settings):
+        return settings.get("syntax", "").endswith("Plain text.tmLanguage")
+    def on_post_save(self):
+        print("viewer", self.view.file_name().rsplit("/")[-1])
+
+class Changes(sublime_plugin.TextChangeListener):
+    def on_text_changed(self, changes):
+        for c in changes:
+            print("change", c.a.pt, c.a.row, c.b.pt, repr(c.str))
+"#,
+    ) else {
+        return;
+    };
+    let file = l.t.file("a.txt", "");
+    let v = l.t.app.open_file(l.t.w, &file, Default::default()).unwrap();
+    l.t.settle();
+    l.t.type_("he");
+    l.until("the text is followed", |l| l.said("async 2") && l.said("change 1 0 1 'e'"));
+    assert_eq!(l.t.app.view(v).status["size"], "2");
+    l.t.app.save(v);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hesaved");
+    l.until("the view listener is called", |l| l.said("viewer a.txt"));
+    let mut c =
+        Condition { key: "tool_ready".into(), op: Op::Equal, operand: Value::Bool(true), match_all: false };
+    assert!(l.t.app.check(&c));
+    c.op = Op::NotEqual;
+    assert!(!l.t.app.check(&c));
+    l.t.app.run("undo", &Value::Null);
+    l.run("auto_complete", "null");
+    l.until("completions arrive", |l| l.t.app.completions.shown.iter().any(|c| c.item.contents == "hello()"));
+    l.run("left_delete", "null");
+    assert_eq!(l.t.app.text(v), "he<");
+}
+
+#[test]
+fn dialogs_settings_and_threads() {
+    let Some(mut l) = with(
+        "py-dialogs",
+        r#"
+import sublime, sublime_plugin, threading
+from .lib import helper
+
+def plugin_loaded():
+    s = sublime.load_settings("Tool.sublime-settings")
+    s.add_on_change("x", lambda: print("now", s.get("level")))
+    print("level", s.get("level", 1), helper.NAME)
+
+class AskCommand(sublime_plugin.ApplicationCommand):
+    def run(self):
+        print("answer", sublime.ok_cancel_dialog("Sure?", "Yes"))
+
+class WorkCommand(sublime_plugin.WindowCommand):
+    def run(self):
+        view = self.window.active_view()
+        def work():
+            print("thread", view.substr(sublime.Region(0, 3)))
+            view.run_command("insert", {"characters": "T"})
+            sublime.set_timeout(lambda: print("main", view.size()), 1)
+        threading.Thread(target=work).start()
+
+class SaveCommand(sublime_plugin.ApplicationCommand):
+    def run(self):
+        sublime.load_settings("Tool.sublime-settings").set("level", 7)
+        sublime.save_settings("Tool.sublime-settings")
+"#,
+    ) else {
+        return;
+    };
+    l.until("plugin_loaded is called", |l| l.said("level 1 helper"));
+    let v = l.t.open("", "abcdef|");
+    l.run("ask", "null");
+    // The editor goes on while the plugin waits for the answer.
+    l.t.type_("x");
+    assert_eq!(l.t.app.text(v), "abcdefx");
+    let ask = l.t.app.effects.iter().position(|e| matches!(e, Effect::Ask(..))).unwrap();
+    let Effect::Ask(_, _, done) = l.t.app.effects.remove(ask) else { unreachable!() };
+    done(&mut l.t.app, 0);
+    l.until("the answer arrives", |l| l.said("answer True"));
+    l.run("work", "null");
+    l.until("the thread is done", |l| l.said("thread abc") && l.said("main 8"));
+    assert_eq!(l.t.app.text(v), "abcdefxT");
+    l.run("save", "null");
+}
+
+#[test]
+fn problems() {
+    let Some(mut l) = with(
+        "py-problems",
+        r#"
+import sublime_plugin, os
+
+class BadCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        raise RuntimeError("oh no")
+
+class DieCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        os._exit(1)
+"#,
+    ) else {
+        return;
+    };
+    let v = l.t.open("", "|");
+    l.run("bad", "null");
+    l.until("the error is shown", |l| l.said("oh no") && l.said("tool.py"));
+    // The editor survives the end of Python.
+    l.run("die", "null");
+    l.until("the end is noticed", |l| !l.host.is_running());
+    l.t.type_("fine");
+    assert_eq!(l.t.app.text(v), "fine");
+    l.run("restart_legacy_plugins", "null");
+    l.until("it is back", |l| !l.host.loaded().is_empty());
+}
+
+/// Downloads the real thing: `REMEX_INSTALL_TO=folder cargo test -- --ignored`.
+#[test]
+#[ignore = "needs the network"]
+fn installs() {
+    let folder = PathBuf::from(std::env::var_os("REMEX_INSTALL_TO").expect("a folder"));
+    remex_legacy::install::fetch(&folder).unwrap();
+    let python = folder.join("python/bin/python3");
+    let out = std::process::Command::new(python).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Python 3.8.20");
+    assert!(!folder.join("new").exists());
+}

@@ -57,6 +57,7 @@ fn start(paths: Paths, args: Args) -> ExitCode {
         setup: Box::new(move |app| {
             if !args.fresh {
                 remex_lua::install(app);
+                remex_legacy::install(app);
                 app.keeps_session = true;
                 ipc::listen(app, &home);
             }

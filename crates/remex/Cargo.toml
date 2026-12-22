@@ -10,6 +10,7 @@ build = "build.rs"
 libc.workspace = true
 remex-config.workspace = true
 remex-editor.workspace = true
+remex-legacy.workspace = true
 remex-lua.workspace = true
 remex-syntax.workspace = true
 

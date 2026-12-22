@@ -1,0 +1,13 @@
+[package]
+name = "remex-legacy"
+description = "Runs plugins that were written for Sublime Text in Python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+remex-config.workspace = true
+remex-editor.workspace = true
+
+[dev-dependencies]
+remex-config.workspace = true

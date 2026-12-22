@@ -1,0 +1,1644 @@
+"""The `sublime` module for plugins, on top of the API of the editor."""
+
+import html as _html
+import json as _json
+import os as _os
+import re as _re
+import threading as _threading
+
+import remex_host as _host
+
+_call = _host.call
+
+HOVER_TEXT, HOVER_GUTTER, HOVER_MARGIN = 1, 2, 3
+
+ENCODED_POSITION, TRANSIENT, FORCE_GROUP = 1, 4, 8
+SEMI_TRANSIENT, ADD_TO_SELECTION, REPLACE_MRU, CLEAR_TO_RIGHT, FORCE_CLONE = 16, 32, 64, 128, 256
+IGNORECASE, LITERAL, WHOLEWORD, REVERSE, WRAP = 2, 1, 4, 8, 16
+
+DRAW_EMPTY, HIDE_ON_MINIMAP, DRAW_EMPTY_AS_OVERWRITE, PERSISTENT = 1, 2, 4, 16
+DRAW_NO_FILL = 32
+DRAW_OUTLINED = 32
+HIDDEN, DRAW_NO_OUTLINE, DRAW_SOLID_UNDERLINE = 128, 256, 512
+DRAW_STIPPLED_UNDERLINE, DRAW_SQUIGGLY_UNDERLINE, NO_UNDO = 1024, 2048, 8192
+
+OP_EQUAL, OP_NOT_EQUAL, OP_REGEX_MATCH, OP_NOT_REGEX_MATCH, OP_REGEX_CONTAINS, OP_NOT_REGEX_CONTAINS = range(6)
+
+CLASS_WORD_START, CLASS_WORD_END, CLASS_PUNCTUATION_START, CLASS_PUNCTUATION_END = 1, 2, 4, 8
+CLASS_SUB_WORD_START, CLASS_SUB_WORD_END, CLASS_LINE_START, CLASS_LINE_END = 16, 32, 64, 128
+CLASS_EMPTY_LINE = 256
+
+INHIBIT_WORD_COMPLETIONS, INHIBIT_EXPLICIT_COMPLETIONS = 8, 16
+DYNAMIC_COMPLETIONS, INHIBIT_REORDER = 32, 128
+COMPLETION_FORMAT_TEXT, COMPLETION_FORMAT_SNIPPET, COMPLETION_FORMAT_COMMAND = 0, 1, 2
+COMPLETION_FLAG_KEEP_PREFIX = 1
+
+HTML, COOPERATE_WITH_AUTO_COMPLETE, HIDE_ON_MOUSE_MOVE, HIDE_ON_MOUSE_MOVE_AWAY = 1, 2, 4, 8
+KEEP_ON_SELECTION_MODIFIED, HIDE_ON_CHARACTER_EVENT = 16, 32
+LAYOUT_INLINE, LAYOUT_BELOW, LAYOUT_BLOCK = 0, 1, 2
+MONOSPACE_FONT, KEEP_OPEN_ON_FOCUS_LOST, WANT_EVENT = 1, 2, 4
+DIALOG_CANCEL, DIALOG_YES, DIALOG_NO = 0, 1, 2
+
+KIND_ID_AMBIGUOUS, KIND_ID_KEYWORD, KIND_ID_TYPE, KIND_ID_FUNCTION, KIND_ID_NAMESPACE = range(5)
+KIND_ID_NAVIGATION, KIND_ID_MARKUP, KIND_ID_VARIABLE, KIND_ID_SNIPPET = range(5, 9)
+KIND_ID_COLOR_REDISH, KIND_ID_COLOR_ORANGISH, KIND_ID_COLOR_YELLOWISH, KIND_ID_COLOR_GREENISH = range(9, 13)
+KIND_ID_COLOR_CYANISH, KIND_ID_COLOR_BLUISH, KIND_ID_COLOR_PURPLISH, KIND_ID_COLOR_PINKISH = range(13, 17)
+KIND_ID_COLOR_DARK, KIND_ID_COLOR_LIGHT = 17, 18
+KIND_AMBIGUOUS = (KIND_ID_AMBIGUOUS, "", "")
+KIND_KEYWORD = (KIND_ID_KEYWORD, "", "")
+KIND_TYPE = (KIND_ID_TYPE, "", "")
+KIND_FUNCTION = (KIND_ID_FUNCTION, "", "")
+KIND_NAMESPACE = (KIND_ID_NAMESPACE, "", "")
+KIND_NAVIGATION = (KIND_ID_NAVIGATION, "", "")
+KIND_MARKUP = (KIND_ID_MARKUP, "", "")
+KIND_VARIABLE = (KIND_ID_VARIABLE, "", "")
+KIND_SNIPPET = (KIND_ID_SNIPPET, "s", "Snippet")
+
+SYMBOL_SOURCE_ANY, SYMBOL_SOURCE_INDEX, SYMBOL_SOURCE_OPEN_FILES = 0, 1, 2
+SYMBOL_TYPE_ANY, SYMBOL_TYPE_DEFINITION, SYMBOL_TYPE_REFERENCE = 0, 1, 2
+
+
+class _Flags(int):
+    """Names of the newer API, such as `sublime.RegionFlags.DRAW_EMPTY`."""
+
+
+def _flags(name, **values):
+    c = type(name, (_Flags,), {})
+    for k, v in values.items():
+        setattr(c, k, c(v))
+    globals()[name] = c
+
+
+_flags("HoverZone", TEXT=1, GUTTER=2, MARGIN=3)
+_flags(
+    "NewFileFlags", NONE=0, ENCODED_POSITION=1, TRANSIENT=4, FORCE_GROUP=8, SEMI_TRANSIENT=16,
+    ADD_TO_SELECTION=32, REPLACE_MRU=64, CLEAR_TO_RIGHT=128, FORCE_CLONE=256,
+)
+_flags("FindFlags", NONE=0, LITERAL=1, IGNORECASE=2, WHOLEWORD=4, REVERSE=8, WRAP=16)
+_flags("QuickPanelFlags", NONE=0, MONOSPACE_FONT=1, KEEP_OPEN_ON_FOCUS_LOST=2, WANT_EVENT=4)
+_flags(
+    "PopupFlags", NONE=0, COOPERATE_WITH_AUTO_COMPLETE=2, HIDE_ON_MOUSE_MOVE=4, HIDE_ON_MOUSE_MOVE_AWAY=8,
+    KEEP_ON_SELECTION_MODIFIED=16, HIDE_ON_CHARACTER_EVENT=32,
+)
+_flags(
+    "RegionFlags", NONE=0, DRAW_EMPTY=1, HIDE_ON_MINIMAP=2, DRAW_EMPTY_AS_OVERWRITE=4, PERSISTENT=16,
+    DRAW_NO_FILL=32, HIDDEN=128, DRAW_NO_OUTLINE=256, DRAW_SOLID_UNDERLINE=512,
+    DRAW_STIPPLED_UNDERLINE=1024, DRAW_SQUIGGLY_UNDERLINE=2048, NO_UNDO=8192,
+)
+_flags("QueryOperator", EQUAL=0, NOT_EQUAL=1, REGEX_MATCH=2, NOT_REGEX_MATCH=3, REGEX_CONTAINS=4, NOT_REGEX_CONTAINS=5)
+_flags(
+    "PointClassification", NONE=0, WORD_START=1, WORD_END=2, PUNCTUATION_START=4, PUNCTUATION_END=8,
+    SUB_WORD_START=16, SUB_WORD_END=32, LINE_START=64, LINE_END=128, EMPTY_LINE=256,
+)
+_flags(
+    "AutoCompleteFlags", NONE=0, INHIBIT_WORD_COMPLETIONS=8, INHIBIT_EXPLICIT_COMPLETIONS=16,
+    DYNAMIC_COMPLETIONS=32, INHIBIT_REORDER=128,
+)
+_flags("CompletionItemFlags", NONE=0, KEEP_PREFIX=1)
+_flags("CompletionFormat", TEXT=0, SNIPPET=1, COMMAND=2)
+_flags("DialogResult", CANCEL=0, YES=1, NO=2)
+_flags("PhantomLayout", INLINE=0, BELOW=1, BLOCK=2)
+_flags("SymbolSource", ANY=0, INDEX=1, OPEN_FILES=2)
+_flags("SymbolType", ANY=0, DEFINITION=1, REFERENCE=2)
+_flags(
+    "KindId", AMBIGUOUS=0, KEYWORD=1, TYPE=2, FUNCTION=3, NAMESPACE=4, NAVIGATION=5, MARKUP=6, VARIABLE=7,
+    SNIPPET=8, COLOR_REDISH=9, COLOR_ORANGISH=10, COLOR_YELLOWISH=11, COLOR_GREENISH=12, COLOR_CYANISH=13,
+    COLOR_BLUISH=14, COLOR_PURPLISH=15, COLOR_PINKISH=16, COLOR_DARK=17, COLOR_LIGHT=18,
+)
+
+
+# Functions that the editor calls later
+
+_callbacks, _groups = {}, {}
+_next = 0
+
+
+def _callback(f, group=None, once=False):
+    global _next
+    if f is None:
+        return None
+    _next += 1
+    _callbacks[_next] = (f, once)
+    if group is not None:
+        group.append(_next)
+    return _next
+
+
+def run_callback(me, args):
+    f, once = _callbacks.get(me, (None, False))
+    if once:
+        _callbacks.pop(me, None)
+    if f:
+        f(*args)
+
+
+class _Group:
+    """What an overlay or popup may call, until another one replaces it."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        self.old, self.new = _groups.get(self.name, []), []
+        _groups[self.name] = self.new
+        return self.new
+
+    def __exit__(self, *_):
+        for me in self.old:
+            _callbacks.pop(me, None)
+
+
+# Functions of the module
+
+
+def version():
+    return "4200"
+
+
+def platform():
+    return _once("app.platform")
+
+
+def arch():
+    return _once("app.arch")
+
+
+def channel():
+    return "stable"
+
+
+_constants = {}
+
+
+def _once(name):
+    if name not in _constants:
+        _constants[name] = _call(name)
+    return _constants[name]
+
+
+def executable_path():
+    return _once("app.executable_path")
+
+
+def executable_hash():
+    return ("", "", "")
+
+
+def packages_path():
+    return _once("app.packages_path")
+
+
+def installed_packages_path():
+    return _once("app.installed_packages_path")
+
+
+def cache_path():
+    return _once("app.cache_path")
+
+
+def status_message(msg):
+    _call("app.status_message", str(msg))
+
+
+def _ask(text, buttons):
+    """Waits for an answer. The editor goes on meanwhile."""
+    return _call("app.ask", str(text), buttons)
+
+
+def error_message(msg):
+    _ask(msg, ["OK"])
+
+
+def message_dialog(msg):
+    _ask(msg, ["OK"])
+
+
+def ok_cancel_dialog(msg, ok_title="", title=""):
+    return _ask(msg, [ok_title or "OK", "Cancel"]) == 0
+
+
+def yes_no_cancel_dialog(msg, yes_title="", no_title="", title=""):
+    return {0: DIALOG_YES, 1: DIALOG_NO}.get(_ask(msg, [yes_title or "Yes", no_title or "No", "Cancel"]), DIALOG_CANCEL)
+
+
+def _paths(callback, many, **options):
+    def done(paths):
+        callback((paths if many else paths[0]) if paths else None)
+
+    _call("app.file_dialog", options, _callback(done, once=True))
+
+
+def open_dialog(callback, file_types=[], directory=None, multi_select=False, allow_folders=False):
+    _paths(callback, multi_select, directory=directory, multiple=multi_select)
+
+
+def save_dialog(callback, file_types=[], directory=None, name=None, extension=None):
+    _paths(callback, False, save=True, directory=directory, name=name)
+
+
+def select_folder_dialog(callback, directory=None, multi_select=False):
+    _paths(callback, multi_select, folders=True, directory=directory, multiple=multi_select)
+
+
+def run_command(cmd, args=None):
+    _call("app.run_command", cmd, args)
+
+
+def format_command(cmd, args=None):
+    return cmd if not args else cmd + " " + encode_value(args)
+
+
+def html_format_command(cmd, args=None):
+    return _html.escape(format_command(cmd, args), quote=True)
+
+
+def command_url(cmd, args=None):
+    return "subl:" + html_format_command(cmd, args)
+
+
+def get_clipboard(size_limit=16777216):
+    return _call("app.get_clipboard")[:size_limit]
+
+
+def get_clipboard_async(callback, size_limit=16777216):
+    set_timeout(lambda: callback(get_clipboard(size_limit)))
+
+
+def set_clipboard(text):
+    _call("app.set_clipboard", str(text))
+
+
+def _logging(name):
+    state = [False]
+
+    def switch(flag=None):
+        state[0] = not state[0] if flag is None else flag
+
+    switch.__name__ = name
+    return switch, lambda: state[0]
+
+
+log_commands, get_log_commands = _logging("log_commands")
+log_input, get_log_input = _logging("log_input")
+log_fps, get_log_fps = _logging("log_fps")
+log_result_regex, get_log_result_regex = _logging("log_result_regex")
+log_indexing, get_log_indexing = _logging("log_indexing")
+log_build_systems, get_log_build_systems = _logging("log_build_systems")
+log_control_tree, get_log_control_tree = _logging("log_control_tree")
+
+
+def score_selector(scope_name, selector):
+    return _call("app.score_selector", scope_name, selector)
+
+
+def load_resource(name):
+    try:
+        return _call("app.load_resource", name)
+    except ValueError:
+        raise FileNotFoundError("resource not found: " + name)
+
+
+def load_binary_resource(name):
+    try:
+        return _call("app.load_binary_resource", name).encode("latin-1")
+    except ValueError:
+        raise FileNotFoundError("resource not found: " + name)
+
+
+def find_resources(pattern):
+    return _call("app.find_resources", pattern)
+
+
+def encode_value(value, pretty=False, update_text=None):
+    return _json.dumps(value, ensure_ascii=False, indent="\t" if pretty else None, default=_host.plain)
+
+
+def decode_value(data):
+    return _call("app.decode_value", data)
+
+
+def expand_variables(value, variables):
+    return _call("app.expand_variables", value, variables)
+
+
+def set_timeout(callback, delay=0):
+    _host.main_loop.put_later(callback, delay / 1000)
+
+
+def set_timeout_async(callback, delay=0):
+    _host.async_loop.put_later(callback, delay / 1000)
+
+
+def active_window():
+    w = _call("app.active_window")
+    return Window(w if w is not None else -1)
+
+
+def windows():
+    return [Window(w) for w in _call("app.windows")]
+
+
+def get_macro():
+    return _call("app.macro")
+
+
+def project_history():
+    return _call("app.recent_projects")
+
+
+def folder_history():
+    return []
+
+
+def ui_info():
+    i = _call("app.ui_info")
+    style = "dark" if i["dark"] else "light"
+    palette = {k: i[k] for k in ("background", "foreground")}
+    return {
+        "system": {"style": style},
+        "theme": {"resolved_value": i["theme"], "value": i["theme"]},
+        "color_scheme": {"resolved_value": i["color_scheme"], "value": i["color_scheme"], "palette": palette},
+    }
+
+
+class Syntax:
+    def __init__(self, path, name, hidden, scope):
+        self.path, self.name, self.hidden, self.scope = path, name, hidden, scope
+
+    def __eq__(self, other):
+        return isinstance(other, Syntax) and self.path == other.path
+
+    def __hash__(self):
+        return hash(self.path)
+
+    def __repr__(self):
+        return "Syntax(%r, %r, %r, %r)" % (self.path, self.name, self.hidden, self.scope)
+
+
+def _syntax(s):
+    return s and Syntax(s["path"], s["name"], s["hidden"], s["scope"])
+
+
+def list_syntaxes():
+    return [_syntax(s) for s in _call("app.list_syntaxes")]
+
+
+def syntax_from_path(path):
+    return next((s for s in list_syntaxes() if s.path == path), None)
+
+
+def find_syntax_by_name(name):
+    return [s for s in list_syntaxes() if s.name == name]
+
+
+def find_syntax_by_scope(scope):
+    return [s for s in list_syntaxes() if s.scope == scope]
+
+
+def find_syntax_for_file(path, first_line=""):
+    return _syntax(_call("app.find_syntax_for_file", path, first_line))
+
+
+# Settings
+
+
+class Settings:
+    """Settings of a view, or of a file."""
+
+    def __init__(self, me=None, name=None):
+        self.settings_id, self._name = me, name
+        self._values = None
+
+    def _all(self):
+        if self._values is None:
+            self._values = _call("settings.load", self._name) or {}
+        return self._values
+
+    def get(self, key, default=None):
+        if self._name is None:
+            return _call("view.get_setting", self.settings_id, key, default)
+        value = self._all().get(key)
+        return default if value is None else value
+
+    def has(self, key):
+        return _call("view.has_setting", self.settings_id, key) if self._name is None else key in self._all()
+
+    def set(self, key, value):
+        if self._name is None:
+            return _call("view.set_setting", self.settings_id, key, value)
+        values = self._all()
+        # Lists and the like must not change when the plugin changes its own.
+        value = _json.loads(_json.dumps(value, default=_host.plain))
+        if key not in values or values[key] != value:
+            values[key] = value
+            _changes.setdefault(self._name, {})[key] = value
+            _notify("file:" + self._name)
+
+    def erase(self, key):
+        if self._name is None:
+            return _call("view.erase_setting", self.settings_id, key)
+        if self._all().pop(key, None) is not None:
+            _changes.setdefault(self._name, {})[key] = None
+            _notify("file:" + self._name)
+
+    def to_dict(self):
+        return _call("view.settings", self.settings_id) if self._name is None else dict(self._all())
+
+    def setdefault(self, key, value=None):
+        if key not in self:
+            self.set(key, value)
+        return self.get(key)
+
+    def update(self, other=(), **kwargs):
+        for k, v in dict(other, **kwargs).items():
+            self.set(k, v)
+
+    def _key(self):
+        return self.settings_id if self._name is None else "file:" + self._name
+
+    def add_on_change(self, tag, callback):
+        _watchers.setdefault(self._key(), {}).setdefault(tag, []).append(callback)
+
+    def clear_on_change(self, tag):
+        _watchers.get(self._key(), {}).pop(tag, None)
+
+    __contains__ = has
+    __setitem__ = set
+    __delitem__ = erase
+
+    def __getitem__(self, key):
+        return self.get(key)
+
+
+_files, _changes, _watchers = {}, {}, {}
+
+
+def load_settings(base_name):
+    name = base_name.rsplit("/", 1)[-1]
+    if name not in _files:
+        _files[name] = Settings(name=name)
+    return _files[name]
+
+
+def save_settings(base_name):
+    name = base_name.rsplit("/", 1)[-1]
+    changes = _changes.pop(name, None)
+    if changes:
+        _call("settings.save", name, changes)
+
+
+def _notify(key):
+    for callbacks in list(_watchers.get(key, {}).values()):
+        for f in list(callbacks):
+            _host.main_loop.put(f)
+
+
+def settings_changed(view):
+    if view is not None:
+        return _notify(view)
+    for name, s in list(_files.items()):
+        if s._values is None:
+            continue
+        new = _call("settings.load", name) or {}
+        # What was set without saving stays.
+        for k, v in _changes.get(name, {}).items():
+            new.pop(k, None) if v is None else new.__setitem__(k, v)
+        if new != s._values:
+            s._values = new
+            _notify("file:" + name)
+    for key in [k for k in _watchers if not isinstance(k, str)]:
+        _notify(key)
+
+
+# Text
+
+
+class Region:
+    __slots__ = ["a", "b", "xpos"]
+
+    def __init__(self, a, b=None, xpos=-1):
+        self.a, self.b, self.xpos = a, a if b is None else b, xpos
+
+    def to_json(self):
+        return [self.a, self.b]
+
+    def __iter__(self):
+        return iter((self.a, self.b))
+
+    def __str__(self):
+        return "(%s, %s)" % (self.a, self.b)
+
+    def __repr__(self):
+        return "Region(%s, %s)" % (self.a, self.b)
+
+    def __len__(self):
+        return self.size()
+
+    def __bool__(self):
+        return True
+
+    def __eq__(self, other):
+        return isinstance(other, Region) and self.a == other.a and self.b == other.b
+
+    def __hash__(self):
+        return hash((self.a, self.b))
+
+    def __lt__(self, other):
+        return (self.begin(), self.end()) < (other.begin(), other.end())
+
+    def __contains__(self, x):
+        return self.contains(x)
+
+    def empty(self):
+        return self.a == self.b
+
+    def begin(self):
+        return min(self.a, self.b)
+
+    def end(self):
+        return max(self.a, self.b)
+
+    def size(self):
+        return abs(self.a - self.b)
+
+    def contains(self, x):
+        if isinstance(x, Region):
+            return self.begin() <= x.begin() and x.end() <= self.end()
+        return self.begin() <= x <= self.end()
+
+    def cover(self, other):
+        a, b = min(self.begin(), other.begin()), max(self.end(), other.end())
+        return Region(a, b) if self.a <= self.b else Region(b, a)
+
+    def intersection(self, other):
+        a, b = max(self.begin(), other.begin()), min(self.end(), other.end())
+        return Region(a, b) if a < b else Region(0)
+
+    def intersects(self, other):
+        if self == other:
+            return True
+        a, b, c, d = self.begin(), self.end(), other.begin(), other.end()
+        return (a < d and c < b) or (self.empty() and c < a < d) or (other.empty() and a < c < b)
+
+    def to_tuple(self):
+        return (self.a, self.b)
+
+
+def _region(r):
+    return Region(-1, -1) if r is None else Region(r[0], r[1])
+
+
+def _regions(rs):
+    return [Region(r[0], r[1]) for r in rs or ()]
+
+
+class HistoricPosition:
+    __slots__ = ["pt", "row", "col", "col_utf16", "col_utf8"]
+
+    def __init__(self, pt, row, col, col_utf16, col_utf8):
+        self.pt, self.row, self.col, self.col_utf16, self.col_utf8 = pt, row, col, col_utf16, col_utf8
+
+
+class TextChange:
+    __slots__ = ["a", "b", "len_utf16", "len_utf8", "str"]
+
+    def __init__(self, pa, pb, len_utf8, len_utf16, s):
+        self.a, self.b, self.len_utf8, self.len_utf16, self.str = pa, pb, len_utf8, len_utf16, s
+
+
+class Edit:
+    def __init__(self, view):
+        self.view = view
+        self.edit_token = 1
+
+
+# Views whose selection was cleared by the plugin that runs. The editor always
+# has a cursor, so it only hears about the regions that follow.
+_cleared = set()
+
+
+def end_of_request():
+    _cleared.clear()
+
+
+class Selection:
+    def __init__(self, me):
+        self.view_id = me
+
+    def _get(self):
+        return [] if self.view_id in _cleared else _regions(_call("view.sel", self.view_id))
+
+    def _set(self, regions):
+        if regions:
+            _cleared.discard(self.view_id)
+            _call("view.set_sel", self.view_id, regions)
+        else:
+            _cleared.add(self.view_id)
+
+    def __len__(self):
+        return len(self._get())
+
+    def __iter__(self):
+        return iter(self._get())
+
+    def __getitem__(self, i):
+        return self._get()[i]
+
+    def __delitem__(self, i):
+        regions = self._get()
+        del regions[i]
+        self._set(regions)
+
+    def __eq__(self, other):
+        return list(self) == list(other)
+
+    def __bool__(self):
+        return len(self) > 0
+
+    def is_valid(self):
+        return _call("view.is_valid", self.view_id)
+
+    def clear(self):
+        _cleared.add(self.view_id)
+
+    def add(self, x):
+        self._set(self._get() + [Region(x) if isinstance(x, int) else x])
+
+    def add_all(self, regions):
+        self._set(self._get() + [Region(x) if isinstance(x, int) else x for x in regions])
+
+    def subtract(self, region):
+        out = []
+        for r in self._get():
+            if not r.intersects(region) and not region.contains(r):
+                out.append(r)
+                continue
+            for a, b in ((r.begin(), region.begin()), (region.end(), r.end())):
+                if a < b:
+                    out.append(Region(a, b) if r.a <= r.b else Region(b, a))
+        self._set(out)
+
+    def contains(self, region):
+        region = Region(region) if isinstance(region, int) else region
+        return any(r.contains(region) for r in self._get())
+
+
+class Html:
+    def __init__(self, data):
+        self.data = data
+
+
+class Phantom:
+    def __init__(self, region, content, layout=LAYOUT_INLINE, on_navigate=None):
+        self.region, self.content, self.layout, self.on_navigate = region, content, layout, on_navigate
+        self.id = None
+
+    def to_tuple(self):
+        return (self.region.to_tuple(), self.content, self.layout, self.on_navigate)
+
+    def __eq__(self, other):
+        return isinstance(other, Phantom) and self.to_tuple() == other.to_tuple()
+
+    __hash__ = None
+
+
+class PhantomSet:
+    _count = 0
+
+    def __init__(self, view, key=""):
+        PhantomSet._count += 1
+        self.view, self.key = view, "%s.set%d" % (key, PhantomSet._count)
+        self.phantoms = []
+
+    def __del__(self):
+        # The view may be gone, and other threads may be waiting.
+        if self.phantoms:
+            view, key = self.view, self.key
+            set_timeout(lambda: view.erase_phantoms(key))
+
+    def update(self, new_phantoms):
+        self.phantoms = list(new_phantoms)
+        _show_phantoms(self.view, self.key, self.phantoms)
+
+
+def _show_phantoms(view, key, phantoms):
+    """The editor has no phantoms. It shows their text behind the line."""
+    if not phantoms:
+        return _call("view.erase_regions", view.id(), "phantom." + key)
+    texts = [_re.sub(r"<style.*?</style>", "", str(p.content), flags=_re.S) for p in phantoms]
+    regions = [p.region for p in phantoms]
+    _call("view.add_regions", view.id(), "phantom." + key, regions, "", "", HIDDEN | PERSISTENT, texts)
+
+
+# Completions
+
+
+class CompletionItem:
+    __slots__ = [
+        "trigger", "annotation", "completion", "completion_format", "kind", "details", "flags",
+    ]
+
+    def __init__(
+        self, trigger, annotation="", completion="", completion_format=COMPLETION_FORMAT_TEXT,
+        kind=KIND_AMBIGUOUS, details="", flags=0,
+    ):
+        self.trigger, self.annotation, self.completion = trigger, annotation, completion
+        self.completion_format, self.kind, self.details, self.flags = completion_format, kind, details, flags
+
+    @classmethod
+    def snippet_completion(cls, trigger, snippet, annotation="", kind=KIND_SNIPPET, details=""):
+        return cls(trigger, annotation, snippet, COMPLETION_FORMAT_SNIPPET, kind, details)
+
+    @classmethod
+    def command_completion(cls, trigger, command, args={}, annotation="", kind=KIND_AMBIGUOUS, details=""):
+        return cls(trigger, annotation, command + " " + encode_value(args), COMPLETION_FORMAT_COMMAND, kind, details)
+
+    def __eq__(self, other):
+        return isinstance(other, CompletionItem) and all(getattr(self, s) == getattr(other, s) for s in self.__slots__)
+
+    def to_json(self):
+        plain = self.completion_format != COMPLETION_FORMAT_SNIPPET
+        return {
+            "trigger": self.trigger,
+            "contents": self.completion or self.trigger,
+            "annotation": self.annotation,
+            "completion_format": "text" if plain else "snippet",
+            "kind": self.kind[0],
+            "details": self.details,
+        }
+
+
+class CompletionList:
+    def __init__(self, completions=None, flags=0):
+        self.completions, self.flags, self.request = completions, flags, None
+
+    def attach_to(self, request):
+        self.request = request
+        if self.completions is not None:
+            send_completions(request, self.completions, self.flags)
+
+    def set_completions(self, completions, flags=0):
+        self.completions, self.flags = completions, flags
+        if self.request is not None:
+            send_completions(self.request, completions, flags)
+
+
+def send_completions(request, items, flags):
+    out = []
+    for c in items or ():
+        # Commands cannot be run by a completion.
+        if isinstance(c, CompletionItem) and c.completion_format == COMPLETION_FORMAT_COMMAND:
+            continue
+        out.append(c)
+    exclusive = bool(flags & INHIBIT_WORD_COMPLETIONS) and bool(out)
+    _host.send(["x", "completions", request, out, exclusive])
+
+
+class ListInputItem:
+    __slots__ = ["text", "value", "details", "annotation", "kind"]
+
+    def __init__(self, text, value, details="", annotation="", kind=KIND_AMBIGUOUS):
+        self.text, self.value, self.details, self.annotation, self.kind = text, value, details, annotation, kind
+
+
+class QuickPanelItem:
+    __slots__ = ["trigger", "details", "annotation", "kind"]
+
+    def __init__(self, trigger, details="", annotation="", kind=KIND_AMBIGUOUS):
+        self.trigger, self.details, self.annotation, self.kind = trigger, details, annotation, kind
+
+    def to_json(self):
+        kind = self.kind[0] if isinstance(self.kind, (tuple, list)) else self.kind
+        return {"trigger": self.trigger, "details": self.details, "annotation": self.annotation, "kind": kind}
+
+
+class SymbolRegion:
+    __slots__ = ["name", "region", "syntax", "type", "kind"]
+
+    def __init__(self, name, region, syntax, type, kind):
+        self.name, self.region, self.syntax, self.type, self.kind = name, region, syntax, type, kind
+
+
+class SymbolLocation:
+    __slots__ = ["path", "display_name", "row", "col", "syntax", "type", "kind"]
+
+    def __init__(self, path, display_name, row, col, syntax="", type=SYMBOL_TYPE_DEFINITION, kind=KIND_AMBIGUOUS):
+        self.path, self.display_name, self.row, self.col = path, display_name, row, col
+        self.syntax, self.type, self.kind = syntax, type, kind
+
+    def path_encoded_position(self):
+        return "%s:%d:%d" % (self.path, self.row, self.col)
+
+
+class ContextStackFrame:
+    __slots__ = ["context_name", "source_file", "source_location"]
+
+    def __init__(self, context_name, source_file, source_location):
+        self.context_name, self.source_file = context_name, source_file
+        self.source_location = source_location
+
+
+# Windows and views
+
+
+class _Thing:
+    def __eq__(self, other):
+        return type(self) is type(other) and self.id() == other.id()
+
+    def __hash__(self):
+        return hash(self.id())
+
+    def __bool__(self):
+        return self.is_valid()
+
+    def __repr__(self):
+        return "%s(%r)" % (type(self).__name__, self.id())
+
+
+class Sheet(_Thing):
+    def __init__(self, me):
+        self.sheet_id = me
+
+    def id(self):
+        return self.sheet_id
+
+    def view(self):
+        return View(self.sheet_id)
+
+    def window(self):
+        return self.view().window()
+
+    def file_name(self):
+        return self.view().file_name()
+
+    def is_valid(self):
+        return _call("view.is_valid", self.sheet_id)
+
+    def is_semi_transient(self):
+        return False
+
+    def is_transient(self):
+        w = self.window()
+        return bool(w) and w.transient_view_in_group(self.group() or 0) == self.view()
+
+    def is_selected(self):
+        w = self.window()
+        return bool(w) and w.active_view() == self.view()
+
+    def group(self):
+        w = self.window()
+        group = w.get_view_index(self.view())[0] if w else -1
+        return None if group < 0 else group
+
+    def close(self, on_close=lambda closed: None):
+        self.view().close(on_close)
+
+
+class TextSheet(Sheet):
+    def set_name(self, name):
+        self.view().set_name(name)
+
+
+class ImageSheet(Sheet):
+    pass
+
+
+class HtmlSheet(Sheet):
+    def set_name(self, name):
+        self.view().set_name(name)
+
+    def set_contents(self, contents):
+        text = _html.unescape(_re.sub(r"<[^>]+>", "", contents))
+        self.view().run_command("remex_set_text", {"text": text})
+
+
+def _view(me):
+    return None if me is None else View(me)
+
+
+def _views(ids):
+    return [View(v) for v in ids or ()]
+
+
+class Window(_Thing):
+    def __init__(self, me):
+        self.window_id = me
+        self.settings_object = None
+
+    def _do(self, name, *args):
+        return _call("window." + name, self.window_id, *args)
+
+    def id(self):
+        return self.window_id
+
+    def is_valid(self):
+        return self._do("is_valid")
+
+    def hwnd(self):
+        return 0
+
+    def active_sheet(self):
+        v = self.active_view()
+        return v and TextSheet(v.id())
+
+    def active_view(self):
+        return _view(self._do("active_view"))
+
+    def new_html_sheet(self, name, contents, flags=0, group=-1):
+        v = self.new_file()
+        v.set_name(name)
+        v.set_scratch(True)
+        sheet = HtmlSheet(v.id())
+        sheet.set_contents(contents)
+        return sheet
+
+    def run_command(self, cmd, args=None):
+        self._do("run_command", cmd, args)
+
+    def new_file(self, flags=0, syntax=""):
+        return _view(self._do("new_file", syntax))
+
+    def open_file(self, fname, flags=0, group=-1):
+        given = (flags & ENCODED_POSITION) | (4 if flags & (TRANSIENT | SEMI_TRANSIENT) else 0)
+        given |= (16 if flags & ADD_TO_SELECTION else 0) | (64 if flags & FORCE_CLONE else 0)
+        if group >= 0 and group != self.active_group():
+            self.focus_group(group)
+        me = self._do("open_file", str(fname), given)
+        return View(-1 if me is None else me)
+
+    def find_open_file(self, fname, group=-1):
+        return _view(self._do("find_open_file", str(fname)))
+
+    def file_history(self):
+        return _call("app.recent_files")
+
+    def num_groups(self):
+        return self._do("num_groups")
+
+    def active_group(self):
+        return self._do("active_group")
+
+    def focus_group(self, idx):
+        self._do("focus_group", idx)
+
+    def focus_sheet(self, sheet):
+        self.focus_view(sheet)
+
+    def focus_view(self, view):
+        if view is not None:
+            self._do("focus_view", view.id())
+
+    def select_sheets(self, sheets):
+        if sheets:
+            self.focus_view(sheets[0])
+
+    def bring_to_front(self):
+        self._do("bring_to_front")
+
+    def get_sheet_index(self, sheet):
+        return self.get_view_index(sheet)
+
+    def get_view_index(self, view):
+        return tuple(self._do("get_view_index", view.id()))
+
+    def set_sheet_index(self, sheet, group, index):
+        self.set_view_index(sheet, group, index)
+
+    def set_view_index(self, view, group, index):
+        self._do("set_view_index", view.id(), group, index)
+
+    def sheets(self):
+        return [TextSheet(v.id()) for v in self.views()]
+
+    def views(self, *, include_transient=False):
+        return _views(self._do("views"))
+
+    def selected_sheets(self):
+        s = self.active_sheet()
+        return [s] if s else []
+
+    def selected_sheets_in_group(self, group):
+        s = self.active_sheet_in_group(group)
+        return [s] if s else []
+
+    def active_sheet_in_group(self, group):
+        v = self.active_view_in_group(group)
+        return v and TextSheet(v.id())
+
+    def active_view_in_group(self, group):
+        return _view(self._do("active_view_in_group", group))
+
+    def sheets_in_group(self, group):
+        return [TextSheet(v.id()) for v in self.views_in_group(group)]
+
+    def views_in_group(self, group):
+        return _views(self._do("views_in_group", group))
+
+    def transient_sheet_in_group(self, group):
+        v = self.transient_view_in_group(group)
+        return v and TextSheet(v.id())
+
+    def transient_view_in_group(self, group):
+        return _view(self._do("transient_view_in_group", group))
+
+    def promote_sheet(self, sheet):
+        pass
+
+    def layout(self):
+        return self._do("layout")
+
+    get_layout = layout
+
+    def set_layout(self, layout):
+        self._do("set_layout", layout)
+
+    def create_output_panel(self, name, unlisted=False):
+        return _view(self._do("create_output_panel", name))
+
+    def get_output_panel(self, name):
+        return self.create_output_panel(name)
+
+    def find_output_panel(self, name):
+        return _view(self._do("find_output_panel", name))
+
+    def destroy_output_panel(self, name):
+        self._do("destroy_output_panel", name)
+
+    def active_panel(self):
+        return self._do("active_panel")
+
+    def panels(self):
+        return self._do("panels")
+
+    def get_view_by_id(self, me):
+        return next((v for v in self.views() if v.id() == me), None)
+
+    def show_quick_panel(self, items, on_select, flags=0, selected_index=-1, on_highlight=None, placeholder=None):
+        selected = on_select
+        if flags & WANT_EVENT:
+            selected = lambda i: on_select(i, {"modifier_keys": {}})
+        with _Group("overlay") as group:
+            shown = [list(i) if isinstance(i, tuple) else i for i in items]
+            select, highlight = _callback(selected, group), _callback(on_highlight, group)
+            self._do("show_quick_panel", shown, max(selected_index, 0), placeholder, select, highlight)
+
+    def show_input_panel(self, caption, initial_text, on_done=None, on_change=None, on_cancel=None):
+        with _Group("overlay") as group:
+            f = [_callback(f, group) for f in (on_done, on_change, on_cancel)]
+            return _view(self._do("show_input_panel", str(caption), str(initial_text), *f))
+
+    def folders(self):
+        return self._do("folders")
+
+    def project_file_name(self):
+        return self._do("project_file_name")
+
+    def workspace_file_name(self):
+        return None
+
+    def project_data(self):
+        return self._do("project_data")
+
+    def set_project_data(self, data):
+        self._do("set_project_data", data)
+
+    def settings(self):
+        # Windows have no settings of their own.
+        if self.settings_object is None:
+            self.settings_object = Settings(name="Preferences.sublime-settings")
+        return self.settings_object
+
+    def template_settings(self):
+        return self.settings()
+
+    def symbol_locations(self, sym, source=0, type=0, kind_id=0, kind_letter=""):
+        out = []
+        for kind, definitions in ((SYMBOL_TYPE_DEFINITION, True), (SYMBOL_TYPE_REFERENCE, False)):
+            if type in (SYMBOL_TYPE_ANY, kind):
+                for p in self._do("lookup_symbol", sym, definitions):
+                    name = _os.path.basename(p["path"])
+                    out.append(SymbolLocation(p["path"], name, p["row"], p["col"], "", kind))
+        return out
+
+    def lookup_symbol_in_index(self, symbol):
+        found = self.symbol_locations(symbol, 0, SYMBOL_TYPE_DEFINITION)
+        return [(s.path, s.display_name, (s.row, s.col)) for s in found]
+
+    lookup_symbol_in_open_files = lookup_symbol_in_index
+
+    def lookup_references_in_index(self, symbol):
+        found = self.symbol_locations(symbol, 0, SYMBOL_TYPE_REFERENCE)
+        return [(s.path, s.display_name, (s.row, s.col)) for s in found]
+
+    lookup_references_in_open_files = lookup_references_in_index
+
+    def extract_variables(self):
+        return self._do("extract_variables")
+
+    def status_message(self, msg):
+        self._do("status_message", str(msg))
+
+    def close(self):
+        self._do("close")
+
+    def is_sidebar_visible(self):
+        return self._do("is_sidebar_visible")
+
+    def set_sidebar_visible(self, flag, animate=True):
+        self._do("set_visible", "sidebar", bool(flag))
+
+    def is_minimap_visible(self):
+        return self._do("is_minimap_visible")
+
+    def set_minimap_visible(self, flag):
+        self._do("set_visible", "minimap", bool(flag))
+
+    def is_status_bar_visible(self):
+        return self._do("is_status_bar_visible")
+
+    def set_status_bar_visible(self, flag):
+        self._do("set_visible", "status_bar", bool(flag))
+
+    def get_tabs_visible(self):
+        return self._do("get_tabs_visible")
+
+    def set_tabs_visible(self, flag):
+        self._do("set_visible", "tabs", bool(flag))
+
+    def is_menu_visible(self):
+        return True
+
+    def set_menu_visible(self, flag):
+        pass
+
+
+class Buffer(_Thing):
+    def __init__(self, me, view=None):
+        self.buffer_id, self._view = me, view
+
+    def id(self):
+        return self.buffer_id
+
+    def is_valid(self):
+        return bool(self.views())
+
+    def views(self):
+        return [v for w in windows() for v in w.views() if v.buffer_id() == self.buffer_id]
+
+    def primary_view(self):
+        views = self.views()
+        return min(views, key=lambda v: v.id()) if views else self._view
+
+    def file_name(self):
+        v = self.primary_view()
+        return v and v.file_name()
+
+
+class View(_Thing):
+    def __init__(self, me):
+        self.view_id = me
+        self.selection = Selection(me)
+
+    def _do(self, name, *args):
+        return _call("view." + name, self.view_id, *args)
+
+    def _region(self, name, *args):
+        return _region(self._do(name, *args))
+
+    def __len__(self):
+        return self.size()
+
+    def id(self):
+        return self.view_id
+
+    def buffer_id(self):
+        return self._do("buffer_id")
+
+    def buffer(self):
+        return Buffer(self.buffer_id(), self)
+
+    def sheet_id(self):
+        return self.view_id
+
+    def sheet(self):
+        return TextSheet(self.view_id)
+
+    def element(self):
+        return self._do("element")
+
+    def is_valid(self):
+        return _call("view.is_valid", self.view_id)
+
+    def is_primary(self):
+        return all(c > self.view_id for c in self._do("clones") or ())
+
+    def clones(self):
+        return _views(self._do("clones"))
+
+    def window(self):
+        w = self._do("window")
+        return None if w is None else Window(w)
+
+    def file_name(self):
+        return self._do("file_name")
+
+    def name(self):
+        return self._do("name") or ""
+
+    def set_name(self, name):
+        self._do("set_name", name)
+
+    def retarget(self, new_fname):
+        self._do("retarget", new_fname)
+
+    def close(self, on_close=lambda closed: None):
+        closed = bool(self._do("close"))
+        if on_close:
+            on_close(closed)
+        return closed
+
+    def reset_reference_document(self):
+        pass
+
+    def set_reference_document(self, reference):
+        pass
+
+    def is_loading(self):
+        return False
+
+    def is_dirty(self):
+        return bool(self._do("is_dirty"))
+
+    def is_read_only(self):
+        return bool(self._do("is_read_only"))
+
+    def set_read_only(self, read_only):
+        self._do("set_read_only", bool(read_only))
+
+    def is_scratch(self):
+        return bool(self._do("is_scratch"))
+
+    def set_scratch(self, scratch):
+        self._do("set_scratch", bool(scratch))
+
+    def encoding(self):
+        return self._do("encoding")
+
+    def set_encoding(self, encoding_name):
+        try:
+            self._do("set_encoding", encoding_name)
+        except ValueError as e:
+            _host.log(str(e))
+
+    def line_endings(self):
+        return self._do("line_endings")
+
+    def set_line_endings(self, line_ending_name):
+        self._do("set_line_endings", line_ending_name)
+
+    def size(self):
+        return self._do("size") or 0
+
+    def begin_edit(self, edit_token=0, cmd="", args=None):
+        return Edit(self)
+
+    def end_edit(self, edit):
+        pass
+
+    def is_in_edit(self):
+        return False
+
+    def insert(self, edit, pt, text):
+        return self._do("insert", pt, text)
+
+    def erase(self, edit, region):
+        self._do("erase", region)
+
+    def replace(self, edit, region, text):
+        self._do("replace", region, text)
+
+    def change_count(self):
+        return self._do("change_count")
+
+    def change_id(self):
+        return (self.change_count(), 0, 0)
+
+    def transform_region_from(self, region, change_id):
+        return region
+
+    def run_command(self, cmd, args=None):
+        self._do("run_command", cmd, args)
+
+    def sel(self):
+        return self.selection
+
+    def substr(self, x):
+        return self._do("substr", x) or ""
+
+    def find(self, pattern, start_pt, flags=0):
+        return self._region("find", pattern, start_pt, int(flags))
+
+    def find_all(self, pattern, flags=0, fmt=None, extractions=None, within=None):
+        found = self._do("find_all", pattern, int(flags), fmt if extractions is not None else None, within)
+        if fmt is not None and extractions is not None:
+            extractions.extend(found[1])
+            found = found[0]
+        return _regions(found)
+
+    def settings(self):
+        return Settings(self.view_id)
+
+    def meta_info(self, key, pt):
+        return self._do("meta_info", key, pt)
+
+    def extract_tokens_with_scopes(self, region):
+        return [(_region(r), s) for r, s in self._do("extract_tokens_with_scopes", region)]
+
+    def extract_scope(self, pt):
+        return self._region("extract_scope", pt)
+
+    def expand_to_scope(self, pt, selector):
+        for r in self.find_by_selector(selector):
+            if r.contains(pt):
+                return r
+        return None
+
+    def scope_name(self, pt):
+        return self._do("scope_name", pt) or ""
+
+    def context_backtrace(self, pt):
+        return []
+
+    def match_selector(self, pt, selector):
+        return bool(self._do("match_selector", pt, selector))
+
+    def score_selector(self, pt, selector):
+        return self._do("score_selector", pt, selector)
+
+    def find_by_selector(self, selector):
+        return _regions(self._do("find_by_selector", selector))
+
+    def style(self):
+        return dict(_call("app.ui_info"))
+
+    def style_for_scope(self, scope):
+        return self._do("style_for_scope", scope) or {}
+
+    def indented_region(self, pt):
+        return self._region("indented_region", pt)
+
+    def indentation_level(self, pt):
+        return self._do("indentation_level", pt)
+
+    def has_non_empty_selection_region(self):
+        return any(not r.empty() for r in self.sel())
+
+    def lines(self, r):
+        return _regions(self._do("lines", r))
+
+    def split_by_newlines(self, r):
+        return _regions(self._do("split_by_newlines", r))
+
+    def line(self, x):
+        return self._region("line", x)
+
+    def full_line(self, x):
+        return self._region("full_line", x)
+
+    def word(self, x):
+        return self._region("word", x)
+
+    def classify(self, pt):
+        return self._do("classify", pt)
+
+    def find_by_class(self, pt, forward, classes, separators="", sub_word_separators=""):
+        return self._do("find_by_class", pt, forward, int(classes), separators)
+
+    def expand_by_class(self, x, classes, separators="", sub_word_separators=""):
+        return self._region("expand_by_class", x, int(classes), separators)
+
+    def rowcol(self, tp):
+        return tuple(self._do("rowcol", tp))
+
+    def rowcol_utf8(self, tp):
+        return tuple(self._do("rowcol_utf8", tp))
+
+    def rowcol_utf16(self, tp):
+        return tuple(self._do("rowcol_utf16", tp))
+
+    def text_point(self, row, col, *, clamp_column=False):
+        return self._do("text_point", row, col, clamp_column)
+
+    def text_point_utf8(self, row, col, *, clamp_column=False):
+        return self._do("text_point_utf8", row, col)
+
+    def text_point_utf16(self, row, col, *, clamp_column=False):
+        return self._do("text_point_utf16", row, col)
+
+    def visible_region(self):
+        return self._region("visible_region")
+
+    def show(self, location, show_surrounds=True, keep_to_left=False, animate=True):
+        if isinstance(location, Selection):
+            location = location[0]
+        self._do("show", location)
+
+    def show_at_center(self, location, animate=True):
+        self._do("show_at_center", location)
+
+    def viewport_position(self):
+        return tuple(self._do("viewport_position"))
+
+    def set_viewport_position(self, xy, animate=True):
+        self._do("set_viewport_position", list(xy), bool(animate))
+
+    def viewport_extent(self):
+        return tuple(self._do("viewport_extent"))
+
+    def layout_extent(self):
+        return tuple(self._do("layout_extent"))
+
+    def text_to_layout(self, tp):
+        return tuple(self._do("text_to_layout", tp))
+
+    def text_to_window(self, tp):
+        x, y = self.text_to_layout(tp)
+        left, top = self.viewport_position()
+        return (x - left, y - top)
+
+    def layout_to_text(self, xy):
+        return self._do("layout_to_text", list(xy))
+
+    def layout_to_window(self, xy):
+        left, top = self.viewport_position()
+        return (xy[0] - left, xy[1] - top)
+
+    def window_to_layout(self, xy):
+        left, top = self.viewport_position()
+        return (xy[0] + left, xy[1] + top)
+
+    def window_to_text(self, xy):
+        return self.layout_to_text(self.window_to_layout(xy))
+
+    def line_height(self):
+        return self._do("line_height")
+
+    def em_width(self):
+        return self._do("em_width")
+
+    def is_folded(self, sr):
+        return any(f.contains(sr) or f.intersects(sr) for f in self.folded_regions())
+
+    def folded_regions(self):
+        return _regions(self._do("folded_regions"))
+
+    def fold(self, x):
+        return bool(self._do("fold", x))
+
+    def unfold(self, x):
+        return _regions(self._do("unfold", x))
+
+    def add_regions(
+        self, key, regions, scope="", icon="", flags=0, annotations=[], annotation_color="",
+        on_navigate=None, on_close=None,
+    ):
+        # Older plugins leave out the icon.
+        if isinstance(icon, int):
+            icon, flags = "", icon
+        self._do("add_regions", key, regions, scope, icon, int(flags), annotations)
+
+    def get_regions(self, key):
+        return _regions(self._do("get_regions", key))
+
+    def erase_regions(self, key):
+        self._do("erase_regions", key)
+
+    def add_phantom(self, key, region, content, layout=LAYOUT_INLINE, on_navigate=None):
+        PhantomSet._count += 1
+        p = Phantom(region, content, layout, on_navigate)
+        p.id = PhantomSet._count
+        phantoms = _phantoms.setdefault((self.view_id, key), [])
+        phantoms.append(p)
+        _show_phantoms(self, key, phantoms)
+        return p.id
+
+    def erase_phantoms(self, key):
+        _phantoms.pop((self.view_id, key), None)
+        _show_phantoms(self, key, [])
+
+    def erase_phantom_by_id(self, pid):
+        for (view, key), phantoms in list(_phantoms.items()):
+            if view == self.view_id and any(p.id == pid for p in phantoms):
+                phantoms[:] = [p for p in phantoms if p.id != pid]
+                _show_phantoms(self, key, phantoms)
+
+    def query_phantom(self, pid):
+        return self.query_phantoms([pid])
+
+    def query_phantoms(self, pids):
+        return [p.region for (v, _), ps in _phantoms.items() if v == self.view_id for p in ps if p.id in pids]
+
+    def assign_syntax(self, syntax):
+        try:
+            self._do("assign_syntax", syntax.path if isinstance(syntax, Syntax) else syntax)
+        except ValueError as e:
+            _host.log(str(e))
+
+    def set_syntax_file(self, syntax_file):
+        self.assign_syntax(syntax_file)
+
+    def syntax(self):
+        return _syntax(self._do("syntax"))
+
+    def _symbols(self):
+        return [(_region(r), name, kind) for r, name, kind in self._do("symbols") or ()]
+
+    def symbols(self):
+        return [(r, name) for r, name, _ in self._symbols()]
+
+    def get_symbols(self):
+        return self.symbols()
+
+    def indexed_symbols(self):
+        return self.symbols()
+
+    def indexed_references(self):
+        return []
+
+    def symbol_regions(self):
+        syntax = self.syntax()
+        return [
+            SymbolRegion(name, r, syntax and syntax.name, SYMBOL_TYPE_DEFINITION, (kind, "", ""))
+            for r, name, kind in self._symbols()
+        ]
+
+    indexed_symbol_regions = lambda self, type=0: self.symbol_regions()
+
+    def set_status(self, key, value):
+        self._do("set_status", key, str(value))
+
+    def get_status(self, key):
+        return self._do("get_status", key) or ""
+
+    def erase_status(self, key):
+        self._do("erase_status", key)
+
+    def command_history(self, index, modifying_only=False):
+        return tuple(self._do("command_history", index))
+
+    def overwrite_status(self):
+        return bool(self._do("overwrite_status"))
+
+    def set_overwrite_status(self, value):
+        self._do("set_overwrite_status", bool(value))
+
+    def show_popup_menu(self, items, on_done, flags=0):
+        window = self.window()
+        if window:
+            window.show_quick_panel(items, on_done)
+
+    def show_popup(self, content, flags=0, location=-1, max_width=320, max_height=240, on_navigate=None, on_hide=None):
+        with _Group("popup") as group:
+            navigate, hide = _callback(_open_link(on_navigate, self), group), _callback(on_hide, group)
+            self._do("show_popup", str(content), location, max_width, max_height, navigate, hide)
+
+    def update_popup(self, content):
+        self._do("update_popup", str(content))
+
+    def is_popup_visible(self):
+        return bool(self._do("is_popup_visible"))
+
+    def hide_popup(self):
+        self._do("hide_popup")
+
+    def is_auto_complete_visible(self):
+        return bool(self._do("is_auto_complete_visible"))
+
+    def preserve_auto_complete_on_focus_lost(self):
+        pass
+
+    def export_to_html(self, regions=None, minihtml=False, enclosing_tags=False, font_size=True, font_family=True):
+        if isinstance(regions, Region):
+            regions = [regions]
+        texts = [self.substr(r) for r in regions] if regions else [self.substr(Region(0, self.size()))]
+        return "<pre>%s</pre>" % "\n".join(map(_html.escape, texts))
+
+
+_phantoms = {}
+
+
+def _open_link(on_navigate, view):
+    """Links to commands work without the plugin."""
+
+    def navigate(href):
+        if href.startswith("subl:"):
+            name, _, args = _html.unescape(href[5:]).partition(" ")
+            return view.run_command(name, decode_value(args) if args else None)
+        if on_navigate:
+            on_navigate(href)
+
+    return navigate
+
+
+def _image_error(*_):
+    raise NotImplementedError("images cannot be shown")

@@ -85,6 +85,10 @@ pub trait PluginHost {
     /// [`crate::complete::add`].
     fn completions(&self, app: &mut App, view: ViewId, prefix: &str, at: &[usize], request: u64);
     fn is_enabled(&self, app: &mut App, view: Option<ViewId>, name: &str, args: &Value) -> Option<bool>;
+    /// Says what is special about a command, for lists of commands.
+    fn label(&self, _name: &str) -> Option<&'static str> {
+        None
+    }
     /// A file of a package was changed, added or removed.
     fn file_changed(&self, app: &mut App, path: &str);
 }
@@ -94,6 +98,8 @@ pub struct Plugins {
     pub hosts: Vec<Rc<dyn PluginHost>>,
     /// Shown in the status bar, such as a note about slow plugins.
     pub status: Option<String>,
+    /// Buffers have to keep what changes, for [`crate::buffer::Buffer::take_changes`].
+    pub wants_changes: bool,
 }
 
 impl App {
@@ -132,6 +138,10 @@ impl App {
         args: &Value,
     ) -> bool {
         self.hosts().iter().any(|h| h.run_window(self, window, name, args))
+    }
+
+    pub fn command_label(&self, name: &str) -> Option<&'static str> {
+        self.plugins.hosts.iter().find_map(|h| h.label(name))
     }
 
     /// Whether a command makes sense now. Commands without a plugin that

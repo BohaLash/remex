@@ -480,7 +480,10 @@ impl App {
         if b.read_only || changes.is_empty() {
             return Batch::default();
         }
-        let batch = b.apply(changes);
+        if self.plugins.wants_changes {
+            self.buffer_mut(view).record(changes);
+        }
+        let batch = self.buffer_mut(view).apply(changes);
         self.follow(view, std::slice::from_ref(&batch));
         batch
     }
@@ -515,7 +518,14 @@ impl App {
 
     pub fn undo(&mut self, view: ViewId, redo: bool) -> bool {
         let b = self.buffer_mut(view);
+        let len = b.rope.len();
+        let before = b.rope.clone();
         let Some((batches, selection)) = (if redo { b.redo() } else { b.undo() }) else { return false };
+        if self.plugins.wants_changes {
+            let b = self.buffer_mut(view);
+            let text = b.rope.bytes(0..b.rope.len());
+            b.record_in(&before, &[(0..len, text)]);
+        }
         self.follow(view, &batches);
         self.set_selection(view, selection);
         self.show_selection(view);

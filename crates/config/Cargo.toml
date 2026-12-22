@@ -1,0 +1,9 @@
+[package]
+name = "remex-config"
+description = "Sublime Text configuration formats and package resources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true

@@ -6,11 +6,13 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.90"
 
 [workspace.dependencies]
 memchr = "2.8"
 libc = "0.2"
+miniz_oxide = "0.9"
+remex-config = { path = "crates/config" }
+remex-regex = { path = "crates/regex" }
 remex-text = { path = "crates/text" }
 
 [profile.release]

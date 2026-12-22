@@ -228,6 +228,31 @@ def reload_plugin(name, tell=True):
         remex_host.main_loop.put(loaded)
     if tell:
         globals()["tell"]()
+        remex_host.main_loop.put(lambda: greet(classes))
+
+
+def greet(classes=None):
+    """Tells listeners that are new, or only those of some classes, about the
+    views that are already there."""
+
+    def new(event, view):
+        for f, args in list(each_listener(event, view)):
+            if classes is None or type(f.__self__) in classes:
+                yield f, args
+
+    views = [v for w in sublime.windows() for v in w.views()]
+    for f, _ in new("on_init", None):
+        remex_host.guarded(f, views)
+    for v in views:
+        for f, args in new("on_init", v):
+            if isinstance(f.__self__, ViewEventListener):
+                remex_host.guarded(f, *args)
+    window = sublime.active_window()
+    view = window and window.active_view()
+    if view is not None:
+        for suffix in ("", "_async"):
+            for f, args in new("on_activated" + suffix, view):
+                run(f, args, suffix)
 
 
 def register(c, classes):

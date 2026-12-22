@@ -455,6 +455,40 @@ class DieCommand(sublime_plugin.TextCommand):
     assert!(l.host.is_running());
 }
 
+/// Plugins hear about the views that were there before them.
+#[test]
+fn views_from_before() {
+    let Some(python) = python() else { return };
+    let mut t = Test::new("py-before");
+    let code = r#"
+import sublime_plugin
+
+def plugin_loaded():
+    print("loaded")
+
+class First(sublime_plugin.EventListener):
+    def on_init(self, views):
+        print("init", [v.substr(v.line(0)) for v in views])
+    def on_activated(self, view):
+        print("activated", view.substr(view.line(0)))
+
+class Second(sublime_plugin.ViewEventListener):
+    def on_activated_async(self):
+        print("own", self.view.substr(self.view.line(0)))
+"#;
+    t.file("Packages/Tool/tool.py", code);
+    t.open("", "one|");
+    t.open("", "two|");
+    t.app.reload_packages();
+    let host = remex_legacy::install(&mut t.app);
+    host.use_python(python);
+    let mut l = Legacy { t, host };
+    l.until("all are told", |l| l.said("own two") && l.said("activated two"));
+    let said: Vec<&str> =
+        l.t.app.console.iter().map(|c| c.as_str()).filter(|c| !c.starts_with("own")).collect();
+    assert_eq!(said, ["loaded", "init ['one', 'two']", "activated two"]);
+}
+
 /// The editor does not wait long, and only once.
 #[test]
 fn slow_plugins() {

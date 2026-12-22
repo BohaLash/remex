@@ -311,6 +311,8 @@ def load_plugins(names):
     for name in names:
         sublime_plugin.reload_plugin(name, tell=False)
     sublime_plugin.tell()
+    # After what plugins do once they are loaded.
+    main_loop.put(sublime_plugin.greet)
 
 
 def run_async():

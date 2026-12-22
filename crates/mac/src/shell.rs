@@ -954,6 +954,14 @@ define_class!(
     impl Delegate {
         #[unsafe(method(menuCommand:))]
         fn menu_command(&self, item: &NSMenuItem) {
+            // Cmd+W closes the font dialog if that is in front.
+            let fonts = NSFontManager::sharedFontManager(self.mtm()).fontPanel(false);
+            if let Some(panel) = fonts.filter(|p| p.isKeyWindow()) {
+                if item.keyEquivalent().to_string() == "w" {
+                    panel.performClose(None);
+                }
+                return;
+            }
             menubar::activate(item.tag());
         }
 

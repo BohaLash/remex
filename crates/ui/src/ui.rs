@@ -873,14 +873,14 @@ impl Ui {
             }
             Drag::SideEdge { grab } => {
                 if let Some(w) = app.window_mut(self.window) {
-                    w.side_bar_width = (at.0 - *grab).clamp(80.0, self.size.0 * 0.7);
+                    w.side_bar_width = (at.0 - *grab).min(self.size.0 * 0.7).max(80.0);
                 }
             }
             Drag::PanelEdge { grab } => {
                 let bottom = self.content.bottom();
                 let panel = app.window(self.window).map_or(0.0, |w| w.panel_height);
                 if let Some(w) = app.window_mut(self.window) {
-                    w.panel_height = (panel + bottom - at.1 + *grab).clamp(50.0, self.size.1 * 0.8);
+                    w.panel_height = (panel + bottom - at.1 + *grab).min(self.size.1 * 0.8).max(50.0);
                 }
             }
             Drag::Split { vertical, index } => {
@@ -890,7 +890,7 @@ impl Ui {
                     let lines = if *vertical { &mut w.layout.cols } else { &mut w.layout.rows };
                     let i = *index;
                     if i > 0 && i + 1 < lines.len() {
-                        lines[i] = share.clamp(lines[i - 1] + 0.05, lines[i + 1] - 0.05);
+                        lines[i] = share.min(lines[i + 1] - 0.05).max(lines[i - 1] + 0.05);
                     }
                 }
             }

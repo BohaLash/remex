@@ -53,7 +53,7 @@ fn list(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     let mut scroll = o.scroll.round() as usize;
     if ui.overlay_selected != Some(selected) {
         // The selected row moved, so it should be visible.
-        scroll = scroll.clamp((selected + 1).saturating_sub(shown), selected);
+        scroll = scroll.max((selected + 1).saturating_sub(shown)).min(selected);
     }
     scroll = scroll.min(rows.len().saturating_sub(shown));
     let items: Vec<_> =
@@ -212,7 +212,7 @@ fn completions(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     let rows = all.len().min(12);
     if ui.completion_selected != Some(selected) {
         let from = (selected + 1).saturating_sub(rows);
-        ui.completion_scroll = ui.completion_scroll.clamp(from, selected);
+        ui.completion_scroll = ui.completion_scroll.max(from).min(selected);
     }
     ui.completion_selected = Some(selected);
     ui.completion_scroll = ui.completion_scroll.min(all.len() - rows);

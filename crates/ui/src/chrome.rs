@@ -181,7 +181,8 @@ fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_activ
             ui.tab_shown[g] = group.active;
             if let Some(i) = group.active.and_then(|a| list.iter().position(|v| *v == a)) {
                 let x: f32 = widths[..i].iter().map(|w| w - overlap).sum();
-                ui.tab_scroll[g] = ui.tab_scroll[g].clamp((x + widths[i] - strip.w).max(0.0), x.max(0.0));
+                // The start matters more if the whole tab does not fit.
+                ui.tab_scroll[g] = ui.tab_scroll[g].max(x + widths[i] - strip.w).min(x).max(0.0);
             }
         }
         ui.tab_scroll[g] = ui.tab_scroll[g].clamp(0.0, room);
@@ -294,7 +295,7 @@ pub fn side_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
                 let y = f64::from(h) * (i + 1) as f64;
                 let key = p.mouse.is_none_or(|m| !r.contains(m));
                 if key {
-                    scroll = scroll.clamp(y + f64::from(h) - f64::from(inner.h), y);
+                    scroll = scroll.max(y + f64::from(h) - f64::from(inner.h)).min(y);
                 }
             }
             scroll = scroll.clamp(0.0, max);

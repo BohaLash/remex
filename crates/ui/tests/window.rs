@@ -409,3 +409,64 @@ fn tabs_share_the_title_bar() {
     s.t.app.window_mut(s.t.w).unwrap().tabs_visible = false;
     assert!(s.find("text").1 > 28.0 && s.ui.is_plain_title_bar((900.0, 10.0)));
 }
+
+/// Runs every key binding and every command of the palette, and draws after
+/// each of them, in windows of several sizes and with several contents.
+#[test]
+fn no_command_breaks_a_window() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/core/Default/");
+    let list = |name: &str| {
+        let text = std::fs::read_to_string(format!("{folder}{name}")).unwrap();
+        remex_config::json::parse(&text).unwrap()
+    };
+    let mut commands: Vec<(String, Value)> = Vec::new();
+    for name in ["Default.sublime-keymap", "Default (OSX).sublime-keymap", "Default.sublime-commands"] {
+        for v in list(name).items() {
+            let Some(command) = v.str("command") else { continue };
+            let entry = (command.to_owned(), v.get("args").cloned().unwrap_or_default());
+            if !commands.contains(&entry) {
+                commands.push(entry);
+            }
+        }
+    }
+    assert!(commands.len() > 200);
+    std::thread::scope(|threads| {
+        for (i, size) in [(1000.0, 700.0), (320.0, 168.0), (90.0, 40.0)].into_iter().enumerate() {
+            for content in ["nothing", "file", "split"] {
+                let commands = &commands;
+                threads.spawn(move || {
+                    let new = |n: usize| {
+                        let mut s = Screen::new(&format!("all-{i}-{content}-{n}"));
+                        s.ui.title_bar = (28.0, 80.0);
+                        s.ui.size = size;
+                        if content != "nothing" {
+                            s.t.open("Rust", "fn |main() {\n    let a = 1;\n}\n");
+                        }
+                        if content == "split" {
+                            let w = s.t.app.window_mut(s.t.w).unwrap();
+                            w.layout.cols = vec![0.0, 0.02, 1.0];
+                            w.layout.cells = vec![[0, 0, 1, 1], [1, 0, 2, 1]];
+                            w.groups.push(Default::default());
+                        }
+                        s.draw();
+                        s
+                    };
+                    let mut s = new(0);
+                    for (n, (command, args)) in commands.iter().enumerate() {
+                        println!("{command} {args:?} with {content} at {size:?}");
+                        s.t.app.run_in(Some(s.t.w), None, command, args);
+                        if s.t.app.window(s.t.w).is_some() {
+                            s.draw();
+                            s.t.app.run_in(Some(s.t.w), None, "hide_overlay", &Value::Null);
+                        }
+                        // Go on in the same window while it is as it was.
+                        let empty = s.t.app.window(s.t.w).map(|w| w.groups.iter().all(|g| g.tabs.is_empty()));
+                        if empty != Some(content == "nothing") || n % 25 == 24 {
+                            s = new(n + 1);
+                        }
+                    }
+                });
+            }
+        }
+    });
+}

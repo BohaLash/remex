@@ -69,7 +69,11 @@ fn expands_words_only() {
     t.set(t.app.focused_view().unwrap(), "«ab» xab ab\n");
     t.keys("primary+d");
     t.expect("«ab» x«ab» ab\n");
-    t.keys("primary+k primary+d");
+    t.keys("primary+k");
+    let message = |t: &Test| t.app.window(t.w).unwrap().message.clone().unwrap().0;
+    assert!(message(&t).ends_with('…'));
+    t.keys("primary+d");
+    assert_eq!(message(&t), "");
     t.expect("«ab» xab «ab»\n");
 }
 

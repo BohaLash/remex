@@ -201,6 +201,9 @@ impl App {
             self.prefs.keymap = keymap;
             match found {
                 Some(Some((command, args))) => {
+                    if !pending.is_empty() {
+                        self.status(Some(window), "");
+                    }
                     self.run_key_command(&command, &args);
                     return KeyResult::Handled;
                 }

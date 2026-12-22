@@ -26,6 +26,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # shellcheck disable=SC2086
 if [ $# -gt 1 ]; then lipo -create -output "$app/Contents/MacOS/remex" $programs
 else cp $programs "$app/Contents/MacOS/remex"; fi
+# Plugins look for the command of Sublime Text here.
+mkdir -p "$app/Contents/SharedSupport/bin"
+ln -s ../../MacOS/remex "$app/Contents/SharedSupport/bin/subl"
 cp assets/icon.icns "$app/Contents/Resources/Remex.icns"
 sed "s/VERSION/$version/g" assets/Info.plist > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"

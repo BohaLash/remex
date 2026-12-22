@@ -17,6 +17,8 @@ Options:
   -a, --add            Add folders to the window in front
   -w, --wait           Wait until the files are closed
   -b, --background     Do not bring the editor to the front
+      --launch-or-new-window
+                       Open a new window if the editor is running
       --command CMD    Run a command, such as `goto_line {\"line\": 3}`
       --project FILE   Open a project
       --safe-mode      Start without the last session and without connecting
@@ -50,6 +52,18 @@ fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_owned())
 }
 
+/// The project that a workspace of Sublime Text belongs to.
+fn project_of(p: &Path) -> PathBuf {
+    if p.extension().is_none_or(|e| e != "sublime-workspace") {
+        return p.to_owned();
+    }
+    let data = std::fs::read_to_string(p).ok().and_then(|t| json::parse(&t).ok()).unwrap_or_default();
+    match data.str("project").filter(|name| !name.is_empty()) {
+        Some(name) => p.with_file_name(name),
+        None => p.with_extension("sublime-project"),
+    }
+}
+
 /// Puts the input of the program into a file, since it may be very large.
 fn save_input() -> Result<PathBuf, String> {
     let path = std::env::temp_dir().join(format!("remex-input-{}.txt", std::process::id()));
@@ -76,12 +90,17 @@ impl Args {
                 }
                 "-" => a.open.push((save_input()?, None)),
                 "--" => only_files = true,
-                "-n" | "--new-window" => a.new_window = true,
+                // The first window of a new process is a new one as well.
+                "-n" | "--new-window" | "--launch-or-new-window" => a.new_window = true,
+                // Known to `subl`: we never switch back to the terminal.
+                "-s" | "--stay" => {}
                 "-a" | "--add" => a.add = true,
                 "-w" | "--wait" => a.wait = true,
                 "-b" | "--background" => a.background = true,
                 "--command" => a.commands.push(value("--command")?.to_string_lossy().into_owned()),
-                "--project" => a.open.push((absolute(Path::new(&value("--project")?)), None)),
+                "--project" => {
+                    a.open.push((project_of(&absolute(Path::new(&value("--project")?))), None));
+                }
                 "--safe-mode" | "--fresh" => a.fresh = true,
                 "--foreground" => a.foreground = true,
                 "--home" => a.home = Some(absolute(Path::new(&value("--home")?))),
@@ -162,6 +181,19 @@ mod tests {
 
     fn parse(text: &str) -> Args {
         Args::parse(text.split(' ').map(OsString::from)).unwrap()
+    }
+
+    #[test]
+    fn takes_what_subl_takes() {
+        let folder = std::env::temp_dir().join(format!("remex-args-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("w.sublime-workspace");
+        std::fs::write(&file, r#"{"project": "../p.sublime-project"}"#).unwrap();
+        let a = parse(&format!("-s --launch-or-new-window --project {}", file.display()));
+        assert!(a.new_window && a.open[0].0 == folder.join("../p.sublime-project"));
+        std::fs::remove_dir_all(&folder).unwrap();
+        let a = parse(&format!("--project {}", file.display()));
+        assert_eq!(a.open[0].0, folder.join("w.sublime-project"));
     }
 
     #[test]

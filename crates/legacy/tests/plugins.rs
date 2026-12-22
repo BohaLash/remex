@@ -455,6 +455,47 @@ class DieCommand(sublime_plugin.TextCommand):
     assert!(l.host.is_running());
 }
 
+/// Some plugins, like Debugger, run asyncio on the timeouts of the editor.
+#[test]
+fn own_event_loop() {
+    let code = r#"
+import asyncio, sublime
+
+class Loop(asyncio.BaseEventLoop):
+    def is_running(self):
+        return True
+    def is_closed(self):
+        return False
+    def get_debug(self):
+        return False
+    def call_soon(self, callback, *args, context=None):
+        sublime.set_timeout(lambda: callback(*args), 0)
+    def call_soon_threadsafe(self, callback, *args, context=None):
+        sublime.set_timeout(lambda: callback(*args), 0)
+    def call_later(self, delay, callback, *args, context=None):
+        sublime.set_timeout(lambda: callback(*args), delay * 1000)
+
+loop = Loop()
+
+async def one(n):
+    future = loop.create_future()
+    loop.call_later(0.01, future.set_result, n)
+    return await future
+
+async def all():
+    print("gathered", await asyncio.gather(one(1), one(2), loop=loop))
+    done, _ = await asyncio.wait([one(3)], loop=loop)
+    print("waited", [t.result() for t in done])
+
+def plugin_loaded():
+    asyncio.ensure_future(all(), loop=loop)
+    asyncio.gather(one(4), loop=loop).add_done_callback(lambda f: print("outside", f.result()))
+"#;
+    let Some(mut l) = with("py-loop", code) else { return };
+    l.until("tasks run", |l| l.said("waited [3]") && l.said("outside [4]"));
+    assert!(l.said("gathered [1, 2]"), "{:?}", l.t.app.console);
+}
+
 /// Plugins hear about the views that were there before them.
 #[test]
 fn views_from_before() {

@@ -276,6 +276,60 @@ def _(m):
 
         m.get_event_loop = m.events.get_event_loop = get_event_loop
 
+    if sys.version_info >= (3, 10):
+        for name in ("gather", "wait", "wait_for", "sleep"):
+            setattr(m, name, with_loop(m, getattr(m, name)))
+    if sys.version_info >= (3, 12):
+        m.BaseEventLoop.__init_subclass__ = classmethod(lambda cls, **_: runs_callbacks(m, cls))
+
+
+def with_loop(m, f):
+    """Lets a function of asyncio take the argument `loop` again."""
+
+    @functools.wraps(f)
+    def call(*args, loop=None, **kw):
+        if loop is None:
+            return f(*args, **kw)
+        before = m._get_running_loop()
+        m._set_running_loop(loop)
+        try:
+            if f.__name__ == "wait":
+                args = ([m.ensure_future(x, loop=loop) for x in args[0]],) + args[1:]
+            return f(*args, **kw)
+        finally:
+            m._set_running_loop(before)
+
+    return call
+
+
+def runs_callbacks(m, cls):
+    """Tasks demand that their loop is the running one. Loops that plugins make
+    of `set_timeout` never say that they run."""
+
+    def scheduling(f, at):
+        @functools.wraps(f)
+        def schedule(self, *args, **kw):
+            callback = args[at]
+
+            def run(*a):
+                before = m._get_running_loop()
+                m._set_running_loop(self)
+                try:
+                    return callback(*a)
+                finally:
+                    m._set_running_loop(before)
+
+            return f(self, *args[:at], run, *args[at + 1:], **kw)
+
+        return schedule
+
+    # The loops of Python itself do so in `run_forever`.
+    if cls.__module__.partition(".")[0] == "asyncio" or "run_forever" in vars(cls):
+        return
+    for name, at in (("call_soon", 0), ("call_soon_threadsafe", 0), ("call_later", 1), ("call_at", 1)):
+        if name in vars(cls):
+            setattr(cls, name, scheduling(vars(cls)[name], at))
+
 
 @patch("ast")
 def _(m):

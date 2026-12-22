@@ -29,8 +29,8 @@ const FILES: &[(&str, &str)] = &[
     ("sublime.py", include_str!("../python/sublime.py")),
     ("sublime_plugin.py", include_str!("../python/sublime_plugin.py")),
     ("sublime_api.py", include_str!("../python/sublime_api.py")),
-    ("package_control/__init__.py", include_str!("../python/package_control/__init__.py")),
-    ("package_control/events.py", include_str!("../python/package_control/events.py")),
+    ("fallback/package_control/__init__.py", include_str!("../python/fallback/package_control/__init__.py")),
+    ("fallback/package_control/events.py", include_str!("../python/fallback/package_control/events.py")),
     ("Default/__init__.py", include_str!("../python/Default/__init__.py")),
     ("Default/exec.py", include_str!("../python/Default/exec.py")),
     ("Default/history_list.py", include_str!("../python/Default/history_list.py")),
@@ -218,7 +218,7 @@ impl Host {
 
     fn launch(&self, app: &App, python: &Path) -> std::io::Result<()> {
         let folder = install::folder(app).join("host");
-        for part in ["Default", "package_control"] {
+        for part in ["Default", "fallback/package_control"] {
             std::fs::create_dir_all(folder.join(part))?;
         }
         for (name, text) in FILES {
@@ -228,6 +228,8 @@ impl Host {
             }
         }
         let paths = &app.prefs.paths;
+        // Package Control puts libraries there.
+        std::fs::create_dir_all(paths.root.join("Lib/python38"))?;
         let mut command = Command::new(python);
         command
             .arg("-u")

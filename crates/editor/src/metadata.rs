@@ -113,7 +113,11 @@ impl Metadata {
         let own = indexed.then(|| self.get("symbolIndexTransformation", scopes)).flatten();
         let rules = own.or_else(|| self.get("symbolTransformation", scopes)).and_then(Value::as_str);
         let text = rules.map_or_else(|| name.to_owned(), |r| transform(r, name));
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
+        // Blanks at the start show the level, such as that of headings.
+        match indexed {
+            true => text.split_whitespace().collect::<Vec<_>>().join(" "),
+            false => text.replace('\n', " "),
+        }
     }
 
     pub fn shell_vars(&self, scopes: ScopeStack) -> HashMap<String, String> {

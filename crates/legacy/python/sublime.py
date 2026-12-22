@@ -1,5 +1,6 @@
 """The `sublime` module for plugins, on top of the API of the editor."""
 
+import copy as _copy
 import html as _html
 import json as _json
 import os as _os
@@ -245,7 +246,11 @@ def run_command(cmd, args=None):
 
 
 def format_command(cmd, args=None):
-    return cmd if not args else cmd + " " + encode_value(args)
+    if not args:
+        return cmd
+    return cmd + " " + _json.dumps(
+        args, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=_host.plain
+    )
 
 
 def html_format_command(cmd, args=None):
@@ -310,7 +315,27 @@ def find_resources(pattern):
 
 
 def encode_value(value, pretty=False, update_text=None):
-    return _json.dumps(value, ensure_ascii=False, indent="\t" if pretty else None, default=_host.plain)
+    if not pretty:
+        return _json.dumps(value, ensure_ascii=False, sort_keys=True, default=_host.plain)
+    return _pretty(_json.loads(_json.dumps(value, default=_host.plain)), "") + "\n"
+
+
+def _pretty(value, indent):
+    """As in the files that Sublime Text writes: brackets have their own lines."""
+    if not isinstance(value, (dict, list)):
+        return _json.dumps(value, ensure_ascii=False)
+    more = indent + "\t"
+    if isinstance(value, list):
+        parts = [_pretty(x, more) for x in value]
+        brackets = "[]"
+    else:
+        name = lambda k, x: _json.dumps(k, ensure_ascii=False) + ":" + (
+            "\n" + more if isinstance(x, (dict, list)) else " "
+        )
+        parts = [name(k, value[k]) + _pretty(value[k], more) for k in sorted(value)]
+        brackets = "{}"
+    inside = "".join(more + p + ("," if i + 1 < len(parts) else "") + "\n" for i, p in enumerate(parts))
+    return brackets[0] + "\n" + inside + indent + brackets[1]
 
 
 def decode_value(data):
@@ -428,7 +453,8 @@ class Settings:
         value = self._all().get(key)
         if value == "auto" and key in ("color_scheme", "theme"):
             value = _call("app.auto_setting", key)
-        return default if value is None else value
+        # Changes of what plugins get do not change the settings.
+        return default if value is None else _copy.deepcopy(value)
 
     def has(self, key):
         return _call("view.has_setting", self.settings_id, key) if self._name is None else key in self._all()
@@ -452,7 +478,7 @@ class Settings:
             _notify("file:" + self._name)
 
     def to_dict(self):
-        return _call("view.settings", self.settings_id) if self._name is None else dict(self._all())
+        return _call("view.settings", self.settings_id) if self._name is None else _copy.deepcopy(self._all())
 
     def setdefault(self, key, value=None):
         if key not in self:

@@ -108,7 +108,7 @@ impl Expr {
                 for sel in path.iter().rev() {
                     let i = stack[..top].iter().rposition(|s| matches(sel, s))?;
                     // Deeper scopes outweigh any number of components above.
-                    score += components(sel) * 8f64.powi(i as i32 + 1);
+                    score += components(sel) * 2.0 * 8f64.powi(i as i32);
                     top = i;
                 }
                 Some(score)

@@ -334,7 +334,9 @@ fn append(app: &mut App, v: ViewId, args: &Value) {
     let read_only = std::mem::take(&mut b.read_only);
     let was_at_end = app.view(v).selection.last().end() == len;
     let selection = app.view(v).selection.clone();
-    app.edit(v, &[(len..len, args.str("characters").unwrap_or("").as_bytes().to_vec())]);
+    let rope = app.rope(v);
+    let text = crate::api::without_tabs(app, v, &rope, len, args.str("characters").unwrap_or(""));
+    app.edit(v, &[(len..len, text.into_bytes())]);
     app.buffer_mut(v).read_only = read_only;
     let end = app.buffer(v).rope.len();
     if args.bool("scroll_to_end").unwrap_or(false) && was_at_end || args.bool("force").unwrap_or(false) {

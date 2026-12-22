@@ -355,6 +355,9 @@ def main():
     sys.modules["remex_host"] = sys.modules[__name__]
     for lib in ("python3", "python33", "python38"):
         sys.path.append(os.path.join(libraries, lib))
+    # Plugins count on some names of Package Control, which may not be there.
+    if not PackageFinder().find_spec("Package Control"):
+        sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fallback"))
     sys.path_hooks.insert(0, ArchiveFinder)
     sys.meta_path.append(PackageFinder())
     be_older()

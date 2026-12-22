@@ -257,7 +257,9 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
         "list_syntaxes" => list(app.prefs.syntaxes.syntaxes(), syntax_value),
         "find_syntax_for_file" => {
             let name = Path::new(a.str(0)?).file_name().map(|n| n.to_string_lossy().into_owned());
-            app.prefs.syntaxes.detect(name.as_deref(), a.text(1)).map(syntax_value).into()
+            let set = &app.prefs.syntaxes;
+            let found = set.detect(name.as_deref(), a.text(1));
+            found.or_else(|| set.by_scope("text.plain")).map(syntax_value).into()
         }
         "expand_variables" => {
             let vars: Vec<(String, String)> = (a.get(1).as_object().iter().flat_map(|m| m.iter()))
@@ -426,6 +428,9 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
         "folders" => list(&win.side_bar.folders, |f| path_value(&f.path)),
         "project_file_name" => win.project_file.as_deref().map(path_value).into(),
         "project_data" => {
+            if win.project_file.is_none() && win.side_bar.folders.is_empty() {
+                return Ok(Value::Null);
+            }
             let mut data = win.project.clone();
             data.insert("folders", list(&win.side_bar.folders, |f| f.to_value()));
             data.into()
@@ -607,35 +612,113 @@ pub mod class {
     pub const LINE_START: i64 = 64;
     pub const LINE_END: i64 = 128;
     pub const EMPTY_LINE: i64 = 256;
+    pub const MIDDLE_WORD: i64 = 512;
+    pub const WORD_START_WITH_PUNCTUATION: i64 = 1024;
+    pub const WORD_END_WITH_PUNCTUATION: i64 = 2048;
+    pub const OPENING_PARENTHESIS: i64 = 4096;
+    pub const CLOSING_PARENTHESIS: i64 = 8192;
 }
 
 /// What a position is, as flags. Separators can be replaced.
 fn classify(rope: &Rope, at: usize, separators: &str) -> i64 {
-    // 0 is space, 1 punctuation, and 2 a word.
-    let kind = |c: Option<char>| match c {
-        None => 0,
+    // 0 is space, 1 punctuation, and 2 a word. Outside is punctuation.
+    let kind = |c: Option<char>, edge: i32| match c {
+        None => edge,
         Some(c) if c.is_whitespace() => 0,
         Some(c) if separators.contains(c) => 1,
         Some(_) => 2,
     };
     let (before, after) = (rope.char_before(at), rope.char_at(at));
-    let (l, r) = (kind(before), kind(after));
+    let (l, r) = (kind(before, 1), kind(after, 1));
     let mut out = 0;
     let mut add = |on: bool, flag: i64| out |= if on { flag } else { 0 };
     add(l != 2 && r == 2, class::WORD_START);
     add(l == 2 && r != 2, class::WORD_END);
     add(l != 1 && r == 1, class::PUNCTUATION_START);
     add(l == 1 && r != 1, class::PUNCTUATION_END);
-    let hump = l == 2 && r == 2 && {
-        let (b, a) = (before.unwrap_or(' '), after.unwrap_or(' '));
-        !b.is_uppercase() && a.is_uppercase() || b == '_' && a != '_' || a == '_' && b != '_'
-    };
-    add(hump && after != Some('_'), class::SUB_WORD_START);
-    add(hump && before != Some('_'), class::SUB_WORD_END);
+    add(l == 2 && r == 2, class::MIDDLE_WORD);
+    add(l == 0 && r == 1, class::WORD_START_WITH_PUNCTUATION);
+    add(l == 1 && r == 0, class::WORD_END_WITH_PUNCTUATION);
+    let (b, a) = (before.unwrap_or(' '), after.unwrap_or(' '));
+    // In `HTMLView` the second part starts at the `V`.
+    let next_is_lower = || rope.char_at(rope.next_char(at)).is_some_and(char::is_lowercase);
+    let hump = r == 2 && a.is_uppercase() && (l != 2 || !b.is_uppercase() || next_is_lower());
+    let inside = l == 2 && r == 2;
+    add(hump || inside && b == '_' && a != '_', class::SUB_WORD_START);
+    add(hump || inside && a == '_' && b != '_', class::SUB_WORD_END);
+    let (open, close) = ("([{", ")]}");
+    let (opens, closes) = (open.contains(b) || open.contains(a), close.contains(b) || close.contains(a));
+    add(opens && !closes, class::OPENING_PARENTHESIS);
+    add(closes && !opens, class::CLOSING_PARENTHESIS);
     let (first, last) = (matches!(before, None | Some('\n')), matches!(after, None | Some('\n')));
     add(first, class::LINE_START);
     add(last, class::LINE_END);
     add(first && last, class::EMPTY_LINE);
+    out
+}
+
+/// The word at a place, or else the punctuation or blanks on both sides.
+fn word(rope: &Rope, at: usize, separators: &str) -> Range<usize> {
+    let kind = |c: char| match c {
+        '\n' => 0,
+        c if c.is_whitespace() => 1,
+        c if separators.contains(c) => 2,
+        _ => 3,
+    };
+    let (l, r) = (rope.char_before(at).map(kind), rope.char_at(at).map(kind));
+    if l == Some(0) && matches!(r, None | Some(0)) {
+        return at..at;
+    }
+    let is_word = |k: Option<i32>| k == Some(3);
+    let (mut start, mut end) = (at, at);
+    if is_word(l) || !is_word(r) {
+        while start > 0 && rope.char_before(start).map(kind) == l {
+            start = rope.prev_char(start);
+            if l == Some(0) {
+                break;
+            }
+        }
+    }
+    if is_word(r) || !is_word(l) {
+        while end < rope.len() && rope.char_at(end).map(kind) == r {
+            end = rope.next_char(end);
+            if r == Some(0) {
+                break;
+            }
+        }
+    }
+    start..end
+}
+
+/// Text for a place, with blanks instead of tabs where the view wants that.
+pub(crate) fn without_tabs(app: &App, v: ViewId, rope: &Rope, at: usize, text: &str) -> String {
+    let settings = &app.view(v).settings;
+    if !text.contains('\t') || !settings.bool("translate_tabs_to_spaces", false) {
+        return text.to_owned();
+    }
+    let size = app.view(v).options.tab_size.max(1);
+    let mut column = rope
+        .text(rope.line_start(at)..at)
+        .chars()
+        .fold(0, |n, c| if c == '\t' { n + size - n % size } else { n + 1 });
+    let mut out = String::with_capacity(text.len() + 16);
+    for c in text.chars() {
+        match c {
+            '\t' => {
+                let n = size - column % size;
+                out.extend(std::iter::repeat_n(' ', n));
+                column += n;
+            }
+            '\n' => {
+                out.push(c);
+                column = 0;
+            }
+            c => {
+                out.push(c);
+                column += 1;
+            }
+        }
+    }
     out
 }
 
@@ -722,7 +805,11 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             app.redraw = true;
             Value::Null
         }
-        "encoding" => app.buffer(v).encoding.name().into(),
+        // Nothing tells the encoding of a text that is all ASCII.
+        "encoding" => match app.buffer(v).encoding.name() {
+            "UTF-8" if rope.len() == rope.char_len() => "Undefined".into(),
+            name => name.into(),
+        },
         "set_encoding" => {
             app.buffer_mut(v).encoding = Encoding::from_name(a.str(0)?).ok_or("unknown encoding")?;
             Value::Null
@@ -738,16 +825,24 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let r = region(&rope, a.get(0))?;
             let single = !matches!(a.get(0), Value::Array(_));
             let range = if single { r.a..rope.next_char(r.a) } else { r.range() };
-            rope.text(range).into()
+            match a.int(0, 0) {
+                n if single && (n < 0 || n as usize >= rope.char_len()) => "\0".into(),
+                _ => rope.text(range).into(),
+            }
         }
         "insert" => {
-            let (at, text) = (at(0), a.str(1)?);
+            let (n, at) = (a.int(0, 0), at(0));
+            if n < 0 || n as usize > rope.char_len() {
+                return Ok(0i64.into());
+            }
+            let text = without_tabs(app, v, &rope, at, a.str(1)?);
             change(app, v, vec![(at..at, text.as_bytes().to_vec())]);
             text.chars().count().into()
         }
         "replace" => {
             let r = region(&rope, a.get(0))?;
-            change(app, v, vec![(r.range(), a.str(1)?.as_bytes().to_vec())]);
+            let text = without_tabs(app, v, &rope, r.begin(), a.str(1)?);
+            change(app, v, vec![(r.range(), text.into_bytes())]);
             Value::Null
         }
         "erase" => {
@@ -787,14 +882,17 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                 if !whole {
                     (s, e) = (s.max(r.begin()), e.min(r.end()));
                 }
-                out.push(both(s..e));
+                // What only touches the start of a line does not have it.
+                if line == first || start < r.end() {
+                    out.push(both(s..e));
+                }
             }
             out.into()
         }
         "word" => {
             let r = region(&rope, a.get(0))?;
-            let o = &app.view(v).options;
-            let (l, e) = (motion::word_at(&rope, r.begin(), o), motion::word_at(&rope, r.end(), o));
+            let s = separators(app, v, "");
+            let (l, e) = (word(&rope, r.begin(), &s), word(&rope, r.end(), &s));
             both(if r.is_empty() { l } else { l.start.min(r.begin())..e.end.max(r.end()) })
         }
         "classify" => classify(&rope, at(0), &separators(app, v, "")).into(),
@@ -934,7 +1032,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let row = (n(1).max(0.0) / f64::from(view.line_height())) as usize;
             point(view.hit_row(&rope, row.min(view.row_count() - 1), n(0) as f32, false))
         }
-        "scope_name" => format!("{} ", scope_string(app.buffer_mut(v).scope_at(at(0)))).into(),
+        "scope_name" => scope_string(app.buffer_mut(v).scope_at(at(0))).into(),
         "match_selector" => {
             let scopes = app.buffer_mut(v).scope_at(at(0));
             Selector::new(a.str(1)?).matches(scopes).into()
@@ -994,10 +1092,14 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let mut from = line;
             let mut out = Vec::new();
             for (end, s) in app.buffer_mut(v).scopes_in(line..r.end().max(rope.next_char(r.begin()))) {
-                if end > r.begin() {
-                    out.push(vec![both(from..end), format!("{} ", scope_string(s)).into()].into());
+                // No token goes on in the next line.
+                while from < end {
+                    let to = end.min(rope.next_char(rope.line_end(from)));
+                    if to > r.begin() {
+                        out.push(vec![both(from..to), scope_string(s).into()].into());
+                    }
+                    from = to;
                 }
-                from = end;
             }
             Value::Array(out)
         }
@@ -1013,6 +1115,13 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             if method == "indentation_level" {
                 return Ok((level / o.tab_size.max(1)).into());
             }
+            // Empty lines belong to what follows.
+            let below = (line..rope.line_count()).take(1000).find_map(columns).unwrap_or(0);
+            if level == 0 && below == 0 {
+                let start = rope.line_to_byte(line);
+                return Ok(both(start..start));
+            }
+            let level = level.max(below);
             let deep = |l: usize| columns(l).is_none_or(|c| c >= level);
             let (mut first, mut last) = (line, line);
             while first > 0 && deep(first - 1) {
@@ -1021,11 +1130,19 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             while last + 1 < rope.line_count() && deep(last + 1) {
                 last += 1;
             }
+            while last > line && columns(last).is_none() {
+                last -= 1;
+            }
             both(rope.line_to_byte(first)..rope.next_char(rope.line_end(rope.line_to_byte(last))))
         }
         "meta_info" => {
             let scopes = app.buffer_mut(v).scope_at(at(1));
-            app.prefs.metadata.get(a.str(0)?, scopes).cloned().unwrap_or_default()
+            let key = a.str(0)?;
+            let mut value = app.prefs.metadata.get(key, scopes).cloned().unwrap_or_default();
+            if let (Value::Array(vars), "shellVariables") = (&mut value, key) {
+                vars.sort_by(|a, b| a.str("name").cmp(&b.str("name")));
+            }
+            value
         }
         "syntax" => app.prefs.syntaxes.by_path(app.buffer(v).syntax()).map(syntax_value).into(),
         "assign_syntax" => {
@@ -1041,7 +1158,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let kind = Kind::of_scope(&scope_names(s.scope));
             let start = rope.line_to_byte(s.line.min(rope.line_count() - 1));
             let kind = crate::complete::kind_number(kind);
-            vec![both(start..rope.line_end(start)), name.into(), kind.into()].into()
+            vec![both(start + s.start..start + s.end), name.into(), kind.into()].into()
         }),
         "get_setting" => app.view(v).settings.get(a.str(0)?).cloned().unwrap_or_else(|| a.get(1).clone()),
         "has_setting" => app.view(v).settings.get(a.str(0)?).is_some().into(),
@@ -1172,7 +1289,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "command_history" => match app.buffer(v).history(a.int(0, 0)) {
             Some((name, args, repeat)) => vec![name.into(), args, repeat.into()].into(),
-            None => vec![Value::Null, Value::Null, Value::Int(0)].into(),
+            None => vec!["".into(), Value::Null, Value::Int(0)].into(),
         },
         "retarget" => {
             app.buffer_mut(v).file = Some(PathBuf::from(a.str(0)?));

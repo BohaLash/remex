@@ -444,14 +444,18 @@ impl SyntaxSet {
         if first.hidden { hits.find(|i| !i.hidden).or(Some(first)) } else { Some(first) }
     }
 
-    /// Picks a syntax by file name, longest extension first. Later packages
-    /// win, so users can override the defaults.
+    /// Picks a syntax by file name, longest extension first. The last package
+    /// wins, so users can override the defaults, among which the first wins.
     pub fn by_file_name(&self, file: &str) -> Option<&SyntaxInfo> {
         let mut candidate = Some(file);
         while let Some(ext) = candidate {
             let hit = |i: &&SyntaxInfo| i.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext));
-            if let Some(info) = self.infos.iter().rev().find(hit) {
-                return Some(info);
+            let hits: Vec<_> = self.infos.iter().filter(hit).collect();
+            if let [first, .., last] = hits[..] {
+                return Some(if self.packages.is_bundled(&last.path) { first } else { last });
+            }
+            if let Some(only) = hits.first() {
+                return Some(only);
             }
             candidate = ext.split_once('.').map(|(_, rest)| rest).filter(|r| !r.is_empty());
         }

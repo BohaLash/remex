@@ -64,7 +64,7 @@ fn positions_and_regions() {
     assert_eq!(eval("view:sel()[1]:is_empty()"), "true");
     assert_eq!(eval("view:line(3)"), "(0, 12)");
     assert_eq!(eval("view:classify(0) & remex.class.line_start"), "64");
-    assert_eq!(eval("view:classify(9)"), "16");
+    assert_eq!(eval("view:classify(9)"), "528");
     assert_eq!(eval("x = {1, 2}"), "");
     assert_eq!(eval("x"), "[1,2]");
     assert_eq!(eval("view == window:active_view()"), "true");

@@ -35,7 +35,8 @@ From a key to the first change on the screen:
 
 | | Remex | Sublime Text | Zed |
 |---|--:|--:|--:|
-| Type a letter | **22 to 26 ms** | 35 to 40 ms | 32 to 37 ms |
+| Type a letter | **23 to 28 ms** | 36 to 42 ms | 32 to 36 ms |
+| … until the minimap shows it as well | **27 ms** | 50 ms | 61 to 74 ms |
 | Move the caret down | **23 ms** | 29 ms | 35 ms |
 | Page Down | 28 ms | **23 ms** | 32 ms |
 | Command palette | **26 ms** | 37 ms | 46 ms |
@@ -60,14 +61,17 @@ settings; Zed ran without language servers and AI. How to read this:
 - *Memory* is what the Activity Monitor shows, with all child processes, one or
   two seconds after the launch.
 - The times of keys are medians of 8 to 24 presses. Differences of a few
-  milliseconds, as for Find, mean nothing. The picture is complete later where
-  something follows: the minimap in Remex about 95 ms after a letter, and smooth
-  scrolling after Page Down about 140 ms in Remex, 150 ms in Sublime Text and
-  50 ms in Zed.
+  milliseconds, as for Find, mean nothing. The minimap of Zed is off by default,
+  as in the other rows; with it the first change comes after 33 to 55 ms, and
+  without it the last one after 57 ms. Smooth scrolling after Page Down ends
+  after about 140 ms in Remex, 160 ms in Sublime Text and 50 ms in Zed.
 - With ↓ or Page Down pressed 60 times per second, Remex and Zed both show 60
   frames per second.
-- Highlighting all of a file with 60,000 lines takes Remex 2.2 s of processor
-  time in the background, Zed about 1.4 s and Sublime Text 0.9 s.
+- To start and open a Rust file with 60,000 lines, with all of its colors, takes
+  0.44 s of processor time in Remex, 1.0 s in Sublime Text and 1.4 s in Zed. For
+  one with 1,300 lines it is 0.21 s, 0.61 s and 0.86 s.
+- Typing and processor time were measured later than the rest, with little else
+  running.
 
 `cargo run --release -p remex-mac --example startup -- PROGRAM FILE` measures
 launch time and memory of any editor.

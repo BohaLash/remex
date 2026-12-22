@@ -16,14 +16,15 @@ use objc2_core_foundation::{
     CFRunLoopSourceContext, CFRunLoopTimer, kCFRunLoopCommonModes,
 };
 use objc2_foundation::*;
-use objc2_quartz_core::CATransaction;
+use objc2_quartz_core::{CATransaction, kCACornerCurveContinuous};
 use remex_config::{Settings, Value};
 use remex_editor::app::{ChoiceDone, FileDialog, FontDone, PathsDone};
 use remex_editor::layout::Measure;
 use remex_editor::prefs::Prefs;
 use remex_editor::preload::Preloaded;
 use remex_editor::{App, Effect, Platform, WindowId};
-use remex_ui::Ui;
+use remex_ui::scene::kind;
+use remex_ui::{Instance, Ui};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,8 @@ pub struct Win {
     idle: u32,
     /// The scene is there already, and when to draw again.
     drawn: Option<Option<Duration>>,
+    /// The title bar is still missing.
+    bare: bool,
     title: (String, Option<PathBuf>, bool),
     chrome: Option<[f32; 4]>,
 }
@@ -271,7 +274,7 @@ pub fn run(o: Options) {
     let frame = place_window(mtm, frame.recv().ok().flatten());
     let scale = NSScreen::mainScreen(mtm).map_or(2.0, |s| s.backingScaleFactor()) as f32;
     let _ = place.send(Place { size: (frame.size.width as f32, frame.size.height as f32), scale });
-    let first = create_window(mtm, frame);
+    let first = bare_window(mtm, frame);
     let Ok(Moved(Prepared { mut app, fonts, ui })) = prepared.join() else {
         fatal("Remex could not load its settings.")
     };
@@ -484,7 +487,7 @@ impl Shell {
         }
         w.dirty = false;
         w.ui.key = !w.shown || w.ns.isKeyWindow();
-        let bar = title_bar(&w.ns);
+        let bar = if w.bare { TITLE_BAR } else { title_bar(&w.ns) };
         let next = match w.drawn.take() {
             Some(next) if w.ui.title_bar == bar => next,
             _ => {
@@ -493,6 +496,9 @@ impl Shell {
             }
         };
         w.due = next.map(|d| Instant::now() + d);
+        if w.bare {
+            paint_window_buttons(&mut w.ui);
+        }
         let layer = &w.view.ivars().layer;
         let sync = resizing || !w.shown;
         layer.setPresentsWithTransaction(sync);
@@ -721,13 +727,9 @@ fn place_window(mtm: MainThreadMarker, old: Option<[f64; 4]>) -> NSRect {
     NSRect::new(middle, NSSize::new(w.floor(), h.floor()))
 }
 
-fn create_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
-    // The content is as large as the window.
-    let style = NSWindowStyleMask::Titled
-        | NSWindowStyleMask::Closable
-        | NSWindowStyleMask::Miniaturizable
-        | NSWindowStyleMask::Resizable
-        | NSWindowStyleMask::FullSizeContentView;
+/// A window without anything of the system. Adding the title bar later takes
+/// AppKit less time than making a window that has one.
+fn bare_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
     // Safety: the window is not released when it closes.
     let ns = unsafe {
         let ns = NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -740,17 +742,66 @@ fn create_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
         ns.setReleasedWhenClosed(false);
         ns
     };
-    // Making a bare window and then adding the title bar takes AppKit 8 ms less.
+    ns.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    ns
+}
+
+fn add_title_bar(ns: &NSWindow) {
+    let frame = ns.frame();
+    // The content is as large as the window.
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable
+        | NSWindowStyleMask::FullSizeContentView;
     ns.setStyleMask(style);
     ns.setFrame_display(frame, false);
     ns.setTitlebarAppearsTransparent(true);
     ns.setTabbingMode(NSWindowTabbingMode::Disallowed);
-    ns.setAnimationBehavior(NSWindowAnimationBehavior::None);
     ns.setRestorable(false);
     ns.setMinSize(NSSize::new(320.0, 200.0));
     ns.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
     ns.setAcceptsMouseMovedEvents(true);
-    ns
+}
+
+/// The buttons for closing, minimizing and zooming, as the system draws them
+/// until the application is active.
+fn paint_window_buttons(ui: &mut Ui) {
+    let v = if ui.title_color().brightness() < 0.5 { 1.0 } else { 0.0 };
+    for x in [9.0, 32.0, 55.0] {
+        ui.scene.instances.push(Instance {
+            rect: [x, 9.0, 14.0, 14.0].map(|v| v * ui.scale),
+            clip: [0.0, 0.0, 1e5, 1e5],
+            uv: [0.0; 4],
+            color: [v, v, v, 0.15],
+            shape: [7.0 * ui.scale, 0.0, kind::RECT, 0.0],
+        });
+    }
+}
+
+/// Shows the first picture before AppKit makes the title bar, which takes it as
+/// long as everything that we do. Buttons and round corners are part of the
+/// picture until the real ones replace them a frame later.
+fn show_bare(ns: &NSWindow, view: &RemexView, id: WindowId) {
+    let (background, layer) = (ns.backgroundColor(), &view.ivars().layer);
+    ns.setOpaque(false);
+    ns.setBackgroundColor(Some(&NSColor::clearColor()));
+    ns.setHasShadow(true);
+    layer.setCornerRadius(16.0);
+    layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+    layer.setMasksToBounds(true);
+    with(|s| {
+        if let Some(w) = s.window(id) {
+            w.bare = true;
+        }
+        s.draw_now(id, true);
+    });
+    ns.orderFrontRegardless();
+    CATransaction::flush();
+    layer.setCornerRadius(0.0);
+    layer.setMasksToBounds(false);
+    ns.setOpaque(true);
+    ns.setBackgroundColor(Some(&background));
 }
 
 fn open_window(mtm: MainThreadMarker, id: WindowId) {
@@ -764,8 +815,13 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
     };
     let (ns, mut ui, drawn) = match first {
         Some(f) => (f.ns, f.ui, Some(f.next)),
-        None => (create_window(mtm, place_window(mtm, old)), Ui::new(id), None),
+        None => (bare_window(mtm, place_window(mtm, old)), Ui::new(id), None),
     };
+    // Older systems have other corners and buttons.
+    let bare = drawn.is_some() && objc2::available!(macos = 26.0);
+    if !bare {
+        add_title_bar(&ns);
+    }
     let bounds = ns.contentRectForFrameRect(ns.frame());
     let view = RemexView::new(mtm, id, NSRect::new(NSPoint::ZERO, bounds.size));
     let scale = ns.backingScaleFactor() as f32;
@@ -784,13 +840,20 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
         shown: false,
         idle: 0,
         drawn,
+        bare: false,
         title: Default::default(),
         chrome: None,
     };
     with(|s| s.windows.push(win));
     ns.setContentView(Some(&view));
-    ns.makeFirstResponder(Some(&view));
     view.fit_layer();
+    if bare {
+        show_bare(&ns, &view, id);
+        add_title_bar(&ns);
+        with(|s| s.window(id).map(|w| (w.bare, w.chrome) = (false, None)));
+    }
+    // Only now, since a new title bar takes the keys away from the view.
+    ns.makeFirstResponder(Some(&view));
     // The first frame is ready before the window appears.
     with(|s| {
         s.draw_now(id, true);

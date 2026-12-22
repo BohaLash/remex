@@ -139,8 +139,9 @@ mod mac {
         for _ in 0..200 {
             d.get(move |_| key("x", "x", 7, none));
         }
-        while d.get(|app| app.focused_view().map_or(0, |v| app.buffer(v).rope.len())) < 200 {}
-        println!("200 letters in {:?}", begin.elapsed());
+        let typed = || d.get(|app| app.focused_view().map_or(0, |v| app.buffer(v).rope.len()));
+        while typed() < 200 && begin.elapsed() < Duration::from_secs(5) {}
+        println!("{} 200 letters in {:?}", if typed() == 200 { "ok  " } else { "FAIL" }, begin.elapsed());
         d.act(|| key("n", "n", 45, Flags::Command | Flags::Shift));
         println!("{} new window", if d.get(|app| app.windows.len()) == 2 { "ok  " } else { "FAIL" });
         d.act(|| key("w", "w", 13, Flags::Command | Flags::Shift));

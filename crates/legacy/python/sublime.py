@@ -97,6 +97,7 @@ _flags(
 )
 _flags("CompletionItemFlags", NONE=0, KEEP_PREFIX=1)
 _flags("CompletionFormat", TEXT=0, SNIPPET=1, COMMAND=2)
+_flags("UIElement", SIDE_BAR=1, MINIMAP=2, TABS=4, STATUS_BAR=8, MENU=16, OPEN_FILES=32)
 _flags("DialogResult", CANCEL=0, YES=1, NO=2)
 _flags("PhantomLayout", INLINE=0, BELOW=1, BLOCK=2)
 _flags("SymbolSource", ANY=0, INDEX=1, OPEN_FILES=2)
@@ -193,6 +194,10 @@ def installed_packages_path():
     return _once("app.installed_packages_path")
 
 
+def lib_path():
+    return _os.path.join(_os.path.dirname(packages_path()), "Lib")
+
+
 def cache_path():
     return _once("app.cache_path")
 
@@ -239,6 +244,11 @@ def save_dialog(callback, file_types=[], directory=None, name=None, extension=No
 
 def select_folder_dialog(callback, directory=None, multi_select=False):
     _paths(callback, multi_select, folders=True, directory=directory, multiple=multi_select)
+
+
+def choose_font_dialog(callback, default=None):
+    default = default or {}
+    _call("app.choose_font", default.get("font_face") or "", default.get("font_size"), _callback(callback))
 
 
 def run_command(cmd, args=None):
@@ -388,6 +398,10 @@ def ui_info():
             "resolved_value": i["color_scheme"], "value": i["color_scheme"], "style": style, "palette": palette,
         },
     }
+
+
+class FileTooLargeError(FileNotFoundError):
+    """A resource is larger than what is allowed."""
 
 
 class Syntax:
@@ -718,6 +732,15 @@ class Selection:
         region = Region(region) if isinstance(region, int) else region
         return any(r.contains(region) for r in self._get())
 
+    def has_empty_region(self):
+        return any(r.empty() for r in self._get())
+
+    def has_non_empty_region(self):
+        return any(not r.empty() for r in self._get())
+
+    def has_multiple_non_empty_regions(self):
+        return sum(not r.empty() for r in self._get()) > 1
+
 
 class Html:
     def __init__(self, data):
@@ -926,6 +949,9 @@ class Sheet(_Thing):
     def __init__(self, me):
         self.sheet_id = me
 
+    def _do(self, name, *args):
+        return _call("view." + name, self.sheet_id, *args)
+
     def id(self):
         return self.sheet_id
 
@@ -933,50 +959,69 @@ class Sheet(_Thing):
         return View(self.sheet_id)
 
     def window(self):
-        return self.view().window()
+        me = self._do("window")
+        return None if me is None else Window(me)
 
     def file_name(self):
-        return self.view().file_name()
+        return self._do("file_name")
+
+    def name(self):
+        return self._do("name") or _os.path.basename(self.file_name() or "") or "untitled"
+
+    def set_name(self, name):
+        self._do("set_name", name)
 
     def is_valid(self):
-        return _call("view.is_valid", self.sheet_id)
+        return self._do("is_valid")
 
     def is_semi_transient(self):
         return False
 
     def is_transient(self):
-        w = self.window()
-        return bool(w) and w.transient_view_in_group(self.group() or 0) == self.view()
+        w, group = self.window(), self.group()
+        return group is not None and w.transient_sheet_in_group(group) == self
 
     def is_selected(self):
         w = self.window()
-        return bool(w) and w.active_view() == self.view()
+        return bool(w) and w.active_sheet() == self
 
     def group(self):
         w = self.window()
-        group = w.get_view_index(self.view())[0] if w else -1
+        group = w.get_sheet_index(self)[0] if w else -1
         return None if group < 0 else group
 
     def close(self, on_close=lambda closed: None):
-        self.view().close(on_close)
+        View(self.sheet_id).close(on_close)
 
 
 class TextSheet(Sheet):
-    def set_name(self, name):
-        self.view().set_name(name)
-
-
-class ImageSheet(Sheet):
     pass
 
 
+class ImageSheet(Sheet):
+    def view(self):
+        return None
+
+
 class HtmlSheet(Sheet):
-    def set_name(self, name):
-        self.view().set_name(name)
+    def view(self):
+        return None
 
     def set_contents(self, contents):
-        text = _html.unescape(_re.sub(r"<[^>]+>", "", contents))
-        self.view().run_command("remex_set_text", {"text": text})
+        self._do("set_page", str(contents))
+
+
+def make_sheet(sheet_id):
+    return (HtmlSheet if _call("view.is_page", sheet_id) else TextSheet)(sheet_id)
+
+
+def _sheet(found):
+    """From its number and whether it is a document."""
+    return found and (HtmlSheet if found[1] else TextSheet)(found[0])
+
+
+def _sheets(found):
+    return [_sheet(f) for f in found or ()]
 
 
 def _view(me):
@@ -1005,19 +1050,13 @@ class Window(_Thing):
         return 0
 
     def active_sheet(self):
-        v = self.active_view()
-        return v and TextSheet(v.id())
+        return _sheet(self._do("active_sheet"))
 
     def active_view(self):
         return _view(self._do("active_view"))
 
     def new_html_sheet(self, name, contents, flags=0, group=-1):
-        v = self.new_file()
-        v.set_name(name)
-        v.set_scratch(True)
-        sheet = HtmlSheet(v.id())
-        sheet.set_contents(contents)
-        return sheet
+        return _sheet(self._do("new_html_sheet", str(name), str(contents), bool(flags & TRANSIENT), group))
 
     def run_command(self, cmd, args=None):
         self._do("run_command", cmd, args)
@@ -1074,11 +1113,11 @@ class Window(_Thing):
     def set_view_index(self, view, group, index):
         self._do("set_view_index", view.id(), group, index)
 
-    def sheets(self):
-        return [TextSheet(v.id()) for v in self.views()]
+    def sheets(self, *, include_transient=False):
+        return _sheets(self._do("sheets", include_transient))
 
     def views(self, *, include_transient=False):
-        return _views(self._do("views"))
+        return _views(self._do("views", include_transient))
 
     def selected_sheets(self):
         s = self.active_sheet()
@@ -1089,21 +1128,34 @@ class Window(_Thing):
         return [s] if s else []
 
     def active_sheet_in_group(self, group):
-        v = self.active_view_in_group(group)
-        return v and TextSheet(v.id())
+        return _sheet(self._do("active_sheet_in_group", group))
 
     def active_view_in_group(self, group):
         return _view(self._do("active_view_in_group", group))
 
     def sheets_in_group(self, group):
-        return [TextSheet(v.id()) for v in self.views_in_group(group)]
+        return _sheets(self._do("sheets_in_group", group))
+
+    def num_sheets_in_group(self, group):
+        return len(self.sheets_in_group(group))
+
+    def num_views_in_group(self, group):
+        return len(self.views_in_group(group))
+
+    def move_sheets_to_group(self, sheets, group, insertion_idx=-1, select=True):
+        for sheet in sheets:
+            if not isinstance(sheet, Sheet):
+                raise TypeError("list must contain items of type sublime.Sheet only")
+        active = self.active_sheet()
+        for n, sheet in enumerate(sheets):
+            self.set_sheet_index(sheet, group, insertion_idx + n if insertion_idx >= 0 else 1 << 30)
+        self.focus_sheet(sheets[0] if select and sheets else active)
 
     def views_in_group(self, group):
         return _views(self._do("views_in_group", group))
 
     def transient_sheet_in_group(self, group):
-        v = self.transient_view_in_group(group)
-        return v and TextSheet(v.id())
+        return _sheet(self._do("transient_sheet_in_group", group))
 
     def transient_view_in_group(self, group):
         return _view(self._do("transient_view_in_group", group))
@@ -1128,6 +1180,14 @@ class Window(_Thing):
     def find_output_panel(self, name):
         return _view(self._do("find_output_panel", name))
 
+    def create_io_panel(self, name, on_input, unlisted=False):
+        output, field = self._do("create_io_panel", name, _callback(on_input))
+        return View(output), View(field)
+
+    def find_io_panel(self, name):
+        output, field = self._do("find_io_panel", name)
+        return _view(output), _view(field)
+
     def destroy_output_panel(self, name):
         self._do("destroy_output_panel", name)
 
@@ -1138,7 +1198,7 @@ class Window(_Thing):
         return self._do("panels")
 
     def get_view_by_id(self, me):
-        return next((v for v in self.views() if v.id() == me), None)
+        return next((v for v in self.views(include_transient=True) if v.id() == me), None)
 
     def show_quick_panel(self, items, on_select, flags=0, selected_index=-1, on_highlight=None, placeholder=None):
         selected = on_select
@@ -1250,7 +1310,8 @@ class Buffer(_Thing):
         return bool(self.views())
 
     def views(self):
-        return [v for w in windows() for v in w.views() if v.buffer_id() == self.buffer_id]
+        every = (v for w in windows() for v in w.views(include_transient=True))
+        return [v for v in every if v.buffer_id() == self.buffer_id]
 
     def primary_view(self):
         views = self.views()
@@ -1291,7 +1352,10 @@ class View(_Thing):
         return TextSheet(self.view_id)
 
     def element(self):
-        return self._do("element")
+        name = self._do("element") or ""
+        if name.startswith("output."):
+            return "output:output"
+        return None if name.startswith("input.") else name or None
 
     def is_valid(self):
         return _call("view.is_valid", self.view_id)
@@ -1365,6 +1429,18 @@ class View(_Thing):
 
     def size(self):
         return self._do("size") or 0
+
+    def utf8_code_units(self, tp=None):
+        return self._do("code_units", tp)[0]
+
+    def utf16_code_units(self, tp=None):
+        return self._do("code_units", tp)[1]
+
+    def find_all_results(self):
+        return [tuple(r[:3]) for r in self._do("find_all_results")]
+
+    def find_all_results_with_text(self):
+        return [tuple(r) for r in self._do("find_all_results")]
 
     def begin_edit(self, edit_token=0, cmd="", args=None):
         return Edit(self)

@@ -2,6 +2,7 @@
 
 use crate::buffer::{Batch, BufferId};
 use crate::layout::{GIANT, Inline, LayoutOptions, LineLayout, Measure, RowIndex, giant_rows, giant_stride};
+use crate::page::Page;
 use crate::phantom::{Gaps, Phantom, Place};
 use crate::region::{Region, Selection};
 use remex_config::Settings;
@@ -108,6 +109,8 @@ pub struct View {
     pub element: Option<String>,
     /// Is the syntax prose, which wraps by default?
     pub prose: bool,
+    /// What is shown instead of the text.
+    pub page: Option<Page>,
     folds: Vec<Range<usize>>,
     /// Sorted by where they begin.
     phantoms: Vec<Phantom>,
@@ -144,6 +147,7 @@ impl View {
             soft_redo: vec![],
             element: None,
             prose: false,
+            page: None,
             folds: vec![],
             phantoms: vec![],
             gaps: Gaps::default(),
@@ -390,6 +394,9 @@ impl View {
 
     /// Widest line seen so far.
     pub fn content_width(&self) -> f32 {
+        if let Some(p) = &self.page {
+            return p.size.0;
+        }
         if self.wraps() { 0.0 } else { self.widest.get() }
     }
 
@@ -492,6 +499,9 @@ impl View {
         let h = f64::from(self.line_height());
         let content = self.content_height();
         let view = f64::from(self.size.1);
+        if self.page.is_some() {
+            return (content - view).max(0.0);
+        }
         let past = if self.is_widget() { 0.0 } else { f64::from(self.options.scroll_past_end) };
         // Past the end, but the last line always stays visible.
         (content - view * (1.0 - past)).min(content - h).max(content - view).max(0.0)
@@ -500,7 +510,7 @@ impl View {
     pub fn clamp_scroll(&mut self) {
         self.scroll.1 = self.scroll.1.clamp(0.0, self.max_scroll());
         self.scroll.0 = self.scroll.0.max(0.0);
-        if self.wraps() {
+        if self.wraps() && self.page.is_none() {
             self.scroll.0 = 0.0;
         }
         if !self.options.smooth_scroll {
@@ -510,7 +520,8 @@ impl View {
 
     pub fn scroll_by(&mut self, dx: f32, dy: f64) {
         self.scroll = (self.scroll.0 + dx, self.scroll.1 + dy);
-        let room = (self.content_width() - self.size.0 + self.measure.em() * 4.0).max(0.0);
+        let past = if self.page.is_some() { 0.0 } else { self.measure.em() * 4.0 };
+        let room = (self.content_width() - self.size.0 + past).max(0.0);
         self.scroll.0 = self.scroll.0.min(room);
         self.clamp_scroll();
         self.shown_y = self.scroll.1;
@@ -628,6 +639,9 @@ impl View {
     }
 
     pub fn content_height(&self) -> f64 {
+        if let Some(p) = &self.page {
+            return f64::from(p.size.1);
+        }
         self.row_count() as f64 * f64::from(self.line_height()) + self.gaps.total()
     }
 

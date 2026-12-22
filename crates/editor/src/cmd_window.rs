@@ -113,6 +113,7 @@ pub const NAMES: &[&str] = &[
     "open_resource",
     "open_result",
     "open_url",
+    "panel_enter",
     "paste_from_history",
     "prev_result",
     "prev_view",
@@ -173,6 +174,7 @@ pub const NAMES: &[&str] = &[
 pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: &Value) -> bool {
     let Some(window) = app.window(w) else { return false };
     let active = window.active_view();
+    let text = active.filter(|v| !app.is_page(*v));
     let flag = |k: &str| args.bool(k).unwrap_or(false);
     let int = |k: &str| args.get(k).and_then(Value::as_i64);
     let then = || Box::new(|_: &mut App| {});
@@ -340,12 +342,12 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             ));
         }
         "save" => {
-            if let Some(v) = active {
+            if let Some(v) = text {
                 app.save(v);
             }
         }
         "prompt_save_as" => {
-            if let Some(v) = active {
+            if let Some(v) = text {
                 app.save_as(v, |_, _| {});
             }
         }
@@ -368,7 +370,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             }
         }
         "clone_file" => {
-            if let Some(v) = active {
+            if let Some(v) = text {
                 let v = app.view_for(app.view(v).buffer, None);
                 app.add_tab(w, v, OpenFlags::default());
             }
@@ -529,7 +531,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             if let Some(v) = active {
                 if args.bool("move").unwrap_or(true) {
                     move_view(app, w, v, n - 1);
-                } else {
+                } else if text.is_some() {
                     let v = app.view_for(app.view(v).buffer, None);
                     app.window_mut(w).expect("checked above").active_group = n - 1;
                     app.add_tab(w, v, OpenFlags::default());
@@ -579,13 +581,19 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
                 show_console(app, w);
             } else if panel.starts_with("output.") {
                 app.widget(w, &panel);
-                app.window_mut(w).expect("checked above").panel = Some(panel);
+                let x = app.window_mut(w).expect("checked above");
+                let input = panel.replacen("output.", "input.", 1);
+                x.panel = Some(panel);
+                if x.inputs.contains_key(&input) {
+                    (x.panel_input, x.focus) = (input, Focus::Panel);
+                }
             } else {
                 crate::cmd_find::show_panel(app, w, &panel, args);
             }
         }
         "hide_panel" => hide_panel(app, w, flag("cancel")),
         "console_enter" => console_enter(app, w),
+        "panel_enter" => panel_enter(app, w),
         "show_overlay" => match args.str("overlay").unwrap_or("goto") {
             "command_palette" => quick::show_commands(app, w, args.str("text").unwrap_or("")),
             _ => quick::show_goto(app, w, args.str("text").unwrap_or(""), flag("show_files")),
@@ -596,7 +604,11 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         }
         "move_selection" => quick::select(app, w, int("by").unwrap_or(1) as isize),
         "auto_complete_move" => crate::complete::select(app, int("by").unwrap_or(1) as isize),
-        "history" => history(app, w, args.str("name").unwrap_or("find"), int("by").unwrap_or(1)),
+        "history" => {
+            let input = window.panel_input.clone();
+            let own = if input.starts_with("input.") { &input } else { "find" };
+            history(app, w, args.str("name").unwrap_or(own), int("by").unwrap_or(1));
+        }
         "focus_field" => {
             let x = app.window_mut(w).expect("checked above");
             let fields: &[&str] = match x.panel.as_deref() {
@@ -862,6 +874,19 @@ fn console_enter(app: &mut App, w: WindowId) {
     if !app.plugins_run(Some(w), None, "eval", &args) {
         app.log("no plugin host is running");
     }
+}
+
+/// Hands the text of the input below an output to its plugin.
+fn panel_enter(app: &mut App, w: WindowId) {
+    let Some(x) = app.window(w) else { return };
+    let name = x.panel_input.clone();
+    let (Some(submit), Some(v)) = (x.inputs.get(&name).cloned(), x.widgets.get(&name).copied()) else {
+        return;
+    };
+    let text = app.text(v);
+    app.set_text(v, "");
+    crate::cmd_find::remember(app, &name, &text);
+    submit(app, text);
 }
 
 // Results and symbols

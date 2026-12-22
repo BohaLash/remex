@@ -5,6 +5,7 @@ mod chrome;
 mod html;
 pub mod menu;
 mod overlay;
+mod page;
 pub mod paint;
 mod panel;
 pub mod scene;

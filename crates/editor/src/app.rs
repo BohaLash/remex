@@ -34,6 +34,9 @@ pub trait Platform {
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync>;
 }
 
+/// Gets each font that is chosen, and nothing if none was.
+pub type FontDone = Rc<dyn Fn(&mut App, Option<(String, f64)>)>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FileDialog {
     Open { folders: bool, files: bool, multiple: bool, directory: Option<PathBuf> },
@@ -49,6 +52,8 @@ pub enum Effect {
     /// Text, buttons, and what to do with the index of the one chosen. The
     /// last button is the one for escape.
     Ask(String, Vec<String>, ChoiceDone),
+    /// Lets the user choose a font, starting with this one and its size.
+    ChooseFont(String, Option<f64>, FontDone),
     OpenUrl(String),
     Reveal(PathBuf),
     Trash(PathBuf),
@@ -618,7 +623,8 @@ impl App {
         self.depth += 1;
         let view = view.or_else(|| self.window(window?)?.focused_view());
         let (mut name, mut args) = (name.to_owned(), args.clone());
-        if let Some((n, a)) = self.plugins_rewrite(view, &name, &args) {
+        let text = view.filter(|v| !self.is_page(*v));
+        if let Some((n, a)) = self.plugins_rewrite(text, &name, &args) {
             (name, args) = (n, a);
         }
         if self.macros.recording && self.depth == 1 && !name.contains("macro") {
@@ -631,12 +637,21 @@ impl App {
         self.redraw = true;
         self.depth -= 1;
         if done && self.depth == 0 {
+            let view = view.filter(|v| !self.is_page(*v));
             self.emit(Event::PostCommand(view, name, args));
         }
         done
     }
 
     fn dispatch(&mut self, window: Option<WindowId>, view: Option<ViewId>, name: &str, args: &Value) -> bool {
+        if let Some(page) = view.filter(|v| self.is_page(*v)) {
+            let _ = crate::page::run(self, page, name, args)
+                || window.is_some_and(|w| crate::cmd_window::run(self, w, view, name, args))
+                || crate::cmd_app::run(self, name, args)
+                || self.plugins_run(window, None, name, args);
+            // Commands for text do nothing.
+            return true;
+        }
         if let Some(view) = view.filter(|v| self.views.contains_key(v)) {
             // Tabs get commands that inputs cannot handle.
             if self.run_text(view, name, args) {

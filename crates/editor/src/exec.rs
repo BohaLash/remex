@@ -378,6 +378,7 @@ pub struct BuildResult {
     pub at: Region,
     pub file: PathBuf,
     pub line: usize,
+    /// None is 0.
     pub column: usize,
     pub message: String,
 }
@@ -408,7 +409,7 @@ pub fn results(app: &App, v: ViewId) -> Vec<BuildResult> {
                     at: region,
                     file: path,
                     line: num(&g, 2).unwrap_or(1),
-                    column: num(&g, 3).unwrap_or(1),
+                    column: num(&g, 3).unwrap_or(0),
                     message: g.get(4).cloned().flatten().unwrap_or_default(),
                 });
             } else {
@@ -419,7 +420,7 @@ pub fn results(app: &App, v: ViewId) -> Vec<BuildResult> {
                 at: region,
                 file: f.clone(),
                 line: num(&g, 1).unwrap_or(1),
-                column: num(&g, 2).unwrap_or(1),
+                column: num(&g, 2).unwrap_or(0),
                 message: g.get(3).cloned().flatten().unwrap_or_default(),
             });
         }
@@ -453,6 +454,6 @@ pub fn go_to(app: &mut App, w: WindowId, output: ViewId, r: &BuildResult) {
     app.select(output, vec![r.at]);
     let (view, b) = app.both(output);
     view.show(&b.rope, r.at.begin(), false);
-    let flags = crate::files::OpenFlags { at: Some((r.line, r.column)), ..Default::default() };
+    let flags = crate::files::OpenFlags { at: Some((r.line, r.column.max(1))), ..Default::default() };
     app.open_file(w, &r.file, flags);
 }

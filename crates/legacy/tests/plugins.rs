@@ -496,6 +496,84 @@ def plugin_loaded():
     assert!(l.said("gathered [1, 2]"), "{:?}", l.t.app.console);
 }
 
+/// Documents in tabs, outputs with an input, and the listeners of views,
+/// which LSP looks at.
+#[test]
+fn sheets_and_panels() {
+    let code = r#"
+import sublime, sublime_plugin
+
+class Own(sublime_plugin.ViewEventListener):
+    def on_activated(self):
+        print("own", self.view.name())
+
+class Every(sublime_plugin.EventListener):
+    def on_activated(self, view):
+        print("every", view.name())
+    def on_window_command(self, window, name, args):
+        print("command", name)
+
+class SheetCommand(sublime_plugin.WindowCommand):
+    def run(self):
+        w = self.window
+        v = w.active_view()
+        v.set_name("text")
+        found = sublime_plugin.find_view_event_listener(v, Own)
+        print("listener", found.view == v, sublime_plugin.view_event_listeners[v.id()] == [found])
+        sheet = w.new_html_sheet("Doc", "<b>bold</b>")
+        print("kinds", [type(s).__name__ for s in w.sheets()], len(w.views()), w.active_view(), sheet.view())
+        print("place", sheet.name(), w.get_sheet_index(sheet), w.num_sheets_in_group(0), w.num_views_in_group(0))
+        preview = w.new_html_sheet("Preview", "", sublime.TRANSIENT)
+        print("preview", preview.is_transient(), len(w.sheets()), len(w.sheets(include_transient=True)))
+        w.focus_view(v)
+        w.focus_sheet(sheet)
+
+class TalkCommand(sublime_plugin.WindowCommand):
+    def run(self):
+        out, field = self.window.create_io_panel("talk", lambda text: out.run_command("append", {"characters": text + "!"}))
+        assert self.window.find_io_panel("talk") == (out, field)
+        self.window.run_command("show_panel", {"panel": "output.talk"})
+
+class UnitsCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        self.view.insert(edit, 0, "a\U0001f600b\nx.c:3: bad\n")
+        self.view.settings().set("result_file_regex", r"^([^:]+):(\d+):(\d+)?:? (.*)$")
+        print("units", self.view.utf8_code_units(2), self.view.utf16_code_units(2), self.view.utf16_code_units())
+        print("results", self.view.find_all_results_with_text())
+"#;
+    let Some(mut l) = with("py-sheets", code) else { return };
+    l.t.open("", "|");
+    l.run("sheet", "null");
+    for line in [
+        "listener True True",
+        "kinds ['TextSheet', 'HtmlSheet'] 1 None None",
+        "place Doc (0, 1) 2 1",
+        "preview True 2 3",
+    ] {
+        assert!(l.said(line), "{line}: {:?}", l.t.app.console);
+    }
+    let page = l.t.app.focused_view().unwrap();
+    assert!(l.t.app.is_page(page));
+    // Nobody hears about it, and commands for text do nothing.
+    assert!(!l.said("every Doc") && !l.said("own Doc"));
+    l.run("insert", r#"{"characters": "x"}"#);
+    l.run("save", "null");
+    assert!(l.t.app.effects.iter().all(|e| !matches!(e, remex_editor::Effect::Dialog(..))));
+    assert_eq!(l.t.app.text(page), "");
+    l.run("close", "null");
+    l.t.open("", "|");
+    l.run("units", "null");
+    assert!(l.said("units 5 3 16") && l.said("results [('x.c', 3, 0, 'bad')]"), "{:?}", l.t.app.console);
+
+    l.run("talk", "null");
+    l.t.type_("hi");
+    l.t.keys("enter");
+    let out = l.t.app.window(l.t.w).unwrap().widgets["output.talk"];
+    l.until("the answer arrives", |l| l.t.app.text(out) == "hi!");
+    l.t.keys("up");
+    assert_eq!(l.t.app.text(l.t.app.focused_view().unwrap()), "hi");
+}
+
 /// Plugins hear about the views that were there before them.
 #[test]
 fn views_from_before() {

@@ -9,8 +9,8 @@ import remex_host
 import sublime
 
 application_commands, window_commands, text_commands = {}, {}, {}
-listeners, view_listener_classes, text_change_classes = [], [], []
-view_listeners, text_change_listeners = {}, {}
+listeners, view_event_listener_classes, text_change_classes = [], [], []
+view_event_listeners, text_change_listeners = {}, {}
 # What each module brought, to take it away before it is loaded again.
 modules = {}
 # Listeners by event. Plugins keep parts of this, so it always stays the same.
@@ -188,9 +188,9 @@ def unload_module(name):
         for key in [k for k, c in own.items() if type(c) in classes]:
             del own[key]
     listeners[:] = [x for x in listeners if type(x) not in classes]
-    for known in (view_listener_classes, text_change_classes):
+    for known in (view_event_listener_classes, text_change_classes):
         known[:] = [c for c in known if c not in classes]
-    for attached in view_listeners.values():
+    for attached in view_event_listeners.values():
         attached[:] = [x for x in attached if type(x) not in classes]
     for attached in text_change_listeners.values():
         attached[:] = [x for x in attached if type(x) not in classes]
@@ -240,7 +240,7 @@ def greet(classes=None):
             if classes is None or type(f.__self__) in classes:
                 yield f, args
 
-    views = [v for w in sublime.windows() for v in w.views()]
+    views = [v for w in sublime.windows() for v in w.views(include_transient=True)]
     for f, _ in new("on_init", None):
         remex_host.guarded(f, views)
     for v in views:
@@ -272,16 +272,16 @@ def register(c, classes):
         listeners.append(c())
         classes.add(c)
     elif issubclass(c, ViewEventListener):
-        view_listener_classes.append(c)
+        view_event_listener_classes.append(c)
         classes.add(c)
         for w in sublime.windows():
-            for v in w.views():
+            for v in w.views(include_transient=True):
                 attach(v, [c])
     elif issubclass(c, TextChangeListener):
         text_change_classes.append(c)
         classes.add(c)
         for w in sublime.windows():
-            for v in w.views():
+            for v in w.views(include_transient=True):
                 attach_changes(v)
 
 
@@ -294,7 +294,7 @@ def tell():
             if name.startswith("on_"):
                 all_callbacks.setdefault(name, []).append(x)
     names = {name for name, known in all_callbacks.items() if known}
-    for c in view_listener_classes:
+    for c in view_event_listener_classes:
         names.update(n for n in dir(c) if n.startswith("on_"))
     if text_change_classes or any(text_change_listeners.values()):
         names.add("on_text_changed")
@@ -433,7 +433,7 @@ def ask(f, args):
 
 def attach(view, classes):
     """Makes the listeners for a view."""
-    known = view_listeners.setdefault(view.id(), [])
+    known = view_event_listeners.setdefault(view.id(), [])
     for c in classes:
         if any(type(x) is c for x in known):
             continue
@@ -441,6 +441,16 @@ def attach(view, classes):
             continue
         if view.element() is None and c.is_applicable(view.settings()):
             known.append(c(view))
+
+
+def check_view_event_listeners(view):
+    """Some plugins call this for views that they have opened."""
+    attach(view, view_event_listener_classes)
+
+
+def find_view_event_listener(view, cls):
+    check_view_event_listeners(view)
+    return next((x for x in view_event_listeners.get(view.id(), ()) if type(x) is cls), None)
 
 
 def attach_changes(view):
@@ -455,9 +465,9 @@ def attach_changes(view):
 def each_listener(event, view):
     for x in all_callbacks.get(event, ()):
         yield getattr(x, event), (view,)
-    if view is not None and view_listener_classes:
-        attach(view, view_listener_classes)
-        for x in view_listeners.get(view.id(), ()):
+    if view is not None and view_event_listener_classes:
+        attach(view, view_event_listener_classes)
+        for x in view_event_listeners.get(view.id(), ()):
             f = getattr(x, event, None)
             if f:
                 yield f, ()
@@ -487,7 +497,7 @@ def event(name, target, *args):
         for f, first in list(each_listener(name + suffix, view)):
             run(f, first + args, suffix)
     if name == "on_close" and view is not None:
-        view_listeners.pop(view.id(), None)
+        view_event_listeners.pop(view.id(), None)
         instances.pop((sublime.View, view.id()), None)
     if name in ("on_new", "on_load") and text_change_classes:
         attach_changes(view)
@@ -559,7 +569,7 @@ def settings_changed(view):
     if view is not None:
         # Listeners may apply to a view now, or no longer.
         v = sublime.View(view)
-        known = view_listeners.get(view)
+        known = view_event_listeners.get(view)
         if known:
             known[:] = [x for x in known if type(x).is_applicable(v.settings())]
 

@@ -5,7 +5,7 @@ use crate::paint::Painter;
 use crate::panel;
 use crate::scene::{FontSpec, Rect};
 use crate::text;
-use crate::ui::{Target, Ui};
+use crate::ui::{Source, Target, Ui};
 use remex_editor::App;
 use remex_editor::symbols::Kind;
 use remex_theme::{Attrs, Color, Node, Props};
@@ -321,7 +321,7 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
         p.outline(r, scheme.foreground().fade(0.18), 5.0, 1.0);
         p.clipped(r, |p| {
             for (area, href) in html::draw(p, &doc, r.x + 10.0, r.y + 6.0) {
-                ui.hit(area, Target::Link(None, href));
+                ui.hit(area, Target::Link(Source::Popup, href));
             }
         });
     });

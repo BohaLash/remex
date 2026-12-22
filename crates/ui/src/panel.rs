@@ -40,10 +40,15 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, r: &mut Rect) {
         }
         name => {
             let place = r.cut_bottom(height);
-            let inner = frame(ui, p, place);
+            let mut inner = frame(ui, p, place);
+            let input = name.replacen("output.", "input.", 1);
+            if app.window(ui.window).is_some_and(|w| w.inputs.contains_key(&input)) {
+                let below = inner.cut_bottom(INPUT + GAP * 2.0).inset([GAP; 4]);
+                field(ui, p, app, &input, below, "");
+            }
             let v = app.widget(ui.window, name);
             let focused =
-                app.window(ui.window).is_some_and(|w| w.focus == Focus::Panel && w.overlay.is_none());
+                app.window(ui.window).is_some_and(|w| w.focus == Focus::Panel && w.focused_view() == Some(v));
             text::draw(ui, p, app, ui.window, v, inner, Look { focused, filled: true, minimap: false });
             let b = Rect::new(inner.right() - 30.0, inner.y + 4.0, 18.0, 18.0);
             close_button(ui, p, b);

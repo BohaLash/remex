@@ -121,6 +121,10 @@ impl App {
         if matches!(event, Event::Modified(_) | Event::Load(_) | Event::Close(_) | Event::New(_)) {
             self.session_changed();
         }
+        // Plugins know documents as sheets, which have no view.
+        if event.view().is_some_and(|v| self.is_page(v)) {
+            return;
+        }
         for h in self.hosts() {
             h.event(self, &event);
         }
@@ -158,6 +162,7 @@ impl App {
     /// knows better always do.
     pub fn is_enabled(&mut self, name: &str, args: &Value) -> bool {
         let view = self.active_window.and_then(|w| self.window(w)?.active_view());
+        let view = view.filter(|v| !self.is_page(*v));
         self.hosts().iter().find_map(|h| h.is_enabled(self, view, name, args)).unwrap_or(true)
     }
 

@@ -80,6 +80,8 @@ pub struct Jump {
     pub at: usize,
 }
 
+pub type Submit = std::rc::Rc<dyn Fn(&mut crate::app::App, String)>;
+
 pub struct Window {
     pub id: WindowId,
     pub groups: Vec<Group>,
@@ -99,6 +101,9 @@ pub struct Window {
     pub panel_height: f32,
     /// Input fields and outputs by name.
     pub widgets: HashMap<String, ViewId>,
+    /// What gets the text of an input below an output, by the name of the
+    /// input: `input.name` belongs to `output.name`.
+    pub inputs: HashMap<String, Submit>,
     /// Which input of the panel has the focus.
     pub panel_input: String,
     pub overlay: Option<Overlay>,
@@ -148,6 +153,7 @@ impl Window {
             panel: None,
             panel_height: 200.0,
             widgets: HashMap::new(),
+            inputs: HashMap::new(),
             panel_input: String::new(),
             overlay: None,
             status: BTreeMap::new(),

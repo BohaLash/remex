@@ -18,7 +18,7 @@ use objc2_core_foundation::{
 use objc2_foundation::*;
 use objc2_quartz_core::CATransaction;
 use remex_config::{Settings, Value};
-use remex_editor::app::{ChoiceDone, FileDialog, PathsDone};
+use remex_editor::app::{ChoiceDone, FileDialog, FontDone, PathsDone};
 use remex_editor::layout::Measure;
 use remex_editor::prefs::Prefs;
 use remex_editor::preload::Preloaded;
@@ -529,6 +529,7 @@ fn run_effect(e: Effect) {
         }
         Effect::Dialog(id, dialog, done) => file_dialog(mtm, ns_window(id), dialog, done),
         Effect::Ask(text, buttons, done) => ask(mtm, &text, &buttons, done),
+        Effect::ChooseFont(name, size, done) => choose_font(mtm, &name, size, done),
         Effect::OpenUrl(url) => {
             if let Some(u) = NSURL::URLWithString(&NSString::from_str(&url)) {
                 NSWorkspace::sharedWorkspace().openURL(&u);
@@ -775,6 +776,49 @@ fn ask(mtm: MainThreadMarker, text: &str, buttons: &[String], done: ChoiceDone) 
     }
 }
 
+thread_local! {
+    /// Who asked for a font, and whether one was chosen.
+    static FONT: RefCell<Option<(FontDone, bool)>> = const { RefCell::new(None) };
+}
+
+fn choose_font(mtm: MainThreadMarker, name: &str, size: Option<f64>, done: FontDone) {
+    let Some(delegate) = with(|s| s.delegate.clone()) else { return };
+    font_closed();
+    let size = size.unwrap_or(12.0);
+    let font = NSFont::fontWithName_size(&NSString::from_str(name), size)
+        .or_else(|| NSFont::userFixedPitchFontOfSize(size));
+    let fonts = NSFontManager::sharedFontManager(mtm);
+    if let Some(f) = &font {
+        fonts.setSelectedFont_isMultiple(f, false);
+    }
+    // Safety: the delegate has a method for this and lives as long as the app.
+    unsafe {
+        fonts.setTarget(Some(&delegate));
+        fonts.setAction(sel!(fontChosen:));
+    }
+    let Some(panel) = fonts.fontPanel(true) else { return };
+    // Safety: the same.
+    unsafe {
+        let center = NSNotificationCenter::defaultCenter();
+        center.removeObserver_name_object(&delegate, Some(NSWindowWillCloseNotification), Some(&panel));
+        center.addObserver_selector_name_object(
+            &delegate,
+            sel!(fontPanelClosed:),
+            Some(NSWindowWillCloseNotification),
+            Some(&panel),
+        );
+    }
+    FONT.set(Some((done, false)));
+    panel.makeKeyAndOrderFront(None);
+}
+
+/// Nobody waits for a font any more.
+fn font_closed() {
+    if let Some((done, false)) = FONT.take() {
+        later(move |s| done(&mut s.app, None));
+    }
+}
+
 // Delegate
 
 define_class!(
@@ -911,6 +955,28 @@ define_class!(
         #[unsafe(method(menuCommand:))]
         fn menu_command(&self, item: &NSMenuItem) {
             menubar::activate(item.tag());
+        }
+
+        #[unsafe(method(fontChosen:))]
+        fn font_chosen(&self, fonts: &NSFontManager) {
+            let start = fonts.selectedFont().unwrap_or_else(|| NSFont::systemFontOfSize(12.0));
+            let font = fonts.convertFont(&start);
+            fonts.setSelectedFont_isMultiple(&font, false);
+            let name = font.familyName().unwrap_or_else(|| font.fontName()).to_string();
+            let chosen = Some((name, font.pointSize()));
+            let done = FONT.with_borrow_mut(|f| {
+                let (done, any) = f.as_mut()?;
+                *any = true;
+                Some(done.clone())
+            });
+            if let Some(done) = done {
+                later(move |s| done(&mut s.app, chosen));
+            }
+        }
+
+        #[unsafe(method(fontPanelClosed:))]
+        fn font_panel_closed(&self, _: &NSNotification) {
+            font_closed();
         }
 
         #[unsafe(method(appearanceChanged:))]

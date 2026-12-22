@@ -3,7 +3,7 @@
 use crate::html;
 use crate::paint::{self, Painter};
 use crate::scene::{FontId, FontSpec, Rect};
-use crate::ui::{Carets, Target, Ui};
+use crate::ui::{Carets, Source, Target, Ui};
 use remex_config::{Settings, Value};
 use remex_editor::cmd_diff::{self, Hunk};
 use remex_editor::find::{FindFlags, Finder};
@@ -26,6 +26,7 @@ pub struct ViewCache {
     hunks: Option<(u64, Rc<Vec<Hunk>>)>,
     minimap: Minimap,
     phantoms: Phantoms,
+    pub page: Option<crate::page::Laid>,
 }
 
 /// The phantoms of a view by their content, laid out for some look.
@@ -140,7 +141,7 @@ fn phantoms(ui: &mut Ui, p: &mut Painter, app: &App, v: ViewId, rows: &[Row], x:
             p.rect(Rect::new(x, y, doc.width, doc.height), c);
         }
         for (r, href) in html::draw(p, &doc, x, y) {
-            ui.hit(r.intersect(&p.clip()), Target::Link(Some((v, id)), href));
+            ui.hit(r.intersect(&p.clip()), Target::Link(Source::Phantom(v, id), href));
         }
     }
 }
@@ -368,6 +369,9 @@ fn gutter_width(app: &App, v: ViewId, em: f32) -> f32 {
 }
 
 pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId, r: Rect, look: Look) {
+    if app.is_page(v) {
+        return crate::page::draw(ui, p, app, v, r);
+    }
     let scheme = scheme_of(app, v);
     let em = app.view(v).measure().em();
     let h = app.view(v).line_height();
@@ -1318,7 +1322,15 @@ fn minimap_bars(
     (out, complete)
 }
 
-fn scroll_bars(ui: &mut Ui, p: &mut Painter, app: &App, v: ViewId, s: &ColorScheme, r: Rect, minimap: f32) {
+pub fn scroll_bars(
+    ui: &mut Ui,
+    p: &mut Painter,
+    app: &App,
+    v: ViewId,
+    s: &ColorScheme,
+    r: Rect,
+    minimap: f32,
+) {
     let view = app.view(v);
     if view.is_widget()
         && view.element.as_deref().is_some_and(|e| !e.starts_with("output.") && e != "console")
@@ -1335,9 +1347,9 @@ fn scroll_bars(ui: &mut Ui, p: &mut Painter, app: &App, v: ViewId, s: &ColorSche
         let thumb = Rect::new(track.x, track.y + at, 9.0, size);
         ui.scroll_bar(p, Target::ScrollV(v), track, thumb, dark, view.shown_y as f32);
     }
-    let width = view.content_width() + 30.0;
-    if width > view.size.0 + 30.0 {
-        let left = r.right() - minimap - view.size.0 - 4.0;
+    let width = view.content_width() + if view.page.is_some() { 0.0 } else { 30.0 };
+    if view.content_width() > view.size.0 {
+        let left = (r.right() - minimap - view.size.0 - 4.0).max(r.x);
         let track = Rect::new(left, r.bottom() - 9.0, view.size.0, 9.0);
         let room = (width - view.size.0).max(1.0);
         let size = (view.size.0 / width * track.w).max(28.0);

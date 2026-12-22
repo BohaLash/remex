@@ -479,7 +479,7 @@ pub fn status_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
     ui.hit(r, Target::Nothing);
     let Some(window) = app.window(ui.window) else { return };
     let prefs = app.prefs.global();
-    let view = window.active_view();
+    let text = window.active_view().filter(|v| !app.is_page(*v));
     // Messages disappear after some seconds.
     const SHOWN: Duration = Duration::from_secs(4);
     let message = window.message.clone().filter(|m| m.1.elapsed() < SHOWN && !m.0.is_empty());
@@ -490,7 +490,7 @@ pub fn status_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
             left.push(m.clone());
         }
         None => {
-            if let Some(v) = view {
+            if let Some(v) = text {
                 if prefs.str("show_line_column") != Some("disabled") {
                     left.push(describe_selection(app, v));
                 }
@@ -503,7 +503,7 @@ pub fn status_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
         left.push("Recording macro".into());
     }
     let mut right: Vec<(String, &'static str, Value)> = Vec::new();
-    if let Some(v) = view {
+    if let Some(v) = text {
         let b = app.buffer(v);
         if let Some(h) = &b.huge {
             let done = h.progress();

@@ -76,6 +76,9 @@ pub fn check(app: &mut App, c: &Condition) -> bool {
         "overlay_name" => compare(c, &w.overlay.as_ref().map_or("", |o| o.kind_name()).into()),
         "panel_visible" => flag(w.panel.is_some()),
         "panel_has_focus" => flag(w.focus == Focus::Panel && w.overlay.is_none()),
+        "panel_input_has_focus" => {
+            flag(w.focus == Focus::Panel && w.overlay.is_none() && w.panel_input.starts_with("input."))
+        }
         "panel" => compare(c, &w.panel.as_deref().unwrap_or("").into()),
         "panel_type" => {
             let kind = match w.panel.as_deref() {

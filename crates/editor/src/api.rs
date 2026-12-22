@@ -223,6 +223,17 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             app.effects.push(Effect::Dialog(w, dialog, Box::new(done)));
             Value::Null
         }
+        // A name, a size, and what gets the settings of a font or nothing.
+        "choose_font" => {
+            let done = later(back, a.callback(2).ok_or("a function is missing")?);
+            let done = move |app: &mut App, font: Option<(String, f64)>| {
+                let chosen =
+                    font.map(|(name, size)| Value::from(map! { "font_face" => name, "font_size" => size }));
+                done(app, vec![chosen.into()]);
+            };
+            app.effects.push(Effect::ChooseFont(a.text(0).to_owned(), a.get(1).as_f64(), Rc::new(done)));
+            Value::Null
+        }
         "set_timeout" => {
             let done = later(back, a.callback(0).ok_or("a function is missing")?);
             let delay = Duration::from_millis(a.index(1) as u64);
@@ -339,19 +350,53 @@ fn settings_call(app: &mut App, method: &str, a: &Args) -> Res {
     })
 }
 
+/// The number of a tab, and whether it is a document instead of text.
+fn sheet(app: &App, v: Option<ViewId>) -> Value {
+    v.map(|v| Value::from(vec![(v.0 as i64).into(), app.is_page(v).into()])).into()
+}
+
 fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &str, a: &Args) -> Res {
     let win = app.window(w).expect("checked by the caller");
     Ok(match method {
-        "active_view" => id_of_view(win.active_view()),
+        "active_view" => id_of_view(win.active_view().filter(|v| !app.is_page(*v))),
         "focused_view" => id_of_view(win.focused_view()),
-        "views" => list(win.tabs(), |v| (v.0 as i64).into()),
+        // Views and sheets without the previews, if asked for.
+        "views" | "sheets" => {
+            let preview = |v: &ViewId| win.groups.iter().any(|g| g.transient == Some(*v));
+            let all = win.tabs().filter(|v| a.bool(0, true) || !preview(v));
+            match method {
+                "views" => list(all.filter(|v| !app.is_page(*v)), |v| (v.0 as i64).into()),
+                _ => list(all, |v| sheet(app, Some(v))),
+            }
+        }
+        "active_sheet" => sheet(app, win.active_view()),
+        "active_sheet_in_group" => sheet(app, win.groups.get(a.index(0)).and_then(|g| g.active)),
+        "transient_sheet_in_group" => sheet(app, win.groups.get(a.index(0)).and_then(|g| g.transient)),
+        "sheets_in_group" => {
+            list(win.groups.get(a.index(0)).map_or(&[][..], |g| &g.tabs), |v| sheet(app, Some(*v)))
+        }
+        // Name, contents, whether it is a preview, and the group.
+        "new_html_sheet" => {
+            if let Some(g) = usize::try_from(a.int(3, -1)).ok().filter(|g| *g < win.groups.len()) {
+                app.window_mut(w).expect("known").active_group = g;
+            }
+            let v = app.new_page(w, a.text(0), a.text(1), a.bool(2, false));
+            sheet(app, Some(v))
+        }
         "num_groups" => win.groups.len().into(),
         "active_group" => win.active_group.into(),
         "views_in_group" => {
-            list(win.groups.get(a.index(0)).map_or(&[][..], |g| &g.tabs), |v| (v.0 as i64).into())
+            let tabs = win.groups.get(a.index(0)).map_or(&[][..], |g| &g.tabs);
+            list(tabs.iter().filter(|v| !app.is_page(**v)), |v| (v.0 as i64).into())
         }
-        "active_view_in_group" => id_of_view(win.groups.get(a.index(0)).and_then(|g| g.active)),
-        "transient_view_in_group" => id_of_view(win.groups.get(a.index(0)).and_then(|g| g.transient)),
+        "active_view_in_group" => {
+            let v = win.groups.get(a.index(0)).and_then(|g| g.active);
+            id_of_view(v.filter(|v| !app.is_page(*v)))
+        }
+        "transient_view_in_group" => {
+            let v = win.groups.get(a.index(0)).and_then(|g| g.transient);
+            id_of_view(v.filter(|v| !app.is_page(*v)))
+        }
         "focus_group" => {
             if let Some(v) = win.groups.get(a.index(0)).map(|g| g.active) {
                 match v {
@@ -465,13 +510,32 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
             app.set_text(v, "");
             id_of_view(Some(v))
         }
+        // An output with an input below, and what gets the text of the input.
+        "create_io_panel" => {
+            let (output, input) = (format!("output.{}", a.str(0)?), format!("input.{}", a.str(0)?));
+            let done = later(back, a.callback(1).ok_or("a function is missing")?);
+            let (out, field) = (app.widget(w, &output), app.widget(w, &input));
+            app.set_text(out, "");
+            let submit = move |app: &mut App, text: String| done(app, vec![text.into()]);
+            app.window_mut(w).expect("known").inputs.insert(input, Rc::new(submit));
+            vec![id_of_view(Some(out)), id_of_view(Some(field))].into()
+        }
+        "find_io_panel" => {
+            let name = a.str(0)?;
+            let find = |kind: &str| win.widgets.get(&format!("{kind}.{name}")).copied();
+            vec![id_of_view(find("output")), id_of_view(find("input"))].into()
+        }
         "find_output_panel" => id_of_view(win.widgets.get(&format!("output.{}", a.str(0)?)).copied()),
         "destroy_output_panel" => {
             let name = format!("output.{}", a.str(0)?);
             if win.panel.as_deref() == Some(&name) {
                 crate::cmd_window::hide_panel(app, w, false);
             }
-            if let Some(v) = app.window_mut(w).and_then(|w| w.widgets.remove(&name)) {
+            let input = format!("input.{}", a.str(0)?);
+            let win = app.window_mut(w).expect("known");
+            win.inputs.remove(&input);
+            let gone = [win.widgets.remove(&name), win.widgets.remove(&input)];
+            for v in gone.into_iter().flatten() {
                 app.close_view(v);
             }
             Value::Null
@@ -479,12 +543,10 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
         "active_panel" => win.panel.as_deref().into(),
         "panels" => {
             let outputs = win.widgets.keys().filter(|k| k.starts_with("output."));
-            strings(
-                ["console", "find", "replace", "find_in_files"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .chain(outputs.cloned()),
-            )
+            let own = ["console", "find", "replace", "find_in_files"].into_iter().map(str::to_owned);
+            let mut all: Vec<String> = own.chain(outputs.cloned()).collect();
+            all.sort();
+            strings(all)
         }
         // Items, selected index, placeholder, and what gets the index chosen
         // or -1, and the index highlighted.
@@ -821,6 +883,20 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             Value::Null
         }
         "size" => rope.char_len().into(),
+        "is_page" => app.is_page(v).into(),
+        "set_page" => {
+            app.set_page(v, a.text(0));
+            Value::Null
+        }
+        // Up to a position, or all: in UTF-8 and in UTF-16.
+        "code_units" => {
+            let end = a.get(0).as_i64().map_or(rope.len(), |n| byte(&rope, n));
+            let wide = rope.text(0..end).chars().map(char::len_utf16).sum::<usize>();
+            vec![end.into(), wide.into()].into()
+        }
+        "find_all_results" => list(crate::exec::results(app, v), |r| {
+            vec![path_value(&r.file), r.line.into(), r.column.into(), r.message.into()].into()
+        }),
         "change_count" => (app.buffer(v).change_count as i64).into(),
         "substr" => {
             let r = region(&rope, a.get(0))?;

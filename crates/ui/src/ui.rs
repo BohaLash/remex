@@ -14,12 +14,22 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// Where a link is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Popup,
+    Phantom(ViewId, u64),
+    Page,
+}
+
 /// What is at a place of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     /// Stops events from reaching what is below.
     Nothing,
     Text(ViewId),
+    /// A document instead of text.
+    Page(ViewId),
     Gutter(ViewId),
     Fold(ViewId, usize),
     Minimap(ViewId),
@@ -42,8 +52,7 @@ pub enum Target {
     OverlayScroll,
     CompletionRow(usize),
     CompletionScroll,
-    /// In a popup, or in a phantom of a view.
-    Link(Option<(ViewId, u64)>, std::rc::Rc<str>),
+    Link(Source, std::rc::Rc<str>),
     Popup,
     /// Outside of an overlay: closes it.
     Outside,
@@ -556,6 +565,7 @@ impl Ui {
         }
         match target {
             Target::Text(v) => self.press_text(app, v, at, button, clicks, held),
+            Target::Page(v) => self.focus(app, v),
             Target::Gutter(v) if button == Button::Left => {
                 self.focus(app, v);
                 let from = self.text_at(app, v, (self.text_rect(app, v).x, at.1));
@@ -665,15 +675,23 @@ impl Ui {
         }
     }
 
-    /// A click on a link in a popup, or in a phantom of a view.
-    fn follow(&self, app: &mut App, from: Option<(ViewId, u64)>, href: &str) {
-        let open = |app: &mut App| app.effects.push(remex_editor::Effect::OpenUrl(href.to_owned()));
+    fn follow(&self, app: &mut App, from: Source, href: &str) {
+        let open = |app: &mut App| match href.strip_prefix("subl:") {
+            // A command, and maybe its arguments.
+            Some(command) => {
+                let (name, args) = command.split_once(' ').unwrap_or((command, ""));
+                let args = remex_config::json::parse(args).unwrap_or_default();
+                app.run_in(Some(self.window), None, name, &args);
+            }
+            None => app.effects.push(remex_editor::Effect::OpenUrl(href.to_owned())),
+        };
         match from {
-            None => match app.popup.as_ref().and_then(|p| p.on_navigate.clone()) {
+            Source::Page => open(app),
+            Source::Popup => match app.popup.as_ref().and_then(|p| p.on_navigate.clone()) {
                 Some(f) => f(app, href),
                 None => open(app),
             },
-            Some((v, id)) => {
+            Source::Phantom(v, id) => {
                 let phantom = app.views.get(&v).and_then(|v| v.phantoms().iter().find(|p| p.id == id));
                 match phantom.map(|p| p.on_navigate.clone()) {
                     Some(Some(f)) => f(app, id, href),
@@ -1169,6 +1187,7 @@ impl Ui {
         match target {
             Some(
                 Target::Text(v)
+                | Target::Page(v)
                 | Target::Gutter(v)
                 | Target::Minimap(v)
                 | Target::ScrollV(v)

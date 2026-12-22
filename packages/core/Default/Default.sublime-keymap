@@ -560,6 +560,10 @@
 		{ "key": "panel", "operand": "find_in_files" },
 		{ "key": "panel_has_focus" }
 	] },
+	{ "keys": ["enter"], "command": "panel_enter", "context": [{ "key": "panel_input_has_focus" }] },
+	{ "keys": ["keypad_enter"], "command": "panel_enter", "context": [{ "key": "panel_input_has_focus" }] },
+	{ "keys": ["up"], "command": "history", "args": {"by": 1}, "context": [{ "key": "panel_input_has_focus" }] },
+	{ "keys": ["down"], "command": "history", "args": {"by": -1}, "context": [{ "key": "panel_input_has_focus" }] },
 	{ "keys": ["keypad_enter"], "command": "console_enter", "context": [
 		{ "key": "panel", "operand": "console" },
 		{ "key": "panel_has_focus" }

@@ -1,0 +1,281 @@
+//! Character classes: an ASCII bitmap plus range and property items.
+
+/// A set of byte values.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct ByteSet([u64; 4]);
+
+impl ByteSet {
+    pub const ALL: ByteSet = ByteSet([u64::MAX; 4]);
+
+    #[inline]
+    pub fn contains(&self, b: u8) -> bool {
+        self.0[(b >> 6) as usize] & (1 << (b & 63)) != 0
+    }
+
+    pub fn insert(&mut self, b: u8) {
+        self.0[(b >> 6) as usize] |= 1 << (b & 63);
+    }
+
+    pub fn union(&mut self, o: &ByteSet) {
+        for i in 0..4 {
+            self.0[i] |= o.0[i];
+        }
+    }
+
+    pub fn intersect(&mut self, o: &ByteSet) {
+        for i in 0..4 {
+            self.0[i] &= o.0[i];
+        }
+    }
+
+    pub fn len(&self) -> u32 {
+        self.0.iter().map(|w| w.count_ones()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0 == [0; 4]
+    }
+
+    /// Every byte that can begin a non-ASCII character. Stray continuation
+    /// bytes are included because buffers may hold invalid UTF-8.
+    pub fn insert_non_ascii(&mut self) {
+        self.0[2] = u64::MAX;
+        self.0[3] = u64::MAX;
+    }
+}
+
+impl std::fmt::Debug for ByteSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ByteSet({})", self.len())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prop {
+    Any,
+    Alpha,
+    Digit,
+    Alnum,
+    Upper,
+    Lower,
+    Space,
+    Punct,
+    Symbol,
+    Cntrl,
+    Graph,
+    Print,
+    XDigit,
+    Word,
+    Blank,
+    Ascii,
+    Letter,
+    Number,
+    Mark,
+    Han,
+    Hiragana,
+    Katakana,
+    Greek,
+    Cyrillic,
+    Latin,
+    Hebrew,
+    Arabic,
+}
+
+impl Prop {
+    pub fn from_name(name: &str) -> Option<Prop> {
+        let key: String =
+            name.chars().filter(|c| !matches!(c, '_' | ' ' | '-')).collect::<String>().to_ascii_lowercase();
+        Some(match key.as_str() {
+            "any" => Prop::Any,
+            "alpha" | "alphabetic" => Prop::Alpha,
+            "digit" | "nd" | "decimalnumber" => Prop::Digit,
+            "alnum" => Prop::Alnum,
+            "upper" | "lu" | "uppercase" | "uppercaseletter" => Prop::Upper,
+            "lower" | "ll" | "lowercase" | "lowercaseletter" => Prop::Lower,
+            "space" | "whitespace" | "z" | "zs" | "separator" => Prop::Space,
+            "punct" | "p" | "punctuation" | "pc" | "pd" | "ps" | "pe" | "pi" | "pf" | "po" => Prop::Punct,
+            "s" | "symbol" | "sm" | "sc" | "sk" | "so" | "emoji" => Prop::Symbol,
+            "cntrl" | "cc" | "c" | "control" => Prop::Cntrl,
+            "graph" => Prop::Graph,
+            "print" => Prop::Print,
+            "xdigit" => Prop::XDigit,
+            "word" | "xidcontinue" | "idcontinue" | "w" => Prop::Word,
+            "blank" => Prop::Blank,
+            "ascii" => Prop::Ascii,
+            "l" | "letter" | "lt" | "lm" | "lo" | "xidstart" | "idstart" => Prop::Letter,
+            "n" | "number" | "nl" | "no" => Prop::Number,
+            "m" | "mark" | "mn" | "mc" | "me" => Prop::Mark,
+            "han" => Prop::Han,
+            "hiragana" => Prop::Hiragana,
+            "katakana" => Prop::Katakana,
+            "greek" => Prop::Greek,
+            "cyrillic" => Prop::Cyrillic,
+            "latin" => Prop::Latin,
+            "hebrew" => Prop::Hebrew,
+            "arabic" => Prop::Arabic,
+            _ => return None,
+        })
+    }
+
+    fn matches(self, c: char) -> bool {
+        let u = c as u32;
+        match self {
+            Prop::Any => true,
+            Prop::Alpha | Prop::Letter => c.is_alphabetic(),
+            Prop::Digit => c.is_ascii_digit() || (u >= 0x80 && c.is_numeric() && decimal_digit(u)),
+            Prop::Number => c.is_numeric(),
+            Prop::Alnum => c.is_alphanumeric(),
+            Prop::Upper => c.is_uppercase(),
+            Prop::Lower => c.is_lowercase(),
+            Prop::Space => c.is_whitespace(),
+            Prop::Punct => {
+                if c.is_ascii() {
+                    c.is_ascii_punctuation()
+                } else {
+                    matches!(u, 0xA1 | 0xA7 | 0xAB | 0xB6 | 0xB7 | 0xBB | 0xBF | 0x2010..=0x2027
+                        | 0x2030..=0x205E | 0x3001..=0x3003 | 0x3008..=0x3011 | 0x3014..=0x301F
+                        | 0xFF01..=0xFF0F | 0xFF1A..=0xFF20)
+                }
+            }
+            Prop::Symbol => {
+                matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
+                    || matches!(u, 0xA2..=0xA9 | 0xAC | 0xAE..=0xB1 | 0xB4 | 0xB8 | 0xD7 | 0xF7
+                        | 0x20A0..=0x20C0 | 0x2100..=0x214F | 0x2190..=0x2BFF | 0x1F000..=0x1FAFF)
+                        && !c.is_alphanumeric()
+            }
+            Prop::Cntrl => c.is_control(),
+            Prop::Graph => !c.is_whitespace() && !c.is_control(),
+            Prop::Print => !c.is_control(),
+            Prop::XDigit => c.is_ascii_hexdigit(),
+            Prop::Word => is_word(c),
+            Prop::Blank => {
+                c == ' '
+                    || c == '\t'
+                    || (u >= 0x80 && c.is_whitespace() && u != 0x85 && u != 0x2028 && u != 0x2029)
+            }
+            Prop::Ascii => c.is_ascii(),
+            Prop::Mark => is_mark(u),
+            Prop::Han => matches!(u, 0x2E80..=0x2FD5 | 0x3005 | 0x3007 | 0x3021..=0x3029 | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF),
+            Prop::Hiragana => matches!(u, 0x3041..=0x309F),
+            Prop::Katakana => matches!(u, 0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9D),
+            Prop::Greek => matches!(u, 0x370..=0x3FF | 0x1F00..=0x1FFF),
+            Prop::Cyrillic => {
+                matches!(u, 0x400..=0x52F | 0x1C80..=0x1C88 | 0x2DE0..=0x2DFF | 0xA640..=0xA69F)
+            }
+            Prop::Latin => {
+                c.is_alphabetic()
+                    && matches!(u, 0x41..=0x24F | 0x1E00..=0x1EFF | 0x2C60..=0x2C7F | 0xFF21..=0xFF5A)
+            }
+            Prop::Hebrew => matches!(u, 0x591..=0x5F4),
+            Prop::Arabic => matches!(u, 0x600..=0x6FF | 0x750..=0x77F | 0x8A0..=0x8FF),
+        }
+    }
+}
+
+fn decimal_digit(u: u32) -> bool {
+    matches!(u, 0x660..=0x669 | 0x6F0..=0x6F9 | 0x966..=0x96F | 0x9E6..=0x9EF | 0xE50..=0xE59 | 0xFF10..=0xFF19)
+}
+
+fn is_mark(u: u32) -> bool {
+    matches!(u, 0x300..=0x36F | 0x483..=0x489 | 0x591..=0x5BD | 0x610..=0x61A | 0x64B..=0x65F
+        | 0x900..=0x903 | 0x93A..=0x94F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF
+        | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0xE0100..=0xE01EF)
+}
+
+pub fn is_word(c: char) -> bool {
+    c == '_' || c.is_alphanumeric() || (c as u32 >= 0x300 && is_mark(c as u32))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Range(char, char),
+    Prop(Prop, bool),
+    Nested(Class),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Class {
+    items: Vec<Item>,
+    /// Further sets that must match too (`&&`).
+    and: Vec<Class>,
+    negated: bool,
+    ignore_case: bool,
+    /// Precomputed answers for ASCII.
+    ascii: [u64; 2],
+}
+
+impl Class {
+    pub fn new(items: Vec<Item>, and: Vec<Class>, negated: bool, ignore_case: bool) -> Class {
+        let mut c = Class { items, and, negated, ignore_case, ascii: [0; 2] };
+        for b in 0..128u8 {
+            if c.slow(b as char) {
+                c.ascii[(b >> 6) as usize] |= 1 << (b & 63);
+            }
+        }
+        c
+    }
+
+    pub fn prop(p: Prop, negated: bool) -> Class {
+        Class::new(vec![Item::Prop(p, false)], vec![], negated, false)
+    }
+
+    fn has(&self, c: char) -> bool {
+        self.items.iter().any(|i| match i {
+            Item::Range(a, b) => (*a..=*b).contains(&c),
+            Item::Prop(p, neg) => p.matches(c) != *neg,
+            Item::Nested(n) => n.contains(c),
+        }) && self.and.iter().all(|a| a.contains(c))
+    }
+
+    fn slow(&self, c: char) -> bool {
+        let mut hit = self.has(c);
+        if !hit && self.ignore_case {
+            hit = fold_variants(c).any(|v| self.has(v));
+        }
+        hit != self.negated
+    }
+
+    #[inline]
+    pub fn contains(&self, c: char) -> bool {
+        let u = c as u32;
+        if u < 128 { self.ascii[(u >> 6) as usize] & (1 << (u & 63)) != 0 } else { self.slow(c) }
+    }
+
+    #[inline]
+    pub fn contains_ascii(&self, b: u8) -> bool {
+        self.ascii[(b >> 6) as usize & 1] & (1 << (b & 63)) != 0
+    }
+
+    pub fn first_bytes(&self) -> ByteSet {
+        let mut set = ByteSet([self.ascii[0], self.ascii[1], 0, 0]);
+        let ascii_only = !self.negated
+            && !self.ignore_case
+            && self.items.iter().all(|i| match i {
+                Item::Range(_, b) => b.is_ascii(),
+                Item::Prop(p, neg) => !neg && matches!(p, Prop::XDigit | Prop::Ascii),
+                Item::Nested(_) => false,
+            });
+        if !ascii_only {
+            set.insert_non_ascii();
+        }
+        set
+    }
+}
+
+/// Other characters equal to `c` under simple case folding.
+pub fn fold_variants(c: char) -> impl Iterator<Item = char> {
+    fn single(mut it: impl ExactSizeIterator<Item = char>) -> Option<char> {
+        if it.len() == 1 { it.next() } else { None }
+    }
+    let (lower, upper) = if c.is_ascii() {
+        (Some(c.to_ascii_lowercase()), Some(c.to_ascii_uppercase()))
+    } else {
+        (single(c.to_lowercase()), single(c.to_uppercase()))
+    };
+    [lower, upper].into_iter().flatten().filter(move |&v| v != c)
+}
+
+pub fn eq_fold(a: char, b: char) -> bool {
+    a == b || fold_variants(a).any(|v| v == b)
+}

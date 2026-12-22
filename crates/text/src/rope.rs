@@ -296,6 +296,44 @@ impl Rope {
         }
     }
 
+    /// How many bytes are the same at the start and, not counting those, at
+    /// the end. Ropes that come from each other are compared quickly, as they
+    /// share most of their text. Text on the disk counts as different.
+    pub fn common(&self, other: &Rope) -> (usize, usize) {
+        fn mem(r: &Rope, at: usize) -> Option<(usize, &[u8])> {
+            let (base, leaf) = r.leaf_at(at)?;
+            Some((at - base, leaf.mem_bytes()?))
+        }
+        let (a_len, b_len) = (self.len(), other.len());
+        let short = a_len.min(b_len);
+        let mut start = 0;
+        while let (Some((i, a)), Some((j, b))) = (mem(self, start), mem(other, start)) {
+            let (a, b) = (&a[i..], &b[j..]);
+            let n = a.len().min(b.len());
+            if a.as_ptr() != b.as_ptr() && a[..n] != b[..n] {
+                start += a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                break;
+            }
+            start += n;
+        }
+        let (mut end, most) = (0, short - start);
+        while end < most {
+            let (Some((i, a)), Some((j, b))) = (mem(self, a_len - end - 1), mem(other, b_len - end - 1))
+            else {
+                break;
+            };
+            let (a, b) = (&a[..=i], &b[..=j]);
+            let n = a.len().min(b.len()).min(most - end);
+            let (a, b) = (&a[a.len() - n..], &b[b.len() - n..]);
+            if a.as_ptr() != b.as_ptr() && a != b {
+                end += a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+                break;
+            }
+            end += n;
+        }
+        (start, end)
+    }
+
     pub fn replace(&mut self, range: Range<usize>, text: &[u8]) -> Edit {
         let len = self.len();
         let start = range.start.min(len);

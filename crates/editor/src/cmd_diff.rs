@@ -18,8 +18,12 @@ pub struct Hunk {
 /// Larger texts are not compared.
 const MAX: usize = 4 << 20;
 
-fn line_hashes(rope: &Rope) -> Vec<u64> {
-    let text = rope.bytes(0..rope.len());
+/// Texts with less than this between their common start and end are compared
+/// at once.
+const QUICK: usize = 128 << 10;
+
+fn line_hashes(rope: &Rope, range: Range<usize>) -> Vec<u64> {
+    let text = rope.bytes(range);
     text.split(|b| *b == b'\n')
         .map(|l| {
             let mut h = DefaultHasher::new();
@@ -29,14 +33,31 @@ fn line_hashes(rope: &Rope) -> Vec<u64> {
         .collect()
 }
 
+/// Whole lines that contain all differences, in both texts.
+fn differing(old: &Rope, new: &Rope) -> (Range<usize>, Range<usize>) {
+    let (same, same_end) = old.common(new);
+    let start = new.line_start(same);
+    let end = |r: &Rope| r.line_end(r.len() - same_end);
+    (start..end(old), start..end(new))
+}
+
 pub fn diff(old: &Rope, new: &Rope) -> Vec<Hunk> {
+    diff_within(old, new, MAX).unwrap_or_default()
+}
+
+/// Nothing if there is more than `max` to compare.
+fn diff_within(old: &Rope, new: &Rope, max: usize) -> Option<Vec<Hunk>> {
     if old.same(new) || old.len() > MAX || new.len() > MAX {
-        return vec![];
+        return Some(vec![]);
     }
-    let (a, b) = (line_hashes(old), line_hashes(new));
+    let (a, b) = differing(old, new);
+    if a.len().max(b.len()) > max {
+        return None;
+    }
+    let first = new.byte_to_line(b.start);
     let mut out = Vec::new();
-    compare(&a, &b, 0, 0, &mut out);
-    out
+    compare(&line_hashes(old, a), &line_hashes(new, b), first, first, &mut out);
+    Some(out)
 }
 
 /// Splits at lines that are unique in both parts, like patience diff.
@@ -97,6 +118,12 @@ pub fn hunks(app: &App, v: ViewId) -> Vec<Hunk> {
     b.reference.as_ref().map_or(vec![], |r| diff(r, &b.rope))
 }
 
+/// The same, or nothing if it would take long.
+pub fn quick_hunks(app: &App, v: ViewId) -> Option<Vec<Hunk>> {
+    let b = app.buffer(v);
+    b.reference.as_ref().map_or(Some(vec![]), |r| diff_within(r, &b.rope, QUICK))
+}
+
 pub fn go(app: &mut App, v: ViewId, forward: bool) {
     let hunks = hunks(app, v);
     let rope = app.rope(v);
@@ -124,4 +151,38 @@ pub fn revert(app: &mut App, v: ViewId) {
         .map(|h| (range(&rope, &h.new), old.bytes(range(&old, &h.old))))
         .collect();
     app.edit(v, &changes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_same_as_a_comparison_of_everything() {
+        let mut seed = 3u64;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for round in 0..400 {
+            let lines: String = (0..random(400)).map(|_| format!("{}\n", random(9))).collect();
+            let old = Rope::from_vec(lines.into_bytes());
+            let mut new = old.clone();
+            for _ in 0..=random(4) {
+                let at = random(new.len() + 1);
+                let end = (at + random(3) * random(20)).min(new.len());
+                new.replace(at..end, ["", "x", "\n", "1\n2\n", "7\n"][random(5)].as_bytes());
+            }
+            // Half of the time without shared memory.
+            let new = if round % 2 == 0 { new } else { Rope::from_vec(new.bytes(0..new.len())) };
+            let all = |r: &Rope| line_hashes(r, 0..r.len());
+            let mut want = Vec::new();
+            compare(&all(&old), &all(&new), 0, 0, &mut want);
+            assert_eq!(diff(&old, &new), want, "round {round}");
+            let (a, b) = old.common(&new);
+            assert!(a + b <= old.len().min(new.len()));
+            assert_eq!(old.bytes(0..a), new.bytes(0..a));
+            assert_eq!(old.bytes(old.len() - b..old.len()), new.bytes(new.len() - b..new.len()));
+        }
+    }
 }

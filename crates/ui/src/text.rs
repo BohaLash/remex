@@ -8,7 +8,7 @@ use remex_config::{Settings, Value};
 use remex_editor::cmd_diff::{self, Hunk};
 use remex_editor::cmd_select::Brackets;
 use remex_editor::find::{FindFlags, Finder};
-use remex_editor::highlight::LineSpans;
+use remex_editor::highlight::{LineSpans, Part};
 use remex_editor::layout::GlyphKind;
 use remex_editor::phantom::{Phantom, Place};
 use remex_editor::view::region_flags as rf;
@@ -150,23 +150,24 @@ fn phantoms(ui: &mut Ui, p: &mut Painter, app: &App, v: ViewId, rows: &[Row], x:
     }
 }
 
-/// Change count, rows, whether the text is highlighted, and the color scheme.
-type MinimapKey = (u64, usize, bool, String);
-
 /// Rows of the minimap that are built together.
-const CHUNK: usize = 64;
+const BLOCK: usize = 64;
 
-/// A picture of the text that is built bit by bit, so that no frame has to
-/// wait for all of it.
+/// A picture of the text in blocks, which are built one by one, so that no
+/// frame has to wait for all of them. An edit concerns only a block or two.
 #[derive(Default)]
 struct Minimap {
-    key: MinimapKey,
-    built: Option<Instant>,
-    /// The first change of the text that it does not show.
-    changed: Option<Instant>,
-    chunks: HashMap<usize, Vec<Bar>>,
-    /// Chunks that show an older state of the text.
-    stale: HashSet<usize>,
+    scheme: Option<Rc<ColorScheme>>,
+    /// By part of the text and number in it.
+    blocks: HashMap<(u64, usize), Block>,
+}
+
+struct Block {
+    /// What it shows: the stamp of the part, the look of the view, and rows.
+    key: (u64, u64, usize),
+    /// Were the colors known?
+    colored: bool,
+    bars: Vec<Bar>,
 }
 
 /// Part of a line in the minimap: row, columns, and color.
@@ -291,10 +292,6 @@ impl<'a> Colors<'a> {
             }
         }
         &self.style
-    }
-
-    fn is_known(&self) -> bool {
-        self.spans.is_some()
     }
 }
 
@@ -446,7 +443,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
         draw_gutter(ui, p, app, v, &scheme, &rows, &rope, &fonts, gutter, h, em);
     }
     if look.minimap {
-        draw_minimap(ui, p, app, v, &scheme, &rope, minimap, h);
+        draw_minimap(ui, p, app, v, &scheme, &rope, minimap);
     }
     scroll_bars(ui, p, app, v, &scheme, Rect::new(r.x, r.y, r.w, r.h), minimap_w);
 }
@@ -1158,13 +1155,14 @@ fn diff_marks(
     let hunks = match &cache.hunks {
         Some((c, h)) if *c == count => h.clone(),
         old => {
-            // Comparing waits for a pause while typing fast.
+            // A long comparison waits for a pause while typing fast.
             let old = old.clone();
-            if app.caret_moved.elapsed() < Duration::from_millis(60) && old.is_some() {
+            let quick = cmd_diff::quick_hunks(app, v);
+            if quick.is_none() && app.caret_moved.elapsed() < Duration::from_millis(60) && old.is_some() {
                 ui.wake_in(Duration::from_millis(80));
                 old.expect("just checked").1
             } else {
-                let h = Rc::new(cmd_diff::hunks(app, v));
+                let h = Rc::new(quick.unwrap_or_else(|| cmd_diff::hunks(app, v)));
                 ui.views.entry(v).or_default().hunks = Some((count, h.clone()));
                 h
             }
@@ -1223,63 +1221,59 @@ fn draw_minimap(
     p: &mut Painter,
     app: &mut App,
     v: ViewId,
-    s: &ColorScheme,
+    s: &Rc<ColorScheme>,
     rope: &Rope,
     r: Rect,
-    _h: f32,
 ) {
     ui.hit(r, Target::Minimap(v));
     let (top, view_y, view_h) = minimap_scroll(app, v, r.h);
     let first = (top / f64::from(MINI_ROW)) as usize;
-    let count = (r.h / MINI_ROW) as usize + 2;
-    let done = app.buffer_mut(v).highlighter.is_done();
-    let key: MinimapKey = (app.buffer(v).change_count, app.view(v).row_count(), done, s.path.clone());
+    let end = (first + (r.h / MINI_ROW) as usize + 2).min(app.view(v).row_count());
     let mut map = std::mem::take(&mut ui.views.entry(v).or_default().minimap);
-    if map.key != key {
-        // While someone types the old picture is good enough. Never in the same
-        // frame as a change of the text, which should appear soon.
-        const REST: Duration = Duration::from_millis(80);
-        const SOON: Duration = Duration::from_millis(30);
-        let since = *map.changed.get_or_insert_with(Instant::now);
-        let old = map.key.3 == key.3 && map.built.is_some();
-        let wait = if since.elapsed() < SOON { SOON } else { REST };
-        if old && (wait == SOON || map.built.is_some_and(|b| b.elapsed() < REST)) {
-            ui.wake_in(wait);
-        } else {
-            (map.key, map.built, map.changed) = (key, Some(Instant::now()), None);
-            map.stale.extend(map.chunks.keys().copied());
-        }
+    if !map.scheme.as_ref().is_some_and(|old| Rc::ptr_eq(old, s)) {
+        map = Minimap { scheme: Some(s.clone()), ..Minimap::default() };
     }
-    let wanted = first / CHUNK..(first + count).div_ceil(CHUNK);
-    map.chunks.retain(|c, _| wanted.contains(c));
     let begin = Instant::now();
-    for c in wanted {
-        if map.chunks.contains_key(&c) && !map.stale.contains(&c) {
-            continue;
-        }
-        if begin.elapsed() > Duration::from_micros(1500) {
-            ui.moving = true;
-            break;
-        }
-        let (bars, complete) = minimap_bars(app, v, s, rope, c * CHUNK, CHUNK, r.w / MINI_COLUMN);
-        map.chunks.insert(c, bars);
-        // Colors of a huge file are only known near the visible lines.
-        if complete || done || app.buffer(v).huge.is_some() {
-            map.stale.remove(&c);
-        } else {
-            map.stale.insert(c);
-            ui.wake_in(Duration::from_millis(150));
+    // Blocks to draw, with their first row.
+    let mut shown: Vec<((u64, usize), usize)> = Vec::new();
+    for part in minimap_parts(app, v, first..end) {
+        let view = app.view(v);
+        let (look, from) = (view.look(), view.first_row(part.first));
+        let rows = match part.first + part.lines {
+            next if next < rope.line_count() => view.first_row(next) - from,
+            _ => view.row_count() - from,
+        };
+        let key = (part.stamp, look, rows);
+        let blocks = first.saturating_sub(from) / BLOCK..rows.min(end.saturating_sub(from)).div_ceil(BLOCK);
+        for i in blocks {
+            let (id, row) = ((part.id, i), from + i * BLOCK);
+            shown.push((id, row));
+            // An old picture is better than one without colors.
+            let good = (map.blocks.get(&id)).is_some_and(|b| {
+                if part.known { b.colored && b.key == key } else { b.colored || b.key == key }
+            });
+            if good {
+                continue;
+            }
+            if begin.elapsed() > Duration::from_micros(1500) {
+                ui.moving = true;
+                continue;
+            }
+            let count = BLOCK.min(rows - i * BLOCK);
+            let bars = minimap_bars(app, v, s, rope, row, count, r.w / MINI_COLUMN);
+            map.blocks.insert(id, Block { key, colored: part.known, bars });
         }
     }
+    let wanted: HashSet<_> = shown.iter().map(|s| s.0).collect();
+    map.blocks.retain(|id, _| wanted.contains(id));
     p.clipped(r, |p| {
         let hover = p.hovered(r) || ui.drags_minimap(v);
         let props = p.props("minimap_control", Attrs::default().with(Attrs::HOVER, hover));
         let y0 = f64::from(r.y) - top;
         let one = 1.0 / p.scale.min(2.0);
-        for (chunk, Bar(row, x, w, color)) in
-            map.chunks.iter().flat_map(|(c, b)| b.iter().map(move |b| (*c, b)))
-        {
-            let y = (y0 + (chunk * CHUNK + *row as usize) as f64 * f64::from(MINI_ROW)) as f32;
+        let bars = shown.iter().filter_map(|(id, row)| Some((row, &map.blocks.get(id)?.bars)));
+        for (first, Bar(row, x, w, color)) in bars.flat_map(|(row, b)| b.iter().map(move |b| (*row, b))) {
+            let y = (y0 + (first + *row as usize) as f64 * f64::from(MINI_ROW)) as f32;
             p.rect(Rect::new(r.x + x * MINI_COLUMN + 2.0, y, w * MINI_COLUMN, MINI_ROW - one), *color);
         }
         let always = app.view(v).settings.bool("always_show_minimap_viewport", false);
@@ -1291,6 +1285,16 @@ fn draw_minimap(
     ui.views.entry(v).or_default().minimap = map;
 }
 
+/// The parts of the text with some rows.
+fn minimap_parts(app: &mut App, v: ViewId, rows: Range<usize>) -> Vec<Part> {
+    if rows.is_empty() {
+        return vec![];
+    }
+    let view = app.view(v);
+    let (first, last) = (view.line_at_row(rows.start).0, view.line_at_row(rows.end - 1).0);
+    app.buffer_mut(v).highlighter.parts(first..last + 1)
+}
+
 fn minimap_bars(
     app: &mut App,
     v: ViewId,
@@ -1299,7 +1303,7 @@ fn minimap_bars(
     first: usize,
     count: usize,
     columns: f32,
-) -> (Vec<Bar>, bool) {
+) -> Vec<Bar> {
     let mut out = Vec::new();
     let em = app.view(v).measure().em();
     let rows: Vec<_> = (first..(first + count).min(app.view(v).row_count()))
@@ -1310,7 +1314,6 @@ fn minimap_bars(
         })
         .collect();
     let mut colors = Colors::new(app, v, s, rope);
-    let mut complete = true;
     for (row, (layout, sub)) in rows.iter().enumerate() {
         let mut bar: Option<Bar> = None;
         for g in layout.row_glyphs(*sub) {
@@ -1325,7 +1328,6 @@ fn minimap_bars(
                 continue;
             }
             let color = colors.at(g.at).fg.fade(0.55);
-            complete &= colors.is_known();
             match &mut bar {
                 Some(b) if b.3 == color => b.2 = x + g.width / em - b.1,
                 _ => {
@@ -1336,7 +1338,7 @@ fn minimap_bars(
         }
         out.extend(bar.take());
     }
-    (out, complete)
+    out
 }
 
 pub fn scroll_bars(

@@ -118,6 +118,7 @@ pub struct View {
     measure: Rc<dyn Measure>,
     rows: RowIndex,
     layouts: RefCell<HashMap<(usize, usize), Rc<LineLayout>>>,
+    look: u64,
     laid_out: LayoutOptions,
     widest: std::cell::Cell<f32>,
 }
@@ -154,6 +155,7 @@ impl View {
             measure,
             rows: RowIndex::new([(1, 1)]),
             layouts: RefCell::default(),
+            look: 0,
             laid_out,
             widest: Default::default(),
         }
@@ -204,10 +206,21 @@ impl View {
             self.measure = m;
         }
         self.laid_out = self.layout_options(rope);
-        self.layouts.borrow_mut().clear();
+        self.forget_layouts();
         self.widest.set(0.0);
         self.rebuild_rows(rope);
         self.restore_top(rope, top);
+    }
+
+    fn forget_layouts(&mut self) {
+        self.layouts.borrow_mut().clear();
+        self.look += 1;
+    }
+
+    /// Another number whenever lines may look different although neither their
+    /// text nor its spans have changed.
+    pub fn look(&self) -> u64 {
+        self.look
     }
 
     /// To be called when the size or a setting may have changed.
@@ -597,6 +610,9 @@ impl View {
             .map(|f| batch.map(f.start, true)..batch.map(f.end, false))
             .filter(|f| f.end > f.start)
             .collect();
+        if folded || self.phantoms.iter().any(|p| p.place == Place::Inline) {
+            self.look += 1;
+        }
         if folded || self.rows.lines() == 0 {
             self.rebuild_rows(rope);
         } else {
@@ -686,7 +702,7 @@ impl View {
         change(&mut self.phantoms);
         self.phantoms.sort_by_key(|p| p.region.begin());
         lines.extend(self.inline_lines(rope));
-        self.layouts.borrow_mut().clear();
+        self.forget_layouts();
         self.recount(rope, lines);
         self.arrange(rope);
         self.restore_top(rope, top);
@@ -784,7 +800,7 @@ impl View {
             return false;
         }
         let top = self.top_position(rope);
-        self.layouts.borrow_mut().clear();
+        self.forget_layouts();
         self.rebuild_rows(rope);
         self.restore_top(rope, top);
         self.clamp_scroll();
@@ -808,7 +824,7 @@ impl View {
 
     /// Called when the number of lines becomes known in a huge file.
     pub fn index_changed(&mut self, rope: &Rope, top: usize) {
-        self.layouts.borrow_mut().clear();
+        self.forget_layouts();
         self.rebuild_rows(rope);
         let offset = self.scroll.1 - self.row_top(self.row_at(self.scroll.1) as usize);
         self.restore_top(rope, (top, offset));

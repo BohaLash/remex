@@ -195,6 +195,65 @@ fn numbers_and_minimap() {
     assert!(s.sees("501"), "{:?}", (s.t.app.view(v).scroll, s.t.app.view(v).max_scroll()));
 }
 
+/// The bars of the minimap, once nothing is left to do.
+fn minimap(app: &mut remex_editor::App, ui: &mut Ui) -> Vec<([f32; 4], [f32; 4])> {
+    let start = Instant::now();
+    loop {
+        app.run_tasks();
+        ui.draw(app, &Fonts);
+        let v = app.focused_view().unwrap();
+        if !ui.is_moving() && app.buffer_mut(v).highlighter.is_done() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let bars = ui.scene.instances.iter().filter(|i| i.rect[0] >= 890.0 && i.rect[3] < 2.0);
+    bars.map(|i| (i.rect, i.color)).collect()
+}
+
+#[test]
+fn the_minimap_follows_edits() {
+    let mut s = Screen::new("ui-minimap");
+    let text: String =
+        (1..=400).map(|i| format!("fn f{i}(a: u8) {{\n    let x = \"{i}\"; // {i}\n}}\n")).collect();
+    let v = s.t.open("Rust", &text);
+    assert!(minimap(&mut s.t.app, &mut s.ui).len() > 500);
+    let mut seed = 7u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for step in 0..120 {
+        let len = s.t.app.buffer(v).rope.len();
+        // Mostly in the part that is shown.
+        let at = random(if step % 5 == 0 { len } else { len.min(8000) });
+        let (app, w) = (&mut s.t.app, s.t.w);
+        app.select(v, vec![Region::new(at, (at + random(40) * (step % 2)).min(len))]);
+        let arg = |k: &str, t: &str| remex_config::json::parse(&format!("{{\"{k}\": \"{t}\"}}")).unwrap();
+        match step % 10 {
+            0 | 1 => app.run_in(Some(w), Some(v), "insert", &arg("characters", "x")),
+            2 => app.run_in(Some(w), Some(v), "insert", &arg("characters", "\\n\\n")),
+            3 => app.run_in(Some(w), Some(v), "insert", &arg("characters", "/*")),
+            4 => app.run_in(Some(w), Some(v), "undo", &Value::Null),
+            5 => app.run_in(Some(w), Some(v), "left_delete", &Value::Null),
+            6 => app.run_in(Some(w), Some(v), "insert", &arg("characters", &"let y;\\n".repeat(150))),
+            7 => app.run_in(Some(w), Some(v), "undo", &Value::Null),
+            8 => app.run_in(Some(w), Some(v), "fold", &Value::Null),
+            _ => app.run_in(Some(w), Some(v), "toggle_setting", &arg("setting", "word_wrap")),
+        };
+        // Frames in between see states that are not final.
+        s.ui.draw(&mut s.t.app, &Fonts);
+        if step % 3 == 0 {
+            let kept = minimap(&mut s.t.app, &mut s.ui);
+            let mut fresh = Ui::new(s.t.w);
+            fresh.size = s.ui.size;
+            let new = minimap(&mut s.t.app, &mut fresh);
+            assert!(kept == new, "step {step}: {} bars, {} when drawn anew", kept.len(), new.len());
+        }
+    }
+}
+
 #[test]
 fn tabs() {
     let mut s = Screen::new("ui-tabs");

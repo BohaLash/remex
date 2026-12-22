@@ -11,6 +11,7 @@ use remex_text::Rope;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const CHUNK: usize = 64;
@@ -35,7 +36,27 @@ pub struct Symbol {
     pub kind: SymbolKind,
 }
 
+/// Some lines that change their look together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// Stays the same when lines before are added or removed.
+    pub id: u64,
+    /// Another number for every change of the text or of its spans.
+    pub stamp: u64,
+    pub first: usize,
+    pub lines: usize,
+    /// Whether the spans are up to date.
+    pub known: bool,
+}
+
+fn unique() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 struct Chunk {
+    id: u64,
+    stamp: u64,
     lines: usize,
     /// `None` until everything before was parsed once.
     start: Option<State>,
@@ -47,7 +68,8 @@ struct Chunk {
 
 impl Chunk {
     fn new(lines: usize, start: Option<State>) -> Chunk {
-        Chunk { lines, start, dirty: true, symbols: vec![], spans: None, used: 0 }
+        let id = unique();
+        Chunk { id, stamp: id, lines, start, dirty: true, symbols: vec![], spans: None, used: 0 }
     }
 }
 
@@ -69,6 +91,8 @@ pub struct Highlighter {
     clock: u64,
     version: u64,
     finder: SymbolFinder,
+    /// Spans of a huge file by the byte where their chunk starts.
+    local: HashMap<usize, LineSpans>,
 }
 
 /// Work for another thread: parse chunks in order until states converge.
@@ -227,6 +251,7 @@ impl Highlighter {
             clock: 0,
             version: 0,
             finder: SymbolFinder::default(),
+            local: HashMap::new(),
         };
         h.reset(rope);
         h
@@ -234,7 +259,8 @@ impl Highlighter {
 
     /// Forgets everything, for example after the text was loaded.
     pub fn reset(&mut self, rope: &Rope) {
-        self.version += 1;
+        self.version = unique();
+        self.local.clear();
         self.cursor = (0, 0);
         self.frontier = 0;
         self.chunks = if rope.len() > MAX_PARSED { vec![] } else { split_lines(rope.line_count()).collect() };
@@ -271,10 +297,11 @@ impl Highlighter {
     /// Follows an edit that replaced `removed` line breaks after the start of
     /// `line` by `added` others.
     pub fn edited(&mut self, line: usize, removed: usize, added: usize) {
+        self.version = unique();
+        self.local.clear();
         if self.is_huge() {
             return;
         }
-        self.version += 1;
         let (from, first) = self.locate(line);
         let (mut to, mut total) = (from, self.chunks[from].lines);
         while first + total <= line + removed && to + 1 < self.chunks.len() {
@@ -286,6 +313,7 @@ impl Highlighter {
         if total <= CHUNK * 2 && from == to {
             let c = &mut self.chunks[from];
             (c.lines, c.dirty, c.start, c.spans) = (total, true, start, None);
+            c.stamp = unique();
         } else {
             self.chunks.splice(from..=to, split_lines(total));
             self.chunks[from].start = start;
@@ -311,9 +339,11 @@ impl Highlighter {
             // The end of the chunk before looks different now.
             if i > 0 {
                 self.chunks[i - 1].spans = None;
+                self.chunks[i - 1].stamp = unique();
             }
         }
         self.chunks[i].dirty = false;
+        self.chunks[i].stamp = unique();
         self.chunks[i].symbols = parsed.symbols;
         if let Some(next) = self.chunks.get_mut(i + 1)
             && next.start.as_ref() != Some(&parsed.end)
@@ -436,10 +466,41 @@ impl Highlighter {
     /// In huge files parsing starts anew at every chunk.
     fn local_spans(&mut self, rope: &Rope, line: usize) -> Option<(LineSpans, usize)> {
         let first = line / CHUNK * CHUNK;
+        let at = rope.line_to_byte(first);
+        if let Some(s) = self.local.get(&at) {
+            return Some((s.clone(), line - first));
+        }
         let start = self.parser.start(&self.syntax);
         let (spans, _) =
             parse_chunk(&mut self.parser, &mut self.finder, &self.meta, rope, first, CHUNK, start, true);
-        Some((Rc::new(spans), line - first))
+        if self.local.len() >= KEEP {
+            self.local.clear();
+        }
+        let spans = Rc::new(spans);
+        self.local.insert(at, spans.clone());
+        Some((spans, line - first))
+    }
+
+    /// The parts with any of some lines, in order.
+    pub fn parts(&mut self, lines: std::ops::Range<usize>) -> Vec<Part> {
+        if self.is_huge() {
+            let chunks = lines.start / CHUNK..lines.end.div_ceil(CHUNK);
+            let part =
+                |i| Part { id: i as u64, stamp: self.version, first: i * CHUNK, lines: CHUNK, known: true };
+            return chunks.map(part).collect();
+        }
+        self.next_dirty();
+        let (from, mut first) = self.locate(lines.start);
+        let mut out = Vec::new();
+        for (i, c) in self.chunks.iter().enumerate().skip(from) {
+            if first >= lines.end {
+                break;
+            }
+            let known = c.spans.is_some() || !c.dirty && i <= self.frontier;
+            out.push(Part { id: c.id, stamp: c.stamp, first, lines: c.lines, known });
+            first += c.lines;
+        }
+        out
     }
 
     pub fn root_scope(&self) -> ScopeStack {

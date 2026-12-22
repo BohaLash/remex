@@ -218,6 +218,8 @@ pub struct Theme {
     /// Rules by the first class they need; those without one are under "".
     by_class: HashMap<String, Vec<usize>>,
     cache: RefCell<HashMap<u64, Rc<Props>>>,
+    /// How many properties use variables that nothing defines.
+    unresolved: usize,
 }
 
 impl Theme {
@@ -250,15 +252,22 @@ impl Theme {
             rules: Vec::new(),
             by_class: HashMap::new(),
             cache: RefCell::default(),
+            unresolved: 0,
         };
         for r in rules.iter().filter(|r| applies(r)) {
             let node = Matcher::parse(r);
             let parents = r.get("parents").map_or(&[][..], Value::items).iter().map(Matcher::parse).collect();
             let meta = ["class", "attributes", "parents", "settings", "platforms"];
+            let mut unresolved = 0;
             let props = (r.as_object().iter().flat_map(|m| m.iter()))
                 .filter(|(k, _)| !meta.contains(k))
-                .map(|(k, v)| (k.to_owned(), resolve(v, vars, 0)))
+                .map(|(k, v)| {
+                    let value = resolve(v, vars, 0);
+                    unresolved += usize::from(value.is_null() && !v.is_null());
+                    (k.to_owned(), value)
+                })
                 .collect();
+            theme.unresolved += unresolved;
             let class = node.classes.first().cloned().unwrap_or_default();
             theme.by_class.entry(class).or_default().push(theme.rules.len());
             theme.rules.push(Rule { node, parents, props });
@@ -268,8 +277,7 @@ impl Theme {
 
     /// Number of rules in use, and of properties whose variables are unknown.
     pub fn stats(&self) -> (usize, usize) {
-        let missing = |r: &Rule| r.props.iter().filter(|p| p.1.is_null()).count();
-        (self.rules.len(), self.rules.iter().map(missing).sum())
+        (self.rules.len(), self.unresolved)
     }
 
     /// Properties of the last control in `path`, which starts at the window.

@@ -557,14 +557,18 @@ impl View {
     }
 
     /// Moves the visible position towards the target. Returns whether it is
-    /// still moving.
+    /// still moving. A line takes 50 ms, a page 150 ms, and with a key held
+    /// down it is never more than a page behind.
     pub fn animate(&mut self, seconds: f32) -> bool {
-        let left = self.scroll.1 - self.shown_y;
-        if left.abs() < 0.5 {
+        let page = f64::from(self.size.1);
+        let left = (self.scroll.1 - self.shown_y).clamp(-page, page);
+        let step = left.abs() * f64::from((seconds * 30.0).min(1.0));
+        let step = step.max(f64::from(seconds * self.line_height() * 30.0));
+        if left.abs() < 0.5 || step >= left.abs() {
             self.shown_y = self.scroll.1;
             return false;
         }
-        self.shown_y += left * f64::from((seconds * 18.0).min(1.0));
+        self.shown_y = self.scroll.1 - left + step.copysign(left);
         true
     }
 

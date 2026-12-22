@@ -496,3 +496,21 @@ fn preferences_under_old_names() {
     assert!(global.get("other").is_none());
     assert_eq!(global.int("tab_size", 0), 4, "the defaults win");
 }
+
+#[test]
+fn smooth_scrolling_does_not_trail_behind() {
+    let mut t = Test::new("smooth");
+    let v = t.open("Rust", &format!("|{}", "line\n".repeat(5000)));
+    let frames = |t: &mut Test| (1..100).find(|_| !t.app.view_mut(v).animate(1.0 / 60.0)).unwrap();
+    t.app.view_mut(v).scroll.1 = 20.0;
+    assert!(frames(&mut t) <= 4, "a line");
+    t.app.view_mut(v).scroll.1 = 620.0;
+    assert!((4..=11).contains(&frames(&mut t)), "a page");
+    for _ in 0..10 {
+        let view = t.app.view_mut(v);
+        view.scroll.1 += 600.0;
+        view.animate(1.0 / 60.0);
+        assert!(view.scroll.1 - view.shown_y <= 600.0);
+    }
+    assert!(frames(&mut t) <= 11, "after many pages");
+}

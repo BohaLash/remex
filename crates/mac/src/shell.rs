@@ -533,11 +533,13 @@ impl Shell {
         let layer = &w.view.ivars().layer;
         let sync = with_window || !w.shown;
         layer.setPresentsWithTransaction(sync);
-        // Without waiting for the display a frame is seen 8 ms earlier. Only a
-        // full screen could show halves of two frames then.
+        // Without waiting for the display the effect of a key is seen 8 ms
+        // earlier. It makes motion a little uneven, though, and a full screen
+        // could show halves of two frames.
         let full_screen = w.ns.styleMask().contains(NSWindowStyleMask::FullScreen);
-        if layer.displaySyncEnabled() != full_screen {
-            layer.setDisplaySyncEnabled(full_screen);
+        let wait = full_screen || w.ui.is_moving();
+        if layer.displaySyncEnabled() != wait {
+            layer.setDisplaySyncEnabled(wait);
         }
         w.presented = Instant::now();
         let renderer = self.renderer.as_ref().expect("created above");

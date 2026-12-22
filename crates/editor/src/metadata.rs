@@ -26,7 +26,10 @@ pub struct Metadata {
     /// Entries that have a given key.
     by_key: HashMap<String, Vec<usize>>,
     regexes: Mutex<HashMap<String, Option<Arc<Regex>>>>,
+    symbol_rules: Mutex<HashMap<ScopeStack, SymbolRule>>,
 }
+
+type SymbolRule = Option<(usize, SymbolKind)>;
 
 pub struct Comments {
     pub line: Vec<(String, bool)>,
@@ -96,7 +99,16 @@ impl Metadata {
     }
 
     /// The rule that makes text with these scopes a symbol.
-    pub fn symbol_rule(&self, scopes: ScopeStack) -> Option<(usize, SymbolKind)> {
+    pub fn symbol_rule(&self, scopes: ScopeStack) -> SymbolRule {
+        if let Some(known) = self.symbol_rules.lock().unwrap().get(&scopes) {
+            return *known;
+        }
+        let rule = self.find_symbol_rule(scopes);
+        self.symbol_rules.lock().unwrap().insert(scopes, rule);
+        rule
+    }
+
+    fn find_symbol_rule(&self, scopes: ScopeStack) -> SymbolRule {
         let list = self.find("showInSymbolList", scopes).filter(|v| v.1.truthy());
         let definition = self.find("showInIndexedSymbolList", scopes).filter(|v| v.1.truthy());
         let reference = self.find("showInIndexedReferenceList", scopes).filter(|v| v.1.truthy());

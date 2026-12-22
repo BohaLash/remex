@@ -44,6 +44,10 @@ const FILES: &[(&str, &str)] = &[
     ("libraries/distutils/spawn.py", include_str!("../python/libraries/distutils/spawn.py")),
     ("libraries/distutils/util.py", include_str!("../python/libraries/distutils/util.py")),
     ("libraries/distutils/version.py", include_str!("../python/libraries/distutils/version.py")),
+    (
+        "libraries/distutils/versionpredicate.py",
+        include_str!("../python/libraries/distutils/versionpredicate.py"),
+    ),
     ("fallback/package_control/__init__.py", include_str!("../python/fallback/package_control/__init__.py")),
     ("fallback/package_control/events.py", include_str!("../python/fallback/package_control/events.py")),
     ("Default/__init__.py", include_str!("../python/Default/__init__.py")),

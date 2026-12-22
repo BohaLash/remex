@@ -8,10 +8,21 @@ import sys
 import types
 
 SEARCH_ERROR, PY_SOURCE, PY_COMPILED, C_EXTENSION, _, PKG_DIRECTORY = range(6)
-reload = importlib.reload
 new_module = types.ModuleType
 cache_from_source = importlib.util.cache_from_source
 source_from_cache = importlib.util.source_from_cache
+
+
+def reload(module):
+    """Unlike that of today this leaves `sys.modules` alone, since plugins go
+    through it meanwhile."""
+    name = module.__spec__.name if module.__spec__ else module.__name__
+    spec = importlib.util.find_spec(name) if sys.modules.get(name) is module else None
+    if spec is None or not hasattr(spec.loader, "exec_module"):
+        return importlib.reload(module)
+    module.__spec__, module.__loader__ = spec, spec.loader
+    spec.loader.exec_module(module)
+    return sys.modules.get(name, module)
 
 
 def get_suffixes():

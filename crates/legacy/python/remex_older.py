@@ -164,6 +164,17 @@ def submodule(package, name, known):
 
 @patch("collections")
 def _(m):
+    real = m.namedtuple
+
+    @functools.wraps(real)
+    def namedtuple(typename, field_names, *old, verbose=False, module=None, **options):
+        # Both options could be given by position.
+        if len(old) > 1:
+            options["rename"] = old[1]
+        module = module or sys._getframe(1).f_globals.get("__name__", "__main__")
+        return real(typename, field_names, module=module, **options)
+
+    m.namedtuple = namedtuple
     abc = importlib.import_module("collections.abc")
     add(m, **{n: getattr(abc, n) for n in abc.__all__})
 
@@ -374,6 +385,32 @@ def _(m):
 @patch("base64")
 def _(m):
     add(m, encodestring=m.encodebytes, decodestring=m.decodebytes)
+
+
+@patch("_weakrefset")
+def _(m):
+    class _IterationGuard:
+        """Puts off removals from a set while someone goes through it."""
+
+        def __init__(self, weakcontainer):
+            self.container = weakref.ref(weakcontainer)
+
+        def __enter__(self):
+            container = self.container()
+            if container is not None and hasattr(container, "_iterating"):
+                container._iterating.add(self)
+            return self
+
+        def __exit__(self, *_):
+            container = self.container()
+            if container is not None and hasattr(container, "_iterating"):
+                container._iterating.discard(self)
+                if not container._iterating:
+                    container._commit_removals()
+
+    import weakref
+
+    add(m, _IterationGuard=_IterationGuard)
 
 
 @patch("fractions")

@@ -452,6 +452,8 @@ def ask(f, args):
 
 def attach(view, classes):
     """Makes the listeners for a view."""
+    if not view.is_valid():
+        return
     known = view_event_listeners.setdefault(view.id(), [])
     for c in classes:
         if any(type(x) is c for x in known):

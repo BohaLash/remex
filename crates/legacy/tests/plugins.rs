@@ -391,6 +391,8 @@ from .lib.deep import tool
 from .pack import NAME
 print(__package__, tool.PLACE, NAME, pkgutil.get_data("Packed.pack", "data.txt"))
 print(sublime.load_resource("Packages/Packed/pack/data.txt"))
+import importlib.resources as r
+with r.as_file(r.files(__package__ + ".pack").joinpath("data.txt")) as f: print("file", f.read_bytes())
 """)
 z.writestr("lib/deep/tool.py", "from ...pack import NAME\nPLACE = __package__")
 z.writestr("pack/__init__.py", "NAME = 'é'")
@@ -404,6 +406,7 @@ z.close()
     host.use_python(python);
     let mut l = Legacy { t, host };
     l.until("the archive loads", |l| l.said("Packed Packed.lib.deep é b'data'"));
+    l.until("a file stands for data", |l| l.said("file b'data'"));
     l.until("the resource is read", |l| l.t.app.console.iter().any(|c| c == "data"));
 }
 
@@ -720,6 +723,10 @@ fn modules_of_older_versions_are_there() {
         \x20       print('call', inspect.formatargspec(*inspect.getfullargspec(lambda a, b=1, *c, d, **e: 0)))\n\
         \x20       print('form', cgi.FieldStorage(io.BytesIO(b'a=1&b=2'), {'content-length': '7'}).getfirst('b'))\n\
         \x20       print('style', sorted({'background', 'caret', 'greenish', 'accent'} & set(v.style())), v.window().select_sheets(iter([v.sheet()])))\n\
+        \x20       import collections, imp, string\n        from distutils.versionpredicate import VersionPredicate as P\n\
+        \x20       string.digits = ''\n        for name, module in sys.modules.items():\n\
+        \x20           if name == 'string': imp.reload(module)\n\
+        \x20       print('old', string.digits[:3], P('a (>1.2, <2)').satisfied_by('1.10'), collections.namedtuple('T', 'a', verbose=False)(1).a)\n\
         \x20       v.run_command('wrap_lines')\n";
     let Some(mut l) = with("modules", code) else { return };
     l.t.open("", "aa\n\nbb\n  cc|\n");
@@ -731,6 +738,7 @@ fn modules_of_older_versions_are_there() {
         "xml ['a', 'b'] []",
         "call (a, b=1, *c, d, **e)",
         "form 2",
+        "old 012 True 1",
         "style ['accent', 'background', 'caret', 'greenish'] None",
     ] {
         l.until(line, |l| l.said(line));

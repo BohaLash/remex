@@ -307,6 +307,35 @@ class ArchiveLoader(importlib.abc.InspectLoader):
         path = self.get_filename()
         return importlib.machinery.SourceFileLoader(name, path).source_to_code(self.get_data(path), path)
 
+    def get_resource_reader(self, name):
+        return ArchiveReader(self.finder.archive, self.file.rpartition("/")[0]) if self.package else None
+
+
+class ArchiveReader:
+    """For `importlib.resources`."""
+
+    def __init__(self, archive, folder):
+        self.archive, self.folder = archive, folder
+
+    def files(self):
+        return zipfile.Path(self.archive, self.folder and self.folder + "/")
+
+    def open_resource(self, name):
+        try:
+            return self.files().joinpath(name).open("rb")
+        except KeyError:
+            raise FileNotFoundError(name) from None
+
+    def resource_path(self, name):
+        # There is no file, so that Python makes one for a while.
+        raise FileNotFoundError(name)
+
+    def is_resource(self, name):
+        return self.files().joinpath(name).is_file()
+
+    def contents(self):
+        return (item.name for item in self.files().iterdir())
+
 
 def load_plugins(names):
     for name in names:

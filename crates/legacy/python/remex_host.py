@@ -10,8 +10,6 @@ The editor starts this program and talks to it with one JSON list per line:
 """
 
 import heapq
-import html
-import html.parser
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -22,7 +20,6 @@ import sys
 import threading
 import time
 import traceback
-import types
 import zipfile
 from collections import deque
 
@@ -310,27 +307,6 @@ class ArchiveLoader(importlib.abc.InspectLoader):
         return compile(self.get_data(self.get_filename()), self.get_filename(), "exec", dont_inherit=True)
 
 
-def be_older():
-    """Brings back what plugins for Python 3.3 use and later versions lack."""
-    if "imp" not in sys.modules and not importlib.util.find_spec("imp"):
-        imp = types.ModuleType("imp")
-        imp.reload = importlib.reload
-        imp.new_module = types.ModuleType
-        sys.modules["imp"] = imp
-    if not hasattr(importlib.abc, "PyLoader"):
-        importlib.abc.PyLoader = type("PyLoader", (importlib.abc.Loader,), {})
-    if not hasattr(time, "clock"):
-        time.clock = time.perf_counter
-    if not hasattr(html.parser.HTMLParser, "unescape"):
-        html.parser.HTMLParser.unescape = staticmethod(html.unescape)
-    loads = json.loads
-
-    def loads_with_encoding(s, encoding=None, **options):
-        return loads(s, **options)
-
-    json.loads = loads_with_encoding
-
-
 def load_plugins(names):
     for name in names:
         sublime_plugin.reload_plugin(name, tell=False)
@@ -353,7 +329,8 @@ def main():
     sys.stdout = sys.stderr = Output()
     folders, archives, libraries = sys.argv[1:4]
     sys.modules["remex_host"] = sys.modules[__name__]
-    for lib in ("python3", "python33", "python38"):
+    # Those of Package Control come first where they fit this Python best.
+    for lib in ("python3", "python314", "python3.13", "python38", "python33"):
         sys.path.append(os.path.join(libraries, lib))
     # Plugins count on some names of Package Control, which may not be there.
     if not PackageFinder().find_spec("Package Control"):
@@ -362,7 +339,9 @@ def main():
     sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libraries"))
     sys.path_hooks.insert(0, ArchiveFinder)
     sys.meta_path.append(PackageFinder())
-    be_older()
+    import remex_older
+
+    remex_older.install()
 
     import sublime
     import sublime_plugin

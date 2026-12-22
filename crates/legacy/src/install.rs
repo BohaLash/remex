@@ -7,16 +7,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Sublime Text runs plugins with the same version.
-const RELEASE: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20241002";
+const RELEASE: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215";
 #[cfg(target_arch = "aarch64")]
 const FILE: (&str, &str) = (
-    "cpython-3.8.20+20241002-aarch64-apple-darwin-install_only_stripped.tar.gz",
-    "30ba44af64e599bde7307908393374bdcd99e185bf9b3c9de3f697f3fbe6bf8f",
+    "cpython-3.14.11+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c",
 );
 #[cfg(not(target_arch = "aarch64"))]
 const FILE: (&str, &str) = (
-    "cpython-3.8.20+20241002-x86_64-apple-darwin-install_only_stripped.tar.gz",
-    "375b6eead6c852cabbf3ccfd43dc4f6dd4c36381bf74c9a7910acb839fd5c57f",
+    "cpython-3.14.11+20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+    "9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191",
 );
 
 const ABOUT: &str = "\
@@ -26,20 +26,36 @@ Plugins that were written for Sublime Text in Python are called legacy here. The
 process that uses more memory, starts later, and can make the editor slower. Plugins written in Lua, themes, \
 color schemes, syntaxes, snippets and key bindings do not need this.
 
-It downloads Python 3.8 (17 MB, 55 MB on disk) from github.com/astral-sh/python-build-standalone.";
+It downloads Python 3.14 (24 MB, 66 MB on disk) from github.com/astral-sh/python-build-standalone.";
+
+const UPDATE: &str = "\
+Update the Python of legacy plugins?
+
+New versions of many plugins need Python 3.14, which Sublime Text uses as well. It replaces the older one. A few \
+plugins that were made for Python 3.8 only stop working.
+
+It downloads Python 3.14 (24 MB, 66 MB on disk) from github.com/astral-sh/python-build-standalone.";
 
 pub fn folder(app: &App) -> PathBuf {
     app.prefs.paths.local().join("Legacy Plugins")
 }
 
+/// Was the installed Python downloaded by an older version of the editor?
+pub fn is_old(app: &App) -> bool {
+    let folder = folder(app).join("python");
+    python(app).is_some_and(|p| p.starts_with(&folder)) && !folder.join("bin/python3.14").exists()
+}
+
 pub fn ask(app: &mut App) {
-    if python(app).is_some() {
+    let old = is_old(app);
+    if python(app).is_some() && !old {
         app.status(None, "Support for legacy plugins is installed");
         return;
     }
-    let buttons = vec!["Install".to_owned(), "Cancel".to_owned()];
+    let (text, button) = if old { (UPDATE, "Update") } else { (ABOUT, "Install") };
+    let buttons = vec![button.to_owned(), "Cancel".to_owned()];
     app.effects.push(Effect::Ask(
-        ABOUT.to_owned(),
+        text.to_owned(),
         buttons,
         Box::new(|app, i| {
             if i == 0 {
@@ -61,7 +77,7 @@ fn download(app: &mut App) {
             match result {
                 Ok(()) => {
                     app.status(None, "Support for legacy plugins was installed");
-                    with_host(|h| h.start(app));
+                    with_host(|h| h.restart(app));
                 }
                 Err(e) => {
                     let text = format!("Support for legacy plugins was not installed.\n\n{e}");

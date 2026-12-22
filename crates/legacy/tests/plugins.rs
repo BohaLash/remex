@@ -157,7 +157,7 @@ class Changes(sublime_plugin.TextChangeListener):
     l.t.settle();
     l.t.type_("he");
     l.until("the text is followed", |l| l.said("async 2") && l.said("change 1 0 1 'e'"));
-    assert_eq!(l.t.app.view(v).status["size"], "2");
+    l.until("the status is set", |l| l.t.app.view(v).status.get("size").is_some_and(|s| s == "2"));
     l.t.app.save(v);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "hesaved");
     l.until("the view listener is called", |l| l.said("viewer a.txt"));
@@ -412,7 +412,7 @@ fn problems() {
     let Some(mut l) = with(
         "py-problems",
         r#"
-import sublime_plugin, os
+import sublime, sublime_plugin, os
 
 class BadCommand(sublime_plugin.TextCommand):
     def run(self, edit):
@@ -420,6 +420,8 @@ class BadCommand(sublime_plugin.TextCommand):
 
 class DieCommand(sublime_plugin.TextCommand):
     def run(self, edit):
+        self.view.set_status("tool", "alive")
+        self.view.add_phantom("tool", sublime.Region(0), "alive")
         os._exit(1)
 "#,
     ) else {
@@ -428,13 +430,75 @@ class DieCommand(sublime_plugin.TextCommand):
     let v = l.t.open("", "|");
     l.run("bad", "null");
     l.until("the error is shown", |l| l.said("oh no") && l.said("tool.py"));
-    // The editor survives the end of Python.
+    // The editor survives the end of Python, and starts it again.
     l.run("die", "null");
-    l.until("the end is noticed", |l| !l.host.is_running());
     l.t.type_("fine");
     assert_eq!(l.t.app.text(v), "fine");
+    l.until("it is back", |l| l.said("starts again") && !l.host.loaded().is_empty());
+    // Nothing is left of what plugins showed.
+    assert!(l.t.app.view(v).status.is_empty() && l.t.app.view(v).phantoms().is_empty());
+    // It gives up if that happens again and again.
+    l.run("die", "null");
+    let again = |l: &Legacy| l.t.app.console.iter().filter(|c| c.contains("starts again")).count() == 2;
+    l.until("it is back again", |l| again(l) && !l.host.loaded().is_empty());
+    l.run("die", "null");
+    l.until("the end is noticed", |l| l.said("keeps ending") && !l.host.is_running());
     l.run("restart_legacy_plugins", "null");
     l.until("it is back", |l| !l.host.loaded().is_empty());
+    // The process before it does not end the new one.
+    l.run("restart_legacy_plugins", "null");
+    l.until("it is back", |l| !l.host.loaded().is_empty());
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_millis(300) {
+        l.t.settle();
+    }
+    assert!(l.host.is_running());
+}
+
+/// The editor does not wait long, and only once.
+#[test]
+fn slow_plugins() {
+    let Some(mut l) = with(
+        "py-slow",
+        r#"
+import sublime_plugin, time
+
+class SlowCommand(sublime_plugin.TextCommand):
+    def run(self, edit, text):
+        time.sleep(2.6)
+        self.view.insert(edit, 0, text)
+        self.view.insert(edit, 0, "<")
+        print("slow", text)
+
+class QuickCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        print("quick")
+
+class Keys(sublime_plugin.EventListener):
+    def on_query_context(self, view, key, operator, operand, match_all):
+        return key == "yes"
+"#,
+    ) else {
+        return;
+    };
+    let v = l.t.open("", "a|");
+    let busy = |l: &Legacy| l.t.app.plugins.status.as_deref() == Some("legacy plugins are busy");
+    let begin = Instant::now();
+    l.run("slow", r#"{"text": "1"}"#);
+    assert!(begin.elapsed() < Duration::from_millis(2500) && busy(&l));
+    // Until it is done, nothing else waits.
+    let begin = Instant::now();
+    l.run("quick", "null");
+    assert!(begin.elapsed() < Duration::from_millis(100) && !l.said("quick"));
+    // Its result still arrives, if the text is the same.
+    l.until("the slow one is done", |l| l.said("slow 1") && l.said("quick"));
+    assert_eq!(l.t.app.text(v), "<1a");
+    l.until("it is not busy", |l| !busy(l));
+    // Otherwise what was typed is not touched.
+    l.run("slow", r#"{"text": "2"}"#);
+    l.t.type_("b");
+    l.until("the slow one fails", |l| l.said("the text has changed"));
+    assert_eq!(l.t.app.text(v), "<1ab");
 }
 
 /// Downloads the real thing: `REMEX_INSTALL_TO=folder cargo test -- --ignored`.
@@ -445,6 +509,6 @@ fn installs() {
     remex_legacy::install::fetch(&folder).unwrap();
     let python = folder.join("python/bin/python3");
     let out = std::process::Command::new(python).arg("--version").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Python 3.8.20");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Python 3.14.11");
     assert!(!folder.join("new").exists());
 }

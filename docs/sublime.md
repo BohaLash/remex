@@ -24,18 +24,29 @@ It changes nothing in Sublime Text and overwrites nothing in Remex.
 
 ## Legacy plugins
 
-Plugins in Python are called *legacy* in Remex. They need Python 3.8, which is
+Plugins in Python are called *legacy* in Remex. They need Python 3.14, which is
 **not part of the app**. **Preferences › Legacy Plugins › Install Support…**
-downloads it (17 MB, 55 MB on the disk) from
+downloads it (24 MB, 66 MB on the disk) from
 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
 and checks that it is the expected file. *Remove Support* deletes it again.
 
 > **Legacy plugins cost speed.** They run in a process of their own that uses
 > more memory. The window does not wait for them at launch, but they are ready
 > later than the rest. Whenever a plugin has to answer before the editor can go
-> on, as for a key with a condition of its own, you wait for it. After 5 seconds
-> the editor goes on without the answer. Without the support, or without such
-> plugins, nothing of this is there.
+> on, as for a key with a condition of its own, you wait for it, but never for
+> long: one second while you type, two for a command, and three before a file is
+> saved. After that the editor goes on, and waits for nothing else until the
+> plugin is done. If you change the text meanwhile, a slow command cannot
+> overwrite that. Without the support, or without such plugins, nothing of this
+> is there.
+
+If the process crashes, it starts again by itself. After three crashes within a
+minute it stays off until **Legacy Plugins › Restart**. The console tells which
+command was the last one.
+
+The setting `legacy_python` can name another Python, such as
+`"/opt/homebrew/bin/python3.12"`. A few plugins were made for Python 3.8 only and
+need that one.
 
 For something new, or to replace a slow plugin, write it
 [in Lua](plugins.md).
@@ -55,9 +66,8 @@ missing or different:
 - HTML and image sheets are only partly there.
 - `context_backtrace`, `indexed_references`, `set_reference_document` and
   `workspace_file_name` do nothing or give an empty answer.
-- All plugins run in Python 3.8. What Python 3.3 had and 3.8 has not is added
-  for old plugins, as far as the ones below needed it.
-  Packages that need a newer Python, such as LSP-copilot, do not load yet.
+- All plugins run in Python 3.14, also those for 3.3 and 3.8. Much of what later
+  versions have removed is added again, as far as the plugins below needed it.
 - Plugins with programs of their own for Windows only do not work elsewhere.
 
 ## Language servers
@@ -65,7 +75,7 @@ missing or different:
 [LSP](https://github.com/sublimelsp/LSP) is not in the list below, which counts
 all installations ever. Version 2.16 was tried with `clangd` on a C file:
 errors, completions, hover, going to a definition and formatting work.
-LSP-json, LSP-pyright and LSP-typescript load, but were not tried with their
+LSP-copilot, LSP-json, LSP-pyright and LSP-typescript load, but were not tried with their
 servers, which they download themselves.
 
 ## The 100 most popular packages
@@ -82,7 +92,8 @@ macOS, each package in an empty home folder.
   stopped. A command may still need a program, an account or a network that
   the tests did not have, so this does not say that every feature works.
 
-All 159 files with plugins in 72 packages load, and 512 commands were run.
+Of 159 files with plugins in 72 packages 158 load, and almost 500 commands were
+run.
 
 | | Package | Made of | Result | |
 |--:|---|---|---|---|
@@ -98,12 +109,12 @@ All 159 files with plugins in 72 packages load, and 512 commands were run.
 | 10 | AutoFileName | Python | loads | Lists the root instead of the folder that was typed |
 | 11 | ChineseLocalizations | Python | loads |  |
 | 12 | Alignment | Python | used |  |
-| 13 | ColorPicker | Python | loads | Its window stops the editor for up to 5 seconds |
+| 13 | ColorPicker | Python | loads | Its window stops the editor for up to 2 seconds |
 | 14 | Material Theme | Python | loads |  |
 | 15 | HTML-CSS-JS Prettify | Python | loads |  |
 | 16 | Pretty JSON | Python | used |  |
 | 17 | A File Icon | Python | loads |  |
-| 18 | SFTP | Python | loads |  |
+| 18 | SFTP | Python | no | Version 2.1 is compiled for Python 3.8 only |
 | 19 | Color Highlighter | Python | loads |  |
 | 20 | Git | Python | loads |  |
 | 21 | DocBlockr | Python | used |  |
@@ -113,7 +124,7 @@ All 159 files with plugins in 72 packages load, and 512 commands were run.
 | 25 | Emmet Css Snippets | configuration | works |  |
 | 26 | Anaconda | Python | used |  |
 | 27 | Terminal | Python | loads |  |
-| 28 | MarkdownPreview | Python | used |  |
+| 28 | MarkdownPreview | Python | used | Version 3, as version 2 is for older Pythons |
 | 29 | Theme - Soda | configuration | works |  |
 | 30 | GitGutter | Python | used |  |
 | 31 | JsFormat | Python | used |  |
@@ -185,4 +196,4 @@ All 159 files with plugins in 72 packages load, and 512 commands were run.
 | 97 | SublimeLinter-csslint | Python | loads |  |
 | 98 | HTML Snippets | configuration | works |  |
 | 99 | JSON Reindent | Python | used |  |
-| 100 | Jedi - Python autocompletion | Python | used |  |
+| 100 | Jedi - Python autocompletion | Python | loads | Completions need `python_interpreter` set to a Python before 3.12 |

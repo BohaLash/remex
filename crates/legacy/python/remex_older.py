@@ -1,0 +1,329 @@
+"""Brings back what plugins expect of older versions of Python.
+
+Modules that are gone are in `libraries`. The rest is added to the modules that
+are still there when a plugin imports them, so that others cost nothing.
+"""
+
+import functools
+import importlib
+import importlib.abc
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+import warnings
+
+patches = {}
+
+
+def patch(name):
+    def add(f):
+        patches[name] = f
+        return f
+
+    return add
+
+
+class Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        f = patches.pop(name, None) or (patch_package_control if name.endswith(PACKAGE_CONTROL) else None)
+        if f is None:
+            return None
+        for finder in sys.meta_path:
+            spec = None if finder is self else finder.find_spec(name, path, target)
+            if spec and spec.loader:
+                spec.loader = Loader(spec.loader, f)
+                return spec
+        return None
+
+
+class Loader(importlib.abc.Loader):
+    def __init__(self, real, f):
+        self.real, self.f = real, f
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+    def create_module(self, spec):
+        return self.real.create_module(spec)
+
+    def exec_module(self, module):
+        self.real.exec_module(module)
+        self.f(module)
+
+
+def install():
+    # Old code is full of what is now a warning.
+    warnings.simplefilter("ignore", SyntaxWarning)
+    warnings.simplefilter("ignore", DeprecationWarning)
+    sys.meta_path.insert(0, Finder())
+    for name in [n for n in patches if n in sys.modules]:
+        patches.pop(name)(sys.modules[name])
+
+
+def add(module, **names):
+    for name, value in names.items():
+        if not hasattr(module, name):
+            setattr(module, name, value)
+
+
+@patch("builtins")
+def _(m):
+    """Files could be opened with `U`, which is how all are read now."""
+    real = m.open
+
+    @functools.wraps(real)
+    def open(file, mode="r", *args, **options):
+        if isinstance(mode, str) and "U" in mode:
+            mode = mode.replace("U", "") or "r"
+        return real(file, mode, *args, **options)
+
+    m.open = open
+
+
+@patch("urllib")
+def _(m):
+    """Its modules are used without being imported, as others did that."""
+    m.__getattr__ = lambda name: submodule("urllib", name, ("error", "parse", "request", "response"))
+
+
+def submodule(package, name, known):
+    if name not in known:
+        raise AttributeError("module %r has no attribute %r" % (package, name))
+    return importlib.import_module(package + "." + name)
+
+
+@patch("collections")
+def _(m):
+    abc = importlib.import_module("collections.abc")
+    add(m, **{n: getattr(abc, n) for n in abc.__all__})
+
+
+@patch("time")
+def _(m):
+    add(m, clock=time.perf_counter)
+
+
+@patch("sys")
+def _(m):
+    add(m, setcheckinterval=lambda n: None, getcheckinterval=lambda: 100)
+
+
+@patch("json")
+def _(m):
+    loads = json.loads
+
+    def loads_with_encoding(s, encoding=None, **options):
+        return loads(s, **options)
+
+    m.loads = loads_with_encoding
+
+
+@patch("re")
+def _(m):
+    """Flags like `(?i)` had to be anywhere, and now have to come first."""
+    compile = m._compile
+
+    def compile_older(pattern, flags):
+        try:
+            return compile(pattern, flags)
+        except m.error as e:
+            if "global flags not at the start" not in str(e):
+                raise
+            return compile(flags_first(pattern), flags)
+
+    m._compile = compile_older
+
+
+def flags_first(pattern):
+    empty = pattern[:0]
+    text = pattern if isinstance(pattern, str) else pattern.decode("latin-1")
+    flags, out, i, inside = "", "", 0, False
+    while i < len(text):
+        found = None if inside else re.compile(r"\(\?([aiLmsux]+)\)").match(text, i)
+        if found:
+            flags, i = flags + found.group(1), found.end()
+            continue
+        size = 2 if text[i] == "\\" else 1
+        inside = text[i] == "[" or (inside and text[i] != "]")
+        out, i = out + text[i : i + size], i + size
+    out = "(?%s)%s" % ("".join(sorted(set(flags))), out)
+    return out if isinstance(empty, str) else out.encode("latin-1")
+
+
+@patch("threading")
+def _(m):
+    add(m.Thread, isAlive=m.Thread.is_alive)
+
+
+@patch("importlib")
+def _(m):
+    def find_loader(name, path=None):
+        spec = importlib.util.find_spec(name)
+        return spec and spec.loader
+
+    add(m, find_loader=find_loader)
+
+
+@patch("importlib.abc")
+def _(m):
+    add(m, Finder=type("Finder", (), {}), PyLoader=type("PyLoader", (m.Loader,), {}))
+
+
+@patch("pkgutil")
+def _(m):
+    def find_loader(name):
+        spec = importlib.util.find_spec(name)
+        return spec and spec.loader
+
+    add(m, find_loader=find_loader, get_loader=find_loader)
+
+
+@patch("html.parser")
+def _(m):
+    import html
+
+    add(m.HTMLParser, unescape=staticmethod(html.unescape))
+
+
+@patch("inspect")
+def _(m):
+    import collections
+
+    ArgSpec = collections.namedtuple("ArgSpec", "args varargs keywords defaults")
+    add(m, ArgSpec=ArgSpec, getargspec=lambda f: ArgSpec(*m.getfullargspec(f)[:4]))
+
+
+@patch("base64")
+def _(m):
+    add(m, encodestring=m.encodebytes, decodestring=m.decodebytes)
+
+
+@patch("fractions")
+def _(m):
+    import math
+
+    add(m, gcd=math.gcd)
+
+
+@patch("locale")
+def _(m):
+    add(m, format=lambda f, val, grouping=False, monetary=False: m.format_string(f, val, grouping, monetary))
+
+
+@patch("plistlib")
+def _(m):
+    def with_file(path, mode, f):
+        if hasattr(path, "read") or hasattr(path, "write"):
+            return f(path)
+        with open(path, mode) as file:
+            return f(file)
+
+    add(
+        m,
+        readPlist=lambda path: with_file(path, "rb", m.load),
+        writePlist=lambda value, path: with_file(path, "wb", lambda file: m.dump(value, file)),
+        readPlistFromBytes=m.loads,
+        writePlistToBytes=m.dumps,
+        Data=bytes,
+    )
+
+
+@patch("configparser")
+def _(m):
+    add(m, SafeConfigParser=m.ConfigParser)
+    add(m.RawConfigParser, readfp=lambda self, f, source=None: self.read_file(f, source))
+
+
+@patch("ssl")
+def _(m):
+    def wrap_socket(
+        sock, keyfile=None, certfile=None, server_side=False, cert_reqs=m.CERT_NONE, ssl_version=None,
+        ca_certs=None, do_handshake_on_connect=True, suppress_ragged_eofs=True, ciphers=None,
+    ):
+        context = m.SSLContext(m.PROTOCOL_TLS_SERVER if server_side else m.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = cert_reqs
+        if ca_certs:
+            context.load_verify_locations(ca_certs)
+        if certfile:
+            context.load_cert_chain(certfile, keyfile)
+        if ciphers:
+            context.set_ciphers(ciphers)
+        return context.wrap_socket(sock, server_side, do_handshake_on_connect, suppress_ragged_eofs)
+
+    add(m, wrap_socket=wrap_socket)
+
+
+@patch("asyncio")
+def _(m):
+    import types
+
+    add(m, coroutine=types.coroutine)
+    if sys.version_info >= (3, 14):
+        # It made a loop for those who had none.
+        get = m.get_event_loop
+
+        def get_event_loop():
+            try:
+                return get()
+            except RuntimeError:
+                loop = m.new_event_loop()
+                m.set_event_loop(loop)
+                return loop
+
+        m.get_event_loop = m.events.get_event_loop = get_event_loop
+
+
+@patch("ast")
+def _(m):
+    def of(name, kinds):
+        class Kind(type):
+            def __instancecheck__(cls, node):
+                return isinstance(node, m.Constant) and type(node.value) in kinds
+
+        return Kind(name, (m.Constant,), {"__new__": lambda cls, *a, **k: m.Constant(*a, **k)})
+
+    kinds = {
+        "Num": (int, float, complex),
+        "Str": (str,),
+        "Bytes": (bytes,),
+        "NameConstant": (bool, type(None)),
+        "Ellipsis": (type(...),),
+    }
+    if not hasattr(m, "Num"):
+        add(m, **{name: of(name, kind) for name, kind in kinds.items()})
+        m.Constant.n = m.Constant.s = property(lambda node: node.value)
+        # Visitors have methods for the old names.
+        visit = m.NodeVisitor.visit_Constant if hasattr(m.NodeVisitor, "visit_Constant") else None
+
+        def visit_constant(self, node):
+            for name, kind in kinds.items():
+                method = getattr(self, "visit_" + name, None)
+                if method and type(node.value) in kind:
+                    return method(node)
+            return visit(self, node) if visit else self.generic_visit(node)
+
+        m.NodeVisitor.visit_Constant = visit_constant
+
+
+# Package Control knows this Python since 4.2.8. Older versions have to work at
+# least until they have updated themselves.
+
+PACKAGE_CONTROL = ".package_control.library"
+
+
+def patch_package_control(m):
+    current = "%d.%d" % sys.version_info[:2]
+    sys_path = importlib.import_module(m.__name__.rpartition(".")[0] + ".sys_path")
+    if current in sys_path.lib_paths():
+        return
+    folder = os.path.join(sys_path.data_path(), "Lib", "python" + current.replace(".", ""))
+    sys_path.lib_paths = lambda: {current: folder}
+    m.BUILTIN_LIBRARIES.setdefault(current, {"enum", "pathlib", "typing"})
+    start = m.Library.__init__
+    m.Library.__init__ = lambda self, name, python_version: start(self, name, current)
+    wheel = m.distinfo.DistInfoDir.generate_wheel
+    m.distinfo.DistInfoDir.generate_wheel = staticmethod(lambda _, specific: wheel("3.13", specific))

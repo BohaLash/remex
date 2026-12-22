@@ -30,7 +30,19 @@ const FILES: &[(&str, &str)] = &[
     ("sublime_plugin.py", include_str!("../python/sublime_plugin.py")),
     ("sublime_api.py", include_str!("../python/sublime_api.py")),
     ("sublime_types.py", include_str!("../python/sublime_types.py")),
+    ("remex_older.py", include_str!("../python/remex_older.py")),
     ("libraries/certifi.py", include_str!("../python/libraries/certifi.py")),
+    ("libraries/cgi.py", include_str!("../python/libraries/cgi.py")),
+    ("libraries/imghdr.py", include_str!("../python/libraries/imghdr.py")),
+    ("libraries/imp.py", include_str!("../python/libraries/imp.py")),
+    ("libraries/pipes.py", include_str!("../python/libraries/pipes.py")),
+    ("libraries/distutils/__init__.py", include_str!("../python/libraries/distutils/__init__.py")),
+    ("libraries/distutils/dir_util.py", include_str!("../python/libraries/distutils/dir_util.py")),
+    ("libraries/distutils/errors.py", include_str!("../python/libraries/distutils/errors.py")),
+    ("libraries/distutils/file_util.py", include_str!("../python/libraries/distutils/file_util.py")),
+    ("libraries/distutils/spawn.py", include_str!("../python/libraries/distutils/spawn.py")),
+    ("libraries/distutils/util.py", include_str!("../python/libraries/distutils/util.py")),
+    ("libraries/distutils/version.py", include_str!("../python/libraries/distutils/version.py")),
     ("fallback/package_control/__init__.py", include_str!("../python/fallback/package_control/__init__.py")),
     ("fallback/package_control/events.py", include_str!("../python/fallback/package_control/events.py")),
     ("Default/__init__.py", include_str!("../python/Default/__init__.py")),
@@ -44,8 +56,12 @@ const FILES: &[(&str, &str)] = &[
     ("Default/sort.py", include_str!("../python/Default/sort.py")),
 ];
 
-/// The editor does not wait longer for a plugin.
-const PATIENCE: Duration = Duration::from_secs(5);
+/// How long the editor waits for a plugin: for answers it needs while someone
+/// types, for commands, and before it saves or closes something.
+const PATIENCE: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(3)];
+
+/// Python is started again when it crashes, but only so often in this time.
+const CRASHES: (usize, Duration) = (3, Duration::from_secs(60));
 
 /// What plugins may be told about a changed text at once.
 const MAX_CHANGES: usize = 1000;
@@ -60,6 +76,34 @@ struct Process {
     messages: Receiver<Value>,
     /// The main thread is taking messages right now, so it needs no wakeup.
     waiting: Arc<AtomicBool>,
+}
+
+/// Python still works on something that the editor no longer waits for.
+struct Busy {
+    request: i64,
+    /// The view of the command that runs, and the state of its text.
+    text: Option<(ViewId, u64)>,
+}
+
+/// Passes on what is for one process, and not for those after it.
+struct Link {
+    host: Weak<Host>,
+    process: u64,
+}
+
+impl Callbacks for Link {
+    fn call(&self, app: &mut App, id: i64, args: Vec<Value>) {
+        if let Some(h) = self.host.upgrade().filter(|h| h.number.get() == self.process) {
+            h.request(app, &["callback".into(), id.into(), args.into()]);
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Mark {
+    Regions,
+    Phantoms,
+    Status,
 }
 
 struct Plugin {
@@ -80,6 +124,14 @@ pub struct Host {
     next: Cell<i64>,
     /// Dialogs that plugins wait for. The editor must not wait meanwhile.
     dialogs: Cell<usize>,
+    busy: RefCell<Option<Busy>>,
+    /// Counts the processes.
+    number: Cell<u64>,
+    crashes: RefCell<Vec<Instant>>,
+    /// What was asked for last.
+    last: RefCell<String>,
+    /// What plugins have put into views, by its key. It goes with them.
+    marks: RefCell<HashSet<(Mark, ViewId, String)>>,
     me: Weak<Host>,
 }
 
@@ -88,7 +140,8 @@ pub fn python(app: &App) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("REMEX_PYTHON") {
         return Some(p.into());
     }
-    let p = install::folder(app).join("python/bin/python3");
+    let own = app.prefs.global().str("legacy_python").filter(|p| !p.is_empty()).map(PathBuf::from);
+    let p = own.unwrap_or_else(|| install::folder(app).join("python/bin/python3"));
     p.is_file().then_some(p)
 }
 
@@ -159,7 +212,7 @@ fn program(app: &App) -> std::io::Result<PathBuf> {
         }
     }
     // Package Control wants to see which versions of Python there are.
-    std::fs::write(folder.join("plugin_host-3.8"), "")?;
+    std::fs::write(folder.join("plugin_host-3.14"), "")?;
     #[cfg(unix)]
     {
         let tools = root.join("SharedSupport/bin");
@@ -181,6 +234,11 @@ pub fn install(app: &mut App) -> Rc<Host> {
         done: RefCell::default(),
         next: Cell::new(0),
         dialogs: Cell::new(0),
+        busy: RefCell::new(None),
+        number: Cell::new(0),
+        crashes: RefCell::default(),
+        last: RefCell::default(),
+        marks: RefCell::default(),
         me: me.clone(),
     });
     HOST.set(Rc::downgrade(&host));
@@ -196,10 +254,7 @@ impl Host {
         if names.is_empty() || self.process.borrow().is_some() {
             return;
         }
-        let count = match names.len() {
-            1 => "1 legacy plugin".to_owned(),
-            n => format!("{n} legacy plugins"),
-        };
+        let count = count(names.len());
         let own = self.python.borrow().clone();
         let Some(python) = own.or_else(|| python(app)) else {
             app.log(format!(
@@ -214,6 +269,11 @@ impl Host {
         if let Err(e) = self.launch(app, &python) {
             return app.log(format!("legacy plugins cannot start: {e}"));
         }
+        if install::is_old(app) {
+            app.log(
+                "Legacy plugins run in an older Python. Run “Legacy Plugins: Install Support” to update it.",
+            );
+        }
         app.plugins.status = Some(count);
         app.redraw = true;
         self.note(&["load".into(), strings(modules(app))]);
@@ -221,7 +281,7 @@ impl Host {
 
     fn launch(&self, app: &App, python: &Path) -> std::io::Result<()> {
         let folder = install::folder(app).join("host");
-        for part in ["Default", "fallback/package_control", "libraries"] {
+        for part in ["Default", "fallback/package_control", "libraries/distutils"] {
             std::fs::create_dir_all(folder.join(part))?;
         }
         for (name, text) in FILES {
@@ -232,7 +292,7 @@ impl Host {
         }
         let paths = &app.prefs.paths;
         // Package Control puts libraries there.
-        std::fs::create_dir_all(paths.root.join("Lib/python38"))?;
+        std::fs::create_dir_all(paths.root.join("Lib/python314"))?;
         let mut command = Command::new(python);
         command
             .arg("-u")
@@ -253,6 +313,8 @@ impl Host {
         let (tx, messages) = channel();
         let waiting = Arc::new(AtomicBool::new(false));
         let (busy, handle) = (waiting.clone(), app.handle());
+        let number = self.number.get() + 1;
+        self.number.set(number);
         std::thread::spawn(move || {
             read(BufReader::new(output), &tx, || {
                 if !busy.load(Ordering::SeqCst) {
@@ -260,22 +322,70 @@ impl Host {
                 }
             });
             drop(tx);
-            handle.post(|app| with_host(|h| h.ended(app)));
+            handle.post(move |app| with_host(|h| h.ended(app, number)));
         });
         *self.process.borrow_mut() = Some(Process { child, input, messages, waiting });
         Ok(())
     }
 
-    /// Python has stopped by itself.
-    fn ended(&self, app: &mut App) {
-        if self.process.borrow().is_some() {
-            self.stop();
+    /// Python has stopped. If it did so by itself, it starts again.
+    fn ended(&self, app: &mut App, number: u64) {
+        if self.process.borrow().is_none() || self.number.get() != number {
+            return;
+        }
+        self.stop(app);
+        let mut crashes = self.crashes.take();
+        crashes.retain(|c| c.elapsed() < CRASHES.1);
+        crashes.push(Instant::now());
+        let often = crashes.len() >= CRASHES.0;
+        self.crashes.replace(crashes);
+        let last = self.last.borrow().clone();
+        if often {
             app.plugins.status = Some("legacy plugins stopped".into());
-            app.log("the process of legacy plugins ended. Run “Legacy Plugins: Restart” to start it again.");
+            app.log(format!(
+                "the process of legacy plugins keeps ending, last after “{last}”. Run “Legacy Plugins: \
+                 Restart” to start it again."
+            ));
+        } else {
+            app.log(format!("the process of legacy plugins ended after “{last}”, and starts again"));
+            self.start(app);
+        }
+        app.redraw = true;
+    }
+
+    /// Removes what plugins have put into views, as nobody would later.
+    fn clean(&self, app: &mut App) {
+        for (mark, v, key) in self.marks.take() {
+            if !app.views.contains_key(&v) {
+                continue;
+            }
+            let rope = app.rope(v);
+            let view = app.view_mut(v);
+            match mark {
+                Mark::Regions => drop(view.regions.remove(&key)),
+                Mark::Phantoms => view.set_phantoms(&rope, &key, vec![]),
+                Mark::Status => drop(view.status.remove(&key)),
+            }
+            app.redraw = true;
         }
     }
 
-    pub fn stop(&self) {
+    /// Remembers what a plugin puts into a view.
+    fn mark(&self, name: &str, args: &[Value]) {
+        let mark = match name {
+            "view.add_regions" => Mark::Regions,
+            "view.set_phantoms" => Mark::Phantoms,
+            "view.set_status" => Mark::Status,
+            _ => return,
+        };
+        if let [Value::Int(v), Value::Str(key), ..] = args {
+            self.marks.borrow_mut().insert((mark, ViewId(*v as u64), key.clone()));
+        }
+    }
+
+    pub fn stop(&self, app: &mut App) {
+        self.clean(app);
+        self.busy.replace(None);
         self.commands.borrow_mut().clear();
         self.events.borrow_mut().clear();
         self.loaded.borrow_mut().clear();
@@ -324,11 +434,21 @@ impl Host {
 
     /// Asks for something and does what the plugin wants until it is done.
     fn request(&self, app: &mut App, what: &[Value]) -> Option<Value> {
-        if self.dialogs.get() > 0 {
-            // The plugin is busy with a dialog, and will do this afterwards.
-            self.note(what);
+        let kind = what.first().and_then(Value::as_str).unwrap_or("");
+        let name = what.get(1).and_then(Value::as_str).unwrap_or(kind).to_owned();
+        if self.dialogs.get() > 0 || self.busy.borrow().is_some() {
+            // Python will do this later. An answer would be of no use then.
+            if matches!(kind, "run" | "callback" | "event") {
+                self.note(what);
+            }
             return None;
         }
+        let patience = match kind {
+            "run" | "callback" => PATIENCE[1],
+            "event" => PATIENCE[2],
+            _ => PATIENCE[0],
+        };
+        self.last.replace(name.clone());
         let me = self.next.get() + 1;
         self.next.set(me);
         if !self.send(["q".into(), me.into()].into_iter().chain(what.iter().cloned()).collect()) {
@@ -344,20 +464,27 @@ impl Host {
             if self.dialogs.get() > 0 {
                 break None;
             }
+            let left = patience.saturating_sub(begin.elapsed());
+            if left.is_zero() {
+                app.log(format!("a legacy plugin takes too long ({name}), so the editor goes on without it"));
+                app.plugins.status = Some("legacy plugins are busy".into());
+                app.redraw = true;
+                let view = match kind {
+                    "run" => what.get(3).and_then(Value::as_i64).map(|v| ViewId(v as u64)),
+                    _ => None,
+                };
+                let text = view.filter(|v| app.views.contains_key(v));
+                let text = text.map(|v| (v, app.buffer(v).change_count));
+                self.busy.replace(Some(Busy { request: me, text }));
+                break None;
+            }
             let next = match &*self.process.borrow() {
-                Some(p) => p.messages.recv_timeout(Duration::from_millis(500)),
+                Some(p) => p.messages.recv_timeout(left),
                 None => break None,
             };
             match next {
                 Ok(m) => self.handle(app, m),
                 Err(RecvTimeoutError::Disconnected) => break None,
-                Err(RecvTimeoutError::Timeout) if begin.elapsed() > PATIENCE => {
-                    let name = what.get(1).and_then(Value::as_str).unwrap_or("");
-                    app.log(format!(
-                        "a legacy plugin takes too long ({name}), so the editor goes on without it"
-                    ));
-                    break None;
-                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
         };
@@ -392,12 +519,16 @@ impl Host {
                     self.send(vec!["r".into(), id.into(), path.display().to_string().into()]);
                     return;
                 }
-                let back: Rc<dyn Callbacks> = self.me.upgrade().expect("it runs");
-                let reply = match api::call(app, &back, name, args) {
+                let reply = match self.api(app, name, args) {
                     Ok(v) => vec!["r".into(), id.into(), v],
                     Err(e) => vec!["e".into(), id.into(), e.into()],
                 };
                 self.send(reply);
+            }
+            Some("d") if self.busy.borrow().as_ref().is_some_and(|b| b.request == id) => {
+                self.busy.replace(None);
+                app.plugins.status = Some(count(packages(app).len()));
+                app.redraw = true;
             }
             Some("d") => {
                 self.done.borrow_mut().insert(id, m.get(2).cloned().unwrap_or_default());
@@ -405,6 +536,34 @@ impl Host {
             Some("x") => self.told(app, &m[1..]),
             _ => {}
         }
+    }
+
+    /// The state of the text that a slow command works on, as it left it.
+    fn text_of_busy(&self, app: &App) -> Option<(ViewId, bool)> {
+        let (v, count) = self.busy.borrow().as_ref()?.text?;
+        app.views.contains_key(&v).then(|| (v, app.buffer(v).change_count == count))
+    }
+
+    /// Calls the API for a plugin. A command that takes long must not change
+    /// a text that someone else has changed meanwhile: its positions are wrong.
+    fn api(&self, app: &mut App, name: &str, args: &[Value]) -> Result<Value, String> {
+        let text = self.text_of_busy(app);
+        if let Some((v, false)) = text
+            && matches!(name, "view.insert" | "view.replace" | "view.erase")
+            && args.first().and_then(Value::as_i64) == Some(v.0 as i64)
+        {
+            return Err("the text has changed since the command began".to_owned());
+        }
+        self.mark(name, args);
+        let back: Rc<dyn Callbacks> = Rc::new(Link { host: self.me.clone(), process: self.number.get() });
+        let result = api::call(app, &back, name, args);
+        if let Some((v, true)) = text
+            && app.views.contains_key(&v)
+            && let Some(Busy { text, .. }) = self.busy.borrow_mut().as_mut()
+        {
+            *text = Some((v, app.buffer(v).change_count));
+        }
+        result
     }
 
     /// A plugin waits for the answer, but the editor does not.
@@ -459,7 +618,8 @@ impl Host {
     }
 
     fn restart(&self, app: &mut App) {
-        self.stop();
+        self.stop(app);
+        self.crashes.take();
         app.plugins.status = None;
         self.start(app);
     }
@@ -482,6 +642,13 @@ fn with_host(f: impl FnOnce(&Host)) {
     }
 }
 
+fn count(plugins: usize) -> String {
+    match plugins {
+        1 => "1 legacy plugin".to_owned(),
+        n => format!("{n} legacy plugins"),
+    }
+}
+
 fn strings(list: impl IntoIterator<Item = String>) -> Value {
     Value::Array(list.into_iter().map(Value::Str).collect())
 }
@@ -492,12 +659,6 @@ fn view_id(v: Option<ViewId>) -> Value {
 
 fn window_id(w: Option<WindowId>) -> Value {
     w.map(|w| w.0 as i64).into()
-}
-
-impl Callbacks for Host {
-    fn call(&self, app: &mut App, id: i64, args: Vec<Value>) {
-        self.request(app, &["callback".into(), id.into(), args.into()]);
-    }
 }
 
 impl PluginHost for Host {
@@ -516,7 +677,7 @@ impl PluginHost for Host {
                 return true;
             }
             "remove_legacy_plugins" => {
-                self.stop();
+                self.stop(app);
                 install::remove(app);
                 return true;
             }

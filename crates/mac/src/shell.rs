@@ -303,8 +303,14 @@ pub fn run(o: Options) {
 fn register_defaults() {
     // Holding a key repeats it instead of showing accents.
     let no = NSNumber::new_bool(false);
-    let keys = [ns_string!("ApplePressAndHoldEnabled"), ns_string!("NSAutomaticWindowAnimationsEnabled")];
-    let d = NSDictionary::from_slices(&keys, &[no.as_ref(), no.as_ref()]);
+    // The session has the windows. The system would bring back dialogs, too,
+    // also after a crash.
+    let keys = [
+        ns_string!("ApplePressAndHoldEnabled"),
+        ns_string!("NSAutomaticWindowAnimationsEnabled"),
+        ns_string!("ApplePersistence"),
+    ];
+    let d = NSDictionary::from_slices(&keys, &[no.as_ref(); 3]);
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&d) };
 }
 
@@ -918,6 +924,7 @@ fn choose_font(mtm: MainThreadMarker, name: &str, size: Option<f64>, done: FontD
         fonts.setAction(sel!(fontChosen:));
     }
     let Some(panel) = fonts.fontPanel(true) else { return };
+    panel.setRestorable(false);
     // Safety: the same.
     unsafe {
         let center = NSNotificationCenter::defaultCenter();

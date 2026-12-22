@@ -99,6 +99,7 @@
 	{ "caption": "Build", "command": "build" },
 	{ "caption": "Build With…", "command": "build", "args": {"select": true} },
 	{ "caption": "Build: Cancel", "command": "cancel_build" },
+	{ "caption": "Import from Sublime Text", "command": "import_from_sublime_text" },
 	{ "caption": "Legacy Plugins: Install Support", "command": "install_legacy_plugins" },
 	{ "caption": "Legacy Plugins: Remove Support", "command": "remove_legacy_plugins" },
 	{ "caption": "Legacy Plugins: Restart", "command": "restart_legacy_plugins" },

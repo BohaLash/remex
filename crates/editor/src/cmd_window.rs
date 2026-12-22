@@ -85,6 +85,7 @@ pub const NAMES: &[&str] = &[
     "hide_panel",
     "hide_popup",
     "history",
+    "import_from_sublime_text",
     "increase_font_size",
     "jump_back",
     "jump_forward",
@@ -324,6 +325,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
                 open_resource(app, w, path.strip_prefix("res://").unwrap_or(path));
             }
         }
+        "import_from_sublime_text" => crate::import::ask(app, w, args),
         "edit_settings" => edit_settings(app, w, args),
         "prompt_open" | "prompt_open_file" | "prompt_open_folder" | "prompt_add_folder" => {
             let (add, folders) = (name == "prompt_add_folder", name != "prompt_open_file");

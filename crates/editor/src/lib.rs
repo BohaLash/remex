@@ -23,6 +23,7 @@ pub mod find;
 pub mod fuzzy;
 pub mod highlight;
 pub mod ime;
+mod import;
 pub mod keymap;
 pub mod layout;
 pub mod metadata;

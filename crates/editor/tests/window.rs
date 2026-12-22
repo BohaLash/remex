@@ -1,10 +1,11 @@
 mod common;
 use common::{Test, app_in};
-use remex_config::{Value, json};
+use remex_config::{Value, json, map};
 use remex_editor::cmd_diff;
 use remex_editor::files::OpenFlags;
 use remex_editor::window::Focus;
 use remex_editor::{Effect, Region};
+use std::path::Path;
 
 #[test]
 fn files_are_saved_and_reloaded() {
@@ -294,8 +295,9 @@ fn side_bar_follows_keys() {
 #[test]
 fn bundled_commands_exist() {
     let t = Test::new("commands");
-    let source: String = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))
-        .unwrap()
+    let source: String = ["src", "../legacy/src"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap())
         .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
         .collect();
     fn visit(v: &Value, missing: &mut Vec<String>, source: &str) {
@@ -422,4 +424,43 @@ fn saves_huge_files_in_the_background() {
     // Undoing the later change leads back to what was saved.
     t.app.run("undo", &Value::Null);
     assert!(!t.app.buffer(v).is_dirty());
+}
+
+/// New files are activated, which plugins count on.
+#[test]
+fn opened_files_are_activated() {
+    use remex_editor::plugin::{Event, PluginHost};
+    #[derive(Default)]
+    struct Log(std::cell::RefCell<Vec<&'static str>>);
+    impl PluginHost for Log {
+        fn event(&self, _: &mut remex_editor::App, event: &Event) {
+            self.0.borrow_mut().push(event.name());
+        }
+    }
+    let mut t = Test::new("activated");
+    let log = std::rc::Rc::new(Log::default());
+    t.app.plugins.hosts.push(log.clone());
+    let (a, b) = (t.file("a.txt", "a"), t.file("b.txt", "b"));
+    t.app.open_file(t.w, &a, Default::default());
+    t.app.open_file(t.w, &b, Default::default());
+    let tabs = |e: &&&str| ["on_activated", "on_deactivated"].contains(*e);
+    let seen: Vec<&str> = log.0.borrow().iter().filter(tabs).copied().collect();
+    assert_eq!(seen, ["on_activated", "on_deactivated", "on_activated"]);
+}
+
+#[test]
+fn import_keeps_what_is_there() {
+    let mut t = Test::new("import");
+    t.file("st/Packages/User/Preferences.sublime-settings", "{\"tab_size\": 3}");
+    t.file("st/Packages/User/mine.sublime-snippet", "theirs");
+    t.file("st/Installed Packages/Some.sublime-package", "zip");
+    let mine = t.file("Packages/User/mine.sublime-snippet", "mine");
+    let args = map! { "folder" => t.home.join("st").display().to_string() };
+    t.app.run("import_from_sublime_text", &args.into());
+    let ask = t.app.effects.iter().position(|e| matches!(e, Effect::Ask(..))).unwrap();
+    let Effect::Ask(_, _, done) = t.app.effects.remove(ask) else { unreachable!() };
+    done(&mut t.app, 0);
+    assert!(t.until(|app| app.prefs.global().int("tab_size", 4) == 3));
+    assert_eq!(std::fs::read_to_string(mine).unwrap(), "mine");
+    assert!(t.home.join("Installed Packages/Some.sublime-package").is_file());
 }

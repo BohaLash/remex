@@ -341,7 +341,16 @@
 		{ "caption": "Key Bindings…", "command": "edit_settings", "args": {"base_file": "${packages}/Default/Default.sublime-keymap", "user_file": "${packages}/User/Default (${platform}).sublime-keymap", "default": "[\n\t$0\n]\n"} },
 		{ "caption": "-" },
 		{ "caption": "Select Color Scheme…", "command": "select_color_scheme" },
-		{ "caption": "Select Theme…", "command": "select_theme" }
+		{ "caption": "Select Theme…", "command": "select_theme" },
+		{ "caption": "-" },
+		{ "caption": "Import from Sublime Text…", "command": "import_from_sublime_text" },
+		{ "caption": "Legacy Plugins", "id": "legacy_plugins", "children": [
+			{ "caption": "Install Support…", "command": "install_legacy_plugins" },
+			{ "caption": "Remove Support", "command": "remove_legacy_plugins" },
+			{ "caption": "-" },
+			{ "caption": "List", "command": "list_legacy_plugins" },
+			{ "caption": "Restart", "command": "restart_legacy_plugins" }
+		] }
 	] },
 	{ "caption": "Help", "id": "help", "children": [
 

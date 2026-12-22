@@ -38,12 +38,12 @@ From a key to the first change on the screen:
 | Type a letter | **23 to 28 ms** | 36 to 42 ms | 32 to 36 ms |
 | … until the minimap shows it as well | **27 ms** | 50 ms | 61 to 74 ms |
 | Move the caret down | **23 ms** | 29 ms | 35 ms |
-| Page Down | 28 ms | **23 ms** | 32 ms |
-| Command palette | **26 ms** | 37 ms | 46 ms |
-| Goto Anything, or the file finder | **25 ms** | 28 ms | 47 ms |
+| Page Down | **27 ms** | 32 ms | 32 ms |
+| Command palette | **15 ms** | 40 ms | 34 ms |
+| Goto Anything, or the file finder | **14 ms** | 29 ms | 47 ms |
 | Find | 26 ms | 37 ms | 30 ms |
-| New tab | 24 ms | **14 ms** | 56 ms |
-| Next tab | **20 ms** | not measured | 40 ms |
+| New tab | **18 ms** | 40 ms | 50 ms |
+| Next tab | **12 ms** | 49 ms | 40 ms |
 
 Measured on a MacBook Air with an M1, 8 GB of memory and a display with 60 Hz,
 macOS 26, December 2026, while Spotlight and the analysis of photos kept about
@@ -60,7 +60,7 @@ settings; Zed ran without language servers and AI. How to read this:
   launch after a restart of the computer were not measured.
 - *Memory* is what the Activity Monitor shows, with all child processes, one or
   two seconds after the launch.
-- The times of keys are medians of 8 to 24 presses. Differences of a few
+- The times of keys are medians of 7 to 24 presses. Differences of a few
   milliseconds, as for Find, mean nothing. The minimap of Zed is off by default,
   as in the other rows; with it the first change comes after 33 to 55 ms, and
   without it the last one after 57 ms. Smooth scrolling after Page Down ends
@@ -70,8 +70,9 @@ settings; Zed ran without language servers and AI. How to read this:
 - To start and open a Rust file with 60,000 lines, with all of its colors, takes
   0.44 s of processor time in Remex, 1.0 s in Sublime Text and 1.4 s in Zed. For
   one with 1,300 lines it is 0.21 s, 0.61 s and 0.86 s.
-- Typing and processor time were measured later than the rest, with little else
-  running.
+- All keys but ↓ and Find, and processor time, were measured later than the rest,
+  with little else running; so was Zed, but for Next tab. The first shortcut
+  after a launch takes Remex about 47 ms.
 
 `cargo run --release -p remex-mac --example startup -- PROGRAM FILE` measures
 launch time and memory of any editor.

@@ -25,6 +25,15 @@ pub fn may_be_in_menu(e: &NSEvent) -> bool {
     flags.intersects(Flags::Command | Flags::Control) || flags.contains(Flags::Function) && !named
 }
 
+/// Is this a shortcut that no menu of the system has? Without the key map
+/// there are only those to hide and quit the application.
+pub fn is_for_key_map(e: &NSEvent) -> bool {
+    let flags = e.modifierFlags();
+    let key = e.charactersIgnoringModifiers().map(|s| s.to_string().to_lowercase());
+    let system = flags.contains(Flags::Command) && key.is_some_and(|k| k == "q" || k == "h");
+    flags.intersects(Flags::Command | Flags::Control) && !system
+}
+
 /// Names of keys that do not stand for a character.
 fn special(c: char) -> Option<String> {
     Some(

@@ -442,20 +442,26 @@ impl Highlighter {
         })
     }
 
-    /// Returns whether the result was still of use.
+    /// Returns whether anything became known by the result.
     pub fn apply(&mut self, result: JobResult) -> bool {
         if result.version != self.version {
             return false;
         }
+        let mut news = false;
         for (i, parsed) in result.done.into_iter().enumerate() {
             let i = result.chunk + i;
+            // What is on the screen was often parsed for a frame meanwhile.
+            if !self.chunks[i].dirty {
+                continue;
+            }
+            news = true;
             // `finish` compares with the state the chunk had before.
             self.finish(i, parsed);
             if !Arc::ptr_eq(&result.meta, &self.meta) {
                 self.chunks[i].symbols = None;
             }
         }
-        true
+        news
     }
 
     /// Spans of a line, or `None` if it was not parsed yet. A span ends at a

@@ -4,9 +4,7 @@ use crate::keys;
 use crate::shell::{self, Shell};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
-};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
     NSPasteboardTypeFileURL, NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
@@ -31,8 +29,10 @@ pub struct Ivars {
     pub link: RefCell<Option<Retained<CADisplayLink>>>,
     /// A key that an input method got first and may give back.
     offered: RefCell<Option<Retained<NSEvent>>>,
-    /// Movement of mouse wheels that is too small to scroll by.
+    /// The next key press was tried as a shortcut already.
     swallow_key: Cell<bool>,
+    /// The next shortcut was offered to the key map before the menus.
+    tried: Cell<bool>,
 }
 
 define_class!(
@@ -190,16 +190,7 @@ define_class!(
 
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, e: &NSEvent) -> objc2::runtime::Bool {
-            let key_window = self.window().is_some_and(|w| w.isKeyWindow());
-            let p = keys::press(e);
-            if !key_window || p.key.mods & (mods::SUPER | mods::CTRL) == 0 || self.is_composing() {
-                return false.into();
-            }
-            shell::with(|s| s.pressed = true);
-            let done = self.key(&p);
-            // The same event comes again as a normal key press.
-            self.ivars().swallow_key.set(!done && p.key.mods & mods::SUPER == 0);
-            done.into()
+            (!self.ivars().tried.take() && self.shortcut(e)).into()
         }
 
         #[unsafe(method(keyDown:))]
@@ -404,7 +395,11 @@ fn plain(text: &AnyObject) -> String {
 
 /// Is this a window with text to edit, and not a dialog of the system?
 pub fn is_editor(w: &NSWindow) -> bool {
-    w.contentView().is_some_and(|v| v.isKindOfClass(RemexView::class()))
+    of_window(w).is_some()
+}
+
+pub fn of_window(w: &NSWindow) -> Option<Retained<RemexView>> {
+    w.contentView()?.downcast().ok()
 }
 
 impl RemexView {
@@ -420,6 +415,7 @@ impl RemexView {
             link: RefCell::default(),
             offered: RefCell::default(),
             swallow_key: Cell::new(false),
+            tried: Cell::new(false),
         };
         let this = RemexView::alloc(mtm).set_ivars(ivars);
         let this: Retained<RemexView> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -503,6 +499,27 @@ impl RemexView {
             Cursor::ResizeV => NSCursor::resizeUpDownCursor(),
         };
         c.set();
+    }
+
+    fn shortcut(&self, e: &NSEvent) -> bool {
+        let key_window = self.window().is_some_and(|w| w.isKeyWindow());
+        let p = keys::press(e);
+        if !key_window || p.key.mods & (mods::SUPER | mods::CTRL) == 0 || self.is_composing() {
+            return false;
+        }
+        shell::with(|s| s.pressed = true);
+        let done = self.key(&p);
+        // The same event comes again as a normal key press.
+        self.ivars().swallow_key.set(!done && p.key.mods & mods::SUPER == 0);
+        done
+    }
+
+    /// Runs a shortcut before the system looks for it in the menus. Returns
+    /// whether there was one.
+    pub fn shortcut_first(&self, e: &NSEvent) -> bool {
+        let done = keys::is_for_key_map(e) && self.shortcut(e);
+        self.ivars().tried.set(!done && keys::is_for_key_map(e));
+        done
     }
 
     fn key(&self, p: &remex_editor::context::KeyPress) -> bool {

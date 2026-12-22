@@ -311,20 +311,21 @@ pub fn run(o: Options) {
     ns.run();
 }
 
-/// Gives plain keys directly to editor windows. The system would look for them
-/// in all menus first, and make its own menus for that at the first key.
+/// Gives keys directly to editor windows. The system would look for them in all
+/// menus first, and make its own menus for that at the first key.
 fn send_keys_directly(mtm: MainThreadMarker) {
     let handler = RcBlock::new(move |e: NonNull<NSEvent>| -> *mut NSEvent {
         // Safety: the event lives as long as this call.
         let event = unsafe { e.as_ref() };
         let window = event.window(mtm).filter(|w| w.isKeyWindow() && w.attachedSheet().is_none());
-        match window.filter(|w| view::is_editor(w)) {
-            Some(w) if !keys::may_be_in_menu(event) => {
-                w.sendEvent(event);
-                null_mut()
-            }
-            _ => e.as_ptr(),
+        let Some((w, view)) = window.and_then(|w| Some((w.clone(), view::of_window(&w)?))) else {
+            return e.as_ptr();
+        };
+        if !keys::may_be_in_menu(event) {
+            w.sendEvent(event);
+            return null_mut();
         }
+        if view.shortcut_first(event) { null_mut() } else { e.as_ptr() }
     });
     // Safety: the handler returns the event it got, or nothing.
     let monitor =

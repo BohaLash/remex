@@ -181,3 +181,15 @@ fn errors_and_changes() {
     let problem = t.app.console.last().unwrap();
     assert!(problem.contains("Packages/Tool/tool.lua:3") && problem.contains("traceback"), "{problem}");
 }
+
+/// The example of the guide does what it says.
+#[test]
+fn guide() {
+    let guide = include_str!("../../../docs/plugins.md");
+    let code = guide.split("```lua\n").nth(1).and_then(|s| s.split("```").next()).unwrap();
+    let mut t = with("lua-guide", code);
+    assert!(t.app.console.is_empty(), "{:?}", t.app.console);
+    let v = t.open("", "«one» two");
+    run(&mut t, "shout", "{}");
+    assert_eq!(t.app.text(v), "ONE! two");
+}

@@ -55,6 +55,14 @@ impl App {
 
     /// Something happened to these files or folders.
     pub fn files_changed(&mut self, paths: &[PathBuf]) {
+        // Changes come with real paths, which differ for folders behind a link.
+        let links: Vec<_> = (self.watched().into_iter())
+            .filter_map(|d| Some((d.canonicalize().ok()?, d)))
+            .filter(|(real, d)| real != d)
+            .collect();
+        let linked =
+            |p: &PathBuf| links.iter().find_map(|(real, d)| Some(d.join(p.strip_prefix(real).ok()?)));
+        let paths = &paths.iter().map(|p| linked(p).unwrap_or_else(|| p.clone())).collect::<Vec<_>>()[..];
         let changed: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
         let near = |p: &Path| changed.contains(p) || p.parent().is_some_and(|d| changed.contains(d));
         let open: Vec<_> = (self.views.iter())

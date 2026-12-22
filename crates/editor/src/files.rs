@@ -681,7 +681,15 @@ impl App {
         }
         let selection = self.view(view).selection.clone();
         self.buffer_mut(view).begin("revert", &Value::Null, &selection);
-        self.edit(view, &[(prefix..a.len() - suffix, b[prefix..len - suffix].to_vec())]);
+        let end = a.len() - suffix;
+        self.edit(view, &[(prefix..end, b[prefix..len - suffix].to_vec())]);
+        // Carets in front of the new text stay there.
+        let to = |p: usize| match p {
+            p if p <= prefix => p,
+            p if p >= end => p + len - a.len(),
+            p => new.rope.floor_char(p.min(len - suffix)),
+        };
+        self.select(view, selection.iter().map(|r| Region::new(to(r.a), to(r.b))).collect());
         let selection = self.view(view).selection.clone();
         let buffer = self.buffer_mut(view);
         buffer.end(&selection);

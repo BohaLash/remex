@@ -368,6 +368,26 @@ fn follows_changes_on_disk() {
 }
 
 #[test]
+#[cfg(unix)]
+fn changes_behind_links_keep_the_caret() {
+    let mut t = Test::new("links");
+    let real = t.file("real/a.txt", "one\nx").canonicalize().unwrap();
+    let link = t.home.join("link");
+    std::os::unix::fs::symlink(real.parent().unwrap(), &link).unwrap();
+    t.app.open_paths(t.w, &[link.clone(), link.join("a.txt")], true);
+    t.settle();
+    let v = t.app.focused_view().unwrap();
+    t.app.select(v, vec![Region::caret(0), Region::caret(5)]);
+    std::fs::write(&real, "two, longer\nx").unwrap();
+    let new = real.with_file_name("b.txt");
+    std::fs::write(&new, "").unwrap();
+    t.app.files_changed(&[real, new]);
+    t.settle();
+    t.expect("|two, longer\nx|");
+    assert_eq!(t.app.window(t.w).unwrap().side_bar.rows().len(), 3);
+}
+
+#[test]
 fn asks_before_losing_huge_changes() {
     let mut t = Test::new("lost");
     std::fs::write(

@@ -1,0 +1,179 @@
+# Sublime Text packages
+
+## What works as it is
+
+These files are read by Remex itself, without Python and at full speed. They go
+to the same places as in Sublime Text: `Packages/<Name>`, `Packages/User` for
+your own, and `Installed Packages/<Name>.sublime-package`.
+
+| Files | |
+|---|---|
+| `.sublime-syntax`, `.tmLanguage` | Syntaxes, also with `extends`, `embed` and `branch` |
+| `.sublime-color-scheme`, `.tmTheme` | Color schemes |
+| `.sublime-theme` | Themes, with their images |
+| `.sublime-settings` | Settings, also by platform and syntax |
+| `.sublime-keymap`, `.sublime-mousemap` | Keys and mouse buttons, with their contexts |
+| `.sublime-commands`, `.sublime-menu` | The command palette and menus |
+| `.sublime-snippet`, `.tmSnippet`, `.sublime-completions` | Snippets and completions |
+| `.sublime-build`, `.sublime-macro` | Build systems and macros |
+| `.tmPreferences` | Comments, indentation and symbols |
+| `.sublime-project` | Projects |
+
+**Preferences › Import from Sublime Text…** copies your packages and settings.
+It changes nothing in Sublime Text and overwrites nothing in Remex.
+
+## Legacy plugins
+
+Plugins in Python are called *legacy* in Remex. They need Python 3.8, which is
+**not part of the app**. **Preferences › Legacy Plugins › Install Support…**
+downloads it (17 MB, 55 MB on the disk) from
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone)
+and checks that it is the expected file. *Remove Support* deletes it again.
+
+> **Legacy plugins cost speed.** They run in a process of their own that uses
+> more memory. The window does not wait for them at launch, but they are ready
+> later than the rest. Whenever a plugin has to answer before the editor can go
+> on, as for a key with a condition of its own, you wait for it. After 5 seconds
+> the editor goes on without the answer. Without the support, or without such
+> plugins, nothing of this is there.
+
+For something new, or to replace a slow plugin, write it
+[in Lua](plugins.md).
+
+Install packages by hand, or put `Package Control.sublime-package` into
+`Installed Packages`: Package Control runs as a legacy plugin.
+
+### What differs
+
+The answers of the plugin API were compared with those of Sublime Text Build
+4215, with one plugin that asks both about 5000 questions. Nearly all are equal;
+most others are about places outside of the text. What is known to be
+missing or different:
+
+- Phantoms appear as plain text at the end of their line. `minihtml` works in
+  popups.
+- HTML and image sheets are only partly there.
+- `context_backtrace`, `indexed_references`, `set_reference_document` and
+  `workspace_file_name` do nothing or give an empty answer.
+- All plugins run in Python 3.8. What Python 3.3 had and 3.8 has not is added
+  for old plugins, as far as the ones below needed it.
+- Plugins with programs of their own for Windows only do not work elsewhere.
+
+## The 100 most popular packages
+
+The list follows the ranking of Package Control, from copies of its pages in the
+Internet Archive of June to August 2026. The tests ran in December 2026 on
+macOS, each package in an empty home folder.
+
+- **used**: tried on real files with its main commands, and the result was
+  looked at
+- **works**: all of its files are read without an error; there is no code in it
+- **loads**: all of its files are read, all of its plugins start, and those
+  commands that are enabled without further setup were run. The editor never
+  stopped. A command may still need a program, an account or a network that
+  the tests did not have, so this does not say that every feature works.
+
+All 159 files with plugins in 72 packages load, and 512 commands were run.
+
+| | Package | Made of | Result | |
+|--:|---|---|---|---|
+| 1 | Package Control | Python | used |  |
+| 2 | Emmet | Python | used |  |
+| 3 | SideBarEnhancements | Python | used |  |
+| 4 | BracketHighlighter | Python | used |  |
+| 5 | SublimeLinter | Python | used |  |
+| 6 | WakaTime | Python | loads | Downloads its own program |
+| 7 | SublimeCodeIntel | Python | loads |  |
+| 8 | Sass | Python | loads |  |
+| 9 | HTML5 | Python | used |  |
+| 10 | AutoFileName | Python | loads | Lists the root instead of the folder that was typed |
+| 11 | ChineseLocalizations | Python | loads |  |
+| 12 | Alignment | Python | used |  |
+| 13 | ColorPicker | Python | loads | Its window stops the editor for up to 5 seconds |
+| 14 | Material Theme | Python | loads |  |
+| 15 | HTML-CSS-JS Prettify | Python | loads |  |
+| 16 | Pretty JSON | Python | used |  |
+| 17 | A File Icon | Python | loads |  |
+| 18 | SFTP | Python | loads |  |
+| 19 | Color Highlighter | Python | loads |  |
+| 20 | Git | Python | loads |  |
+| 21 | DocBlockr | Python | used |  |
+| 22 | jQuery | configuration | works |  |
+| 23 | 1337 Color Scheme | configuration | works |  |
+| 24 | All Autocomplete | Python | used |  |
+| 25 | Emmet Css Snippets | configuration | works |  |
+| 26 | Anaconda | Python | used |  |
+| 27 | Terminal | Python | loads |  |
+| 28 | MarkdownPreview | Python | used |  |
+| 29 | Theme - Soda | configuration | works |  |
+| 30 | GitGutter | Python | used |  |
+| 31 | JsFormat | Python | used |  |
+| 32 | Babel | Python | loads |  |
+| 33 | HTMLBeautify | Python | used |  |
+| 34 | LiveReload | Python | loads |  |
+| 35 | AdvancedNewFile | Python | loads |  |
+| 36 | Less | Python | loads |  |
+| 37 | MarkdownEditing | Python | used |  |
+| 38 | JavaScript Completions | Python | loads | Some commands fail on their own data |
+| 39 | 10% Too Dull for My Tastes Color Scheme | configuration | works |  |
+| 40 | Python 3 | configuration | works |  |
+| 41 | TypeScript | Python | loads |  |
+| 42 | ayu | Python | loads |  |
+| 43 | Vue | configuration | works |  |
+| 44 | Indent XML | Python | used |  |
+| 45 | Theme - Spacegray | configuration | works |  |
+| 46 | CSS3 | Python | used |  |
+| 47 | View In Browser | Python | loads |  |
+| 48 | Autoprefixer | Python | loads |  |
+| 49 | 3024 Color Scheme | configuration | works |  |
+| 50 | Terminus | Python | used |  |
+| 51 | AngularJS | Python | loads |  |
+| 52 | Phpcs | Python | loads | Needs PHP |
+| 53 | Bootstrap 3 Snippets | configuration | works |  |
+| 54 | Seti_UI | configuration | works |  |
+| 55 | Colorsublime | Python | loads | Needs its web service |
+| 56 | Predawn | configuration | works |  |
+| 57 | Nodejs | Python | loads |  |
+| 58 | LaTeXTools | Python | used |  |
+| 59 | Compare Side-By-Side | Python | used |  |
+| 60 | PackageResourceViewer | Python | used |  |
+| 61 | CSScomb | Python | loads |  |
+| 62 | Markdown Extended | configuration | works |  |
+| 63 | FileDiffs | Python | used |  |
+| 64 | CodeFormatter | Python | used |  |
+| 65 | HTMLAttributes | configuration | works |  |
+| 66 | Theme - Afterglow | configuration | works |  |
+| 67 | Color Highlight | Python | used |  |
+| 68 | FileIcons | configuration | works |  |
+| 69 | CoffeeScript | Python | loads |  |
+| 70 | BlackBird-ColorScheme | configuration | works |  |
+| 71 | CTags | Python | loads |  |
+| 72 | Boxy Theme |  | not tested | Its repository is gone |
+| 73 | Agila Theme | Python | loads |  |
+| 74 | Emmet Style Reflector | Python | loads |  |
+| 75 | Theme - Flatland | configuration | works |  |
+| 76 | Bootstrap 4 Autocomplete | Python | used |  |
+| 77 | 1Self | Python | loads |  |
+| 78 | Javascript Beautify | Python | used |  |
+| 79 | Jade | configuration | works |  |
+| 80 | IMESupport | Python | loads | Only useful on Windows |
+| 81 | JSHint | Python | loads |  |
+| 82 | Materialize | Python | loads |  |
+| 83 | JavaScript & NodeJS Snippets | configuration | works |  |
+| 84 | Dracula Color Scheme | configuration | works |  |
+| 85 | JavaScriptNext - ES6 Syntax | configuration | works |  |
+| 86 | CSS Snippets | configuration | works |  |
+| 87 | Tag | Python | used |  |
+| 88 | sublimelint | Python | loads |  |
+| 89 | ReactJS | configuration | works |  |
+| 90 | MarkdownLivePreview | Python | loads |  |
+| 91 | Bootstrap 3 Autocomplete | Python | loads |  |
+| 92 | PHP Companion | Python | loads |  |
+| 93 | jQuery Snippets pack | configuration | works |  |
+| 94 | LocalizedMenu | Python | loads |  |
+| 95 | SyncedSideBar | Python | loads |  |
+| 96 | JSX | configuration | works |  |
+| 97 | SublimeLinter-csslint | Python | loads |  |
+| 98 | HTML Snippets | configuration | works |  |
+| 99 | JSON Reindent | Python | used |  |
+| 100 | Jedi - Python autocompletion | Python | used |  |

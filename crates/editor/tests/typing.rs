@@ -232,6 +232,63 @@ fn folds() {
 }
 
 #[test]
+fn inverts_the_selection() {
+    // As Sublime Text answers.
+    for (text, inverted) in [
+        ("one «two»\nthree\n", "«one »two«\nthree\n»"),
+        ("a|bc", "«a»«bc»"),
+        ("«abc»", "|abc"),
+        ("«ab»cd«ef»", "ab«cd»ef"),
+    ] {
+        let mut t = Test::new("invert");
+        t.open("", text);
+        t.run("invert_selection", "");
+        t.expect(inverted);
+    }
+}
+
+#[test]
+fn glues_steps() {
+    let mut t = Test::new("glue");
+    let v = t.open("", "abc|");
+    let undo = |t: &mut Test, text: &str| {
+        t.run("undo", "");
+        t.expect(text);
+    };
+    t.run("mark_undo_groups_for_gluing", "");
+    t.type_("X");
+    t.run("left_delete", "");
+    t.type_("YZ");
+    t.run("glue_marked_undo_groups", "");
+    let (name, args, _) = t.app.buffer(v).history(0).unwrap();
+    assert_eq!((name.as_str(), args.get("commands").unwrap().items().len()), ("sequence", 3));
+    undo(&mut t, "abc|");
+    t.run("redo", "");
+    t.expect("abcYZ|");
+    // Without a mark nothing happens, and typing begins a new step.
+    t.type_("1");
+    t.run("glue_marked_undo_groups", "");
+    undo(&mut t, "abcYZ|");
+    // The last mark counts, but only the first one with `maybe`.
+    for (mark, left) in [("mark", "abcYZ1"), ("maybe_mark", "abcYZ12")] {
+        let mark = format!("{mark}_undo_groups_for_gluing");
+        t.type_("1");
+        t.run("add_jump_record", "");
+        t.type_("2");
+        t.run(&mark, "");
+        t.run("left_delete", "");
+        t.run(&mark, "");
+        t.type_("3");
+        t.run("left_delete", "");
+        t.run("glue_marked_undo_groups", "");
+        undo(&mut t, &format!("{left}|"));
+        while t.shown() != "abcYZ|" {
+            t.run("undo", "");
+        }
+    }
+}
+
+#[test]
 fn far_brackets_are_found_bit_by_bit() {
     use remex_editor::cmd_select::{Brackets, pair_at};
     use std::time::Duration;

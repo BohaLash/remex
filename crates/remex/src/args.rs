@@ -2,6 +2,7 @@
 
 use remex_config::{Map, Value, json};
 use remex_editor::files::{OpenFlags, parse_position};
+use remex_editor::project::project_of;
 use remex_editor::{App, Effect, ViewId};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -50,18 +51,6 @@ pub struct Request(pub Value);
 
 fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_owned())
-}
-
-/// The project that a workspace of Sublime Text belongs to.
-fn project_of(p: &Path) -> PathBuf {
-    if p.extension().is_none_or(|e| e != "sublime-workspace") {
-        return p.to_owned();
-    }
-    let data = std::fs::read_to_string(p).ok().and_then(|t| json::parse(&t).ok()).unwrap_or_default();
-    match data.str("project").filter(|name| !name.is_empty()) {
-        Some(name) => p.with_file_name(name),
-        None => p.with_extension("sublime-project"),
-    }
 }
 
 /// Puts the input of the program into a file, since it may be very large.

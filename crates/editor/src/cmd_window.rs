@@ -52,6 +52,7 @@ pub const NAMES: &[&str] = &[
     "close_folder_list",
     "close_others_by_index",
     "close_pane",
+    "close_project",
     "close_selected",
     "close_to_right_by_index",
     "close_transient",
@@ -70,6 +71,7 @@ pub const NAMES: &[&str] = &[
     "delete_folder",
     "echo",
     "edit_settings",
+    "edit_syntax_settings",
     "exec",
     "exit",
     "find_in_folder",
@@ -98,6 +100,7 @@ pub const NAMES: &[&str] = &[
     "new_folder",
     "new_pane",
     "new_window",
+    "new_window_for_project",
     "next_result",
     "next_view",
     "next_view_in_stack",
@@ -105,8 +108,11 @@ pub const NAMES: &[&str] = &[
     "open_containing_folder",
     "open_dir",
     "open_file",
+    "open_file_settings",
+    "open_in_browser",
     "open_folder",
     "open_project_file",
+    "open_project_or_workspace",
     "open_recent_file",
     "open_recent_folder",
     "open_recent_project_or_workspace",
@@ -330,6 +336,13 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         }
         "import_from_sublime_text" => crate::import::ask(app, w, args),
         "edit_settings" => edit_settings(app, w, args),
+        // Without a file these are the settings of the syntax.
+        "edit_syntax_settings" | "open_file_settings" => edit_settings(app, w, &Value::Null),
+        "open_in_browser" => {
+            if let Some(f) = text.and_then(|v| app.buffer(v).file.clone()) {
+                app.effects.push(Effect::OpenUrl(remex_config::file_url(&f)));
+            }
+        }
         "prompt_open" | "prompt_open_file" | "prompt_open_folder" | "prompt_add_folder" => {
             let (add, folders) = (name == "prompt_add_folder", name != "prompt_open_file");
             let directory = active.and_then(|v| app.buffer(v).file.as_ref()?.parent().map(Path::to_owned));
@@ -714,12 +727,35 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
                 }),
             ));
         }
+        "open_project_or_workspace" => {
+            let Some(file) = args.str("file").map(PathBuf::from) else { return true };
+            // A window that is in use is left as it is.
+            let used = app.window(w).is_some_and(|x| x.project_file.is_some() || x.tabs().next().is_some());
+            let new = args.bool("new_window").unwrap_or(used);
+            let to = if new { app.new_window() } else { w };
+            let file = crate::project::project_of(&file);
+            app.open_project(to, &file);
+        }
+        "new_window_for_project" => {
+            let project = app.window(w).and_then(|x| x.project_file.clone());
+            let folders = app.window(w).map_or(vec![], |x| x.side_bar.folders.clone());
+            let new = app.new_window();
+            match (project, app.window_mut(new)) {
+                (Some(p), _) => app.open_project(new, &p),
+                (None, Some(x)) => {
+                    x.side_bar_visible |= !folders.is_empty();
+                    x.side_bar.folders = folders;
+                    app.project_changed(new);
+                }
+                _ => {}
+            }
+        }
         "open_project_file" => {
             if let Some(p) = app.window(w).and_then(|x| x.project_file.clone()) {
                 app.open_file(w, &p, OpenFlags::default());
             }
         }
-        "close_workspace" => {
+        "close_workspace" | "close_project" => {
             let x = app.window_mut(w).expect("checked above");
             x.project_file = None;
             x.project = Map::new();

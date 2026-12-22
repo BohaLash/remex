@@ -339,21 +339,24 @@ pub fn command(app: &mut App, v: ViewId, args: &Value) {
     }
     // Tab completes with the best match right away.
     if args.bool("mini").unwrap_or(false) {
-        if snippet_at_cursor(app, v).is_some() {
-            return expand_snippet(app, v);
-        }
-        open(app, v);
-        if app.completions.shown.is_empty() {
-            app.completions.hide();
-            if let Some(d) = default {
-                insert_text(app, v, &d);
-            }
-        } else {
-            commit(app, v);
-        }
-        return;
+        return insert_best(app, v, args);
     }
     open(app, v);
+}
+
+/// Completes with the best match, or inserts a default if there is none.
+pub fn insert_best(app: &mut App, v: ViewId, args: &Value) {
+    if snippet_at_cursor(app, v).is_some() {
+        return expand_snippet(app, v);
+    }
+    open(app, v);
+    if !app.completions.shown.is_empty() {
+        return commit(app, v);
+    }
+    app.completions.hide();
+    if let Some(d) = args.str("default") {
+        insert_text(app, v, d);
+    }
 }
 
 fn insert_text(app: &mut App, v: ViewId, text: &str) {

@@ -9,10 +9,10 @@ use crate::window::{Focus, Layout, WindowId};
 use remex_config::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-/// Unsaved text up to this size is kept in the session.
 /// Name of the file with the last session, in the local folder.
 pub const SESSION: &str = "Session.remex_session";
 
+/// Unsaved text up to this size is kept in the session.
 const MAX_UNSAVED: usize = 32 << 20;
 
 fn text_list(v: Option<&Value>) -> Vec<String> {
@@ -25,6 +25,18 @@ fn paths(v: Option<&Value>) -> Vec<PathBuf> {
 
 fn path_list(list: &[PathBuf]) -> Value {
     Value::Array(list.iter().map(|p| p.to_string_lossy().as_ref().into()).collect())
+}
+
+/// The project that a workspace of Sublime Text belongs to.
+pub fn project_of(p: &Path) -> PathBuf {
+    if p.extension().is_none_or(|e| e != "sublime-workspace") {
+        return p.to_owned();
+    }
+    let data = std::fs::read_to_string(p).ok().and_then(|t| json::parse(&t).ok()).unwrap_or_default();
+    match data.str("project").filter(|name| !name.is_empty()) {
+        Some(name) => p.with_file_name(name),
+        None => p.with_extension("sublime-project"),
+    }
 }
 
 /// Where the first window of a session was.

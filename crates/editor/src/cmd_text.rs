@@ -48,6 +48,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
             let first = app.view(v).selection.first();
             app.select(v, vec![first]);
         }
+        "invert_selection" => invert_selection(app, v),
         "split_selection_into_lines" => split_into_lines(app, v),
         "select_lines" => select_lines(app, v, flag("forward", true)),
         "expand_selection" => crate::cmd_select::expand(app, v, args.str("to").unwrap_or("smart")),
@@ -66,6 +67,19 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
                 app.undo(v, true);
             } else if let Some(step) = app.buffer(v).last_command().cloned() {
                 run(app, v, &step.command, &step.args);
+            }
+        }
+        "mark_undo_groups_for_gluing" => app.buffer_mut(v).mark_for_glue(false),
+        "maybe_mark_undo_groups_for_gluing" => app.buffer_mut(v).mark_for_glue(true),
+        "unmark_undo_groups_for_gluing" => app.buffer_mut(v).unmark_for_glue(),
+        "glue_marked_undo_groups" => app.buffer_mut(v).glue(),
+        // Several commands as one step.
+        "sequence" => {
+            for c in args.get("commands").map_or(&[][..], Value::items) {
+                if let Some(name) = c.items().first().and_then(Value::as_str) {
+                    let args = c.items().get(1).unwrap_or(&Value::Null);
+                    let _ = run(app, v, name, args) || app.plugins_run_text(v, name, args);
+                }
             }
         }
         "soft_undo" | "soft_redo" => {
@@ -143,6 +157,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         }
         "fold" => crate::cmd_fold::fold(app, v),
         "unfold" => crate::cmd_fold::unfold(app, v),
+        "fold_all" => crate::cmd_fold::by_level(app, v, 1),
         "unfold_all" => crate::cmd_fold::unfold_all(app, v),
         "fold_by_level" => {
             crate::cmd_fold::by_level(app, v, args.get("level").and_then(Value::as_i64).unwrap_or(1) as usize)
@@ -230,6 +245,13 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         "detect_indentation" => app.detect_indentation(v, true),
         "auto_complete" => crate::complete::command(app, v, args),
         "hide_auto_complete" => app.completions.hide(),
+        "insert_best_completion" => crate::complete::insert_best(app, v, args),
+        "replace_completion_with_auto_complete" => {
+            if app.buffer(v).last_command().is_some_and(|s| s.command == "insert_best_completion") {
+                app.undo(v, false);
+            }
+            crate::complete::command(app, v, &Value::Null);
+        }
         "commit_completion" => crate::complete::commit(app, v),
         "expand_snippet" => crate::complete::expand_snippet(app, v),
         "run_macro_file" => {
@@ -263,6 +285,13 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
             | "fold"
             | "unfold"
             | "unfold_all"
+            | "fold_all"
+            | "drag_select"
+            | "invert_selection"
+            | "mark_undo_groups_for_gluing"
+            | "maybe_mark_undo_groups_for_gluing"
+            | "unmark_undo_groups_for_gluing"
+            | "glue_marked_undo_groups"
             | "fold_by_level"
             | "fold_at"
             | "fold_tag_attributes"
@@ -283,6 +312,22 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         app.show_selection(v);
     }
     true
+}
+
+/// Selects what is not selected. Carets divide it.
+fn invert_selection(app: &mut App, v: ViewId) {
+    let mut from = 0;
+    let mut rest = Vec::new();
+    for r in app.view(v).selection.iter() {
+        rest.push(Region::new(from, r.begin()));
+        from = r.end();
+    }
+    rest.push(Region::new(from, app.buffer(v).rope.len()));
+    rest.retain(|r| !r.is_empty());
+    if rest.is_empty() {
+        rest.push(Region::caret(0));
+    }
+    app.select(v, rest);
 }
 
 /// Replaces every selected region and leaves a caret behind each.

@@ -535,3 +535,24 @@ fn symbols_do_not_depend_on_when_the_metadata_arrives() {
     t.app.set_metadata(meta);
     assert_eq!(names(&mut t), want);
 }
+
+#[test]
+fn projects_get_windows() {
+    let mut t = Test::new("project-windows");
+    let file = t.file("p/a.sublime-project", r#"{"folders": [{"path": "."}]}"#);
+    let space = t.file("p/a.sublime-workspace", "{}");
+    let args =
+        |f: &std::path::Path| json::parse(&format!(r#"{{"file": {:?}}}"#, f.display().to_string())).unwrap();
+    // A window without tabs takes the project, others stay.
+    t.app.run("open_project_or_workspace", &args(&space));
+    assert_eq!(t.app.windows.len(), 1);
+    assert_eq!(t.app.windows[0].project_file.as_ref(), Some(&file));
+    t.app.run("new_window_for_project", &Value::Null);
+    t.app.run("open_project_or_workspace", &args(&file));
+    assert_eq!(t.app.windows.len(), 3);
+    assert!(
+        t.app.windows.iter().all(|w| w.project_file.as_ref() == Some(&file) && w.side_bar.folders.len() == 1)
+    );
+    t.app.run("close_project", &Value::Null);
+    assert_eq!(t.app.windows.iter().filter(|w| w.project_file.is_none()).count(), 1);
+}

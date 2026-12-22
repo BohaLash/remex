@@ -157,6 +157,8 @@ pub struct Buffer {
     next_revision: u64,
     saved: u64,
     undo: Vec<Step>,
+    /// Steps from this one on will become one.
+    glue_from: Option<usize>,
     redo: Vec<Step>,
     group: Option<Group>,
     /// Typing goes into the same step until this is cleared.
@@ -195,6 +197,7 @@ impl Buffer {
             next_revision: 1,
             saved: 0,
             undo: vec![],
+            glue_from: None,
             redo: vec![],
             group: None,
             mergeable: false,
@@ -411,6 +414,38 @@ impl Buffer {
             args: g.args,
             repeat: 1,
         });
+    }
+
+    /// Remembers this point of the history for [`Buffer::glue`].
+    pub fn mark_for_glue(&mut self, keep_old: bool) {
+        if self.glue_from.is_none() || !keep_old {
+            self.glue_from = Some(self.undo.len());
+        }
+        self.mergeable = false;
+    }
+
+    pub fn unmark_for_glue(&mut self) {
+        self.glue_from = None;
+    }
+
+    /// Makes all steps since the mark one.
+    pub fn glue(&mut self) {
+        let Some(from) = self.glue_from.take().filter(|f| f + 1 < self.undo.len()) else { return };
+        let mut steps = self.undo.split_off(from).into_iter();
+        let mut all = steps.next().expect("there are two or more");
+        let mut commands = vec![Value::Array(vec![all.command.into(), all.args])];
+        for s in steps {
+            all.after = s.after;
+            all.batches.extend(s.batches);
+            all.sel_after = s.sel_after;
+            all.revisions.1 = s.revisions.1;
+            commands.push(Value::Array(vec![s.command.into(), s.args]));
+        }
+        all.command = "sequence".into();
+        all.args = Value::Object([("commands".to_owned(), Value::Array(commands))].into_iter().collect());
+        all.repeat = 1;
+        self.undo.push(all);
+        self.mergeable = false;
     }
 
     /// Undoes the last step. The batches describe what changed, in order.

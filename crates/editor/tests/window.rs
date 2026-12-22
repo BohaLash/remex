@@ -388,3 +388,38 @@ fn asks_before_losing_huge_changes() {
     t.settle();
     assert!(t.app.effects.iter().any(|e| matches!(e, Effect::Quit)));
 }
+
+#[test]
+fn saves_huge_files_in_the_background() {
+    let mut t = Test::new("background");
+    std::fs::write(
+        t.home.join("Packages/User/Preferences.sublime-settings"),
+        r#"{"huge_file_size": 1048576}"#,
+    )
+    .unwrap();
+    t.app.reload_packages();
+    let text = "some line of text\n".repeat(200_000);
+    let file = t.file("big.txt", &text);
+    let v = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.settle();
+    t.type_("x");
+    assert!(t.app.save(v));
+    assert!(t.app.buffer(v).saving.is_some());
+    // Later changes are not part of what is saved.
+    t.type_("y");
+    // Closing waits for the file, and then asks about the later change.
+    t.app.effects.clear();
+    t.app.close_views(vec![v], Box::new(|_| {}));
+    assert!(t.app.effects.is_empty());
+    let begin = std::time::Instant::now();
+    while t.app.buffer(v).saving.is_some() {
+        assert!(begin.elapsed().as_secs() < 20);
+        t.settle();
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("x{text}"));
+    assert!(t.app.buffer(v).is_dirty());
+    assert!(t.app.effects.iter().any(|e| matches!(e, Effect::Ask(..))));
+    // Undoing the later change leads back to what was saved.
+    t.app.run("undo", &Value::Null);
+    assert!(!t.app.buffer(v).is_dirty());
+}

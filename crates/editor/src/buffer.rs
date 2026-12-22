@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -121,6 +121,16 @@ impl Huge {
     }
 }
 
+/// Called with whether the file was saved.
+pub type Saved = Box<dyn FnOnce(&mut crate::App, bool)>;
+
+/// A huge file on its way to the disk.
+pub struct Saving {
+    /// Bytes handled so far.
+    pub done: Arc<AtomicUsize>,
+    pub(crate) then: Vec<Saved>,
+}
+
 pub struct Buffer {
     pub id: BufferId,
     pub rope: Rope,
@@ -136,6 +146,7 @@ pub struct Buffer {
     /// The file was deleted or moved away.
     pub missing: bool,
     pub huge: Option<Huge>,
+    pub saving: Option<Saving>,
     /// Settings that come from the syntax and the project.
     pub settings: Arc<Map>,
     pub change_count: u64,
@@ -174,6 +185,7 @@ impl Buffer {
             read_only: false,
             missing: false,
             huge: None,
+            saving: None,
             settings: Arc::default(),
             change_count: 0,
             reference: None,
@@ -212,8 +224,19 @@ impl Buffer {
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved = self.revision;
+        self.saved = self.close_step();
+    }
+
+    /// Makes sure that the next edit does not become part of the last one.
+    /// Returns the current revision.
+    pub(crate) fn close_step(&mut self) -> u64 {
         self.mergeable = false;
+        self.revision
+    }
+
+    /// The text of an earlier revision is what the file has now.
+    pub(crate) fn mark_saved_at(&mut self, revision: u64) {
+        self.saved = revision;
     }
 
     /// Makes the buffer count as modified, whatever its text.

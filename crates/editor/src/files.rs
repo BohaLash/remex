@@ -1,7 +1,7 @@
 //! Opening, saving and closing files.
 
 use crate::app::{App, Effect, FileDialog};
-use crate::buffer::Huge;
+use crate::buffer::{Huge, Saved, Saving};
 use crate::plugin::Event;
 use crate::region::{Region, Selection};
 use crate::sidebar::{Filters, Folder};
@@ -13,7 +13,7 @@ use remex_text::{Encoding, FileSource, LineEnding, Rope, encoding, save, search}
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Files from this size on stay on disk while they are edited.
 const HUGE: u64 = 128 << 20;
@@ -387,33 +387,81 @@ impl App {
 
     // Saving
 
+    /// Saves the file. A huge one is written in the background, and then this
+    /// only tells whether that has begun.
     pub fn save(&mut self, view: ViewId) -> bool {
+        self.save_then(view, Box::new(|_, _| {}))
+    }
+
+    pub fn save_then(&mut self, view: ViewId, then: Saved) -> bool {
         let Some(path) = self.buffer(view).file.clone() else {
-            self.save_as(view, |_, _| {});
+            self.save_as(view, move |app, v| {
+                let saved = !app.buffer(v).is_dirty();
+                then(app, saved);
+            });
             return true;
         };
+        if self.buffer(view).saving.is_some() {
+            let window = self.window_of(view);
+            self.status(window, "The file is still being saved");
+            then(self, false);
+            return false;
+        }
         self.emit(Event::PreSave(view));
         self.clean_up(view);
         let b = self.buffer(view);
-        let result = if b.huge.is_some() {
-            save::save_streaming(&b.rope, &path, &mut |_| true).map(|_| ())
-        } else {
-            save::save(&b.rope, &path, b.encoding, b.line_ending)
-        };
+        if b.huge.is_some() {
+            self.save_huge(view, path, then);
+            return true;
+        }
+        let result = save::save(&b.rope, &path, b.encoding, b.line_ending);
+        let revision = self.buffer_mut(view).close_step();
+        let ok = self.saved(view, &path, revision, result);
+        then(self, ok);
+        ok
+    }
+
+    fn save_huge(&mut self, view: ViewId, path: PathBuf, then: Saved) {
+        let handle = self.handle();
+        let b = self.buffer_mut(view);
+        let done = Arc::new(AtomicUsize::new(0));
+        b.saving = Some(Saving { done: done.clone(), then: vec![then] });
+        // Edits go on meanwhile. They do not change this copy.
+        let (rope, revision, id) = (b.rope.clone(), b.close_step(), b.id);
+        self.redraw = true;
+        std::thread::spawn(move || {
+            let mut progress = |n| {
+                done.store(n, Ordering::Relaxed);
+                true
+            };
+            let result = save::save_streaming(&rope, &path, &mut progress).map(|_| ());
+            handle.post(move |app| {
+                let Some(saving) = app.buffers.get_mut(&id).and_then(|b| b.saving.take()) else { return };
+                let Some(view) = app.views_of(id).first().copied() else { return };
+                let ok = app.saved(view, &path, revision, result);
+                for then in saving.then {
+                    then(app, ok);
+                }
+            });
+        });
+    }
+
+    fn saved(&mut self, view: ViewId, path: &Path, revision: u64, result: std::io::Result<()>) -> bool {
+        self.redraw = true;
         if let Err(e) = result {
             let text = format!("Unable to save {}: {e}", path.display());
             self.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {})));
             return false;
         }
         let b = self.buffer_mut(view);
-        b.stamp = Stamp::read(&path).ok();
-        b.mark_saved();
+        b.stamp = Stamp::read(path).ok();
+        b.mark_saved_at(revision);
         if b.huge.is_none() {
             b.reference = Some(b.rope.clone());
         }
         let window = self.window_of(view);
         self.status(window, &format!("Saved {}", path.display()));
-        self.file_written(&path);
+        self.file_written(path);
         self.emit(Event::PostSave(view));
         true
     }
@@ -536,13 +584,16 @@ impl App {
         }
         let finish = move |app: &mut App, paths: Vec<PathBuf>| {
             let Some(path) = paths.into_iter().next() else { return };
-            app.save_to(view, &path);
-            done(app, view);
+            app.save_to_then(view, &path, Box::new(move |app, _| done(app, view)));
         };
         self.effects.push(Effect::Dialog(window, FileDialog::Save { directory, name }, Box::new(finish)));
     }
 
     pub fn save_to(&mut self, view: ViewId, path: &Path) {
+        self.save_to_then(view, path, Box::new(|_, _| {}));
+    }
+
+    fn save_to_then(&mut self, view: ViewId, path: &Path, then: Saved) {
         if !self.views.contains_key(&view) {
             return;
         }
@@ -550,17 +601,25 @@ impl App {
         let new = b.file.is_none();
         b.file = Some(path.to_owned());
         b.scratch = false;
-        if self.save(view) {
-            if new || self.buffer(view).syntax() == crate::app::PLAIN_TEXT {
-                self.detect_syntax(view);
+        let file = path.to_owned();
+        let next = move |app: &mut App, ok| {
+            if ok && app.views.contains_key(&view) {
+                if new || app.buffer(view).syntax() == crate::app::PLAIN_TEXT {
+                    app.detect_syntax(view);
+                }
+                app.remember_file(&file);
             }
-            self.remember_file(path);
-        }
+            then(app, ok);
+        };
+        self.save_then(view, Box::new(next));
     }
 
     /// Looks whether the file was changed by another program.
     pub fn check_file(&mut self, view: ViewId) {
         let b = self.buffer(view);
+        if b.saving.is_some() {
+            return;
+        }
         let (Some(path), Some(stamp)) = (&b.file, b.stamp) else { return };
         let now = Stamp::read(path);
         let missing = now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
@@ -634,8 +693,18 @@ impl App {
             if !self.views.contains_key(&view) {
                 continue;
             }
+            let last = self.views_of(self.buffer(view).id).len() == 1;
+            if last && let Some(s) = &mut self.buffer_mut(view).saving {
+                // Wait for the file, then look again.
+                s.then.push(Box::new(move |app, ok| {
+                    if ok {
+                        views.insert(0, view);
+                        app.close_views(views, then);
+                    }
+                }));
+                return;
+            }
             let b = self.buffer(view);
-            let last = self.views_of(b.id).len() == 1;
             if !(b.is_dirty() && !b.scratch && last && !(b.file.is_none() && b.rope.is_empty())) {
                 self.close_view(view);
                 continue;
@@ -647,10 +716,13 @@ impl App {
             }
             let done = move |app: &mut App, choice: usize| match choice {
                 0 if app.buffer(view).file.is_some() => {
-                    if app.save(view) {
-                        app.close_view(view);
-                        app.close_views(views, then);
-                    }
+                    let next = move |app: &mut App, ok| {
+                        if ok {
+                            views.insert(0, view);
+                            app.close_views(views, then);
+                        }
+                    };
+                    app.save_then(view, Box::new(next));
                 }
                 0 => app.save_as(view, move |app, view| {
                     if !app.buffer(view).is_dirty() {

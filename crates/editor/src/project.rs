@@ -165,10 +165,10 @@ impl App {
         Value::Object(m)
     }
 
-    /// Has changes that a session cannot keep?
+    /// Has changes that a session cannot keep, or that are being saved?
     pub fn is_lost(&self, v: ViewId) -> bool {
         let b = self.buffer(v);
-        b.is_dirty() && !b.scratch && (b.huge.is_some() || b.rope.len() > MAX_UNSAVED)
+        b.saving.is_some() || b.is_dirty() && !b.scratch && (b.huge.is_some() || b.rope.len() > MAX_UNSAVED)
     }
 
     /// Saves the session some time after a change, in case of a crash.

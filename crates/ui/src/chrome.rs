@@ -8,6 +8,7 @@ use remex_config::Value;
 use remex_editor::window::Focus;
 use remex_editor::{App, ViewId};
 use remex_theme::{Attrs, Color, Props};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// Scroll positions from here on are a share of the whole instead.
@@ -441,9 +442,16 @@ pub fn status_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
         if let Some(h) = &b.huge {
             let done = h.progress();
             let size = b.rope.len() as f64 / (1u64 << 30) as f64;
-            let state = if done < 1.0 { format!("Indexing {:.0} %", done * 100.0) } else { "On disk".into() };
+            let saving = b.saving.as_ref().map(|s| s.done.load(Ordering::Relaxed));
+            let state = if let Some(n) = saving {
+                format!("Saving {:.0} %", n as f64 * 100.0 / b.rope.len().max(1) as f64)
+            } else if done < 1.0 {
+                format!("Indexing {:.0} %", done * 100.0)
+            } else {
+                "On disk".into()
+            };
             right.push((format!("{state}, {size:.1} GB"), "noop", Value::Null));
-            if done < 1.0 {
+            if done < 1.0 || saving.is_some() {
                 ui.wake_in(Duration::from_millis(200));
             }
         }

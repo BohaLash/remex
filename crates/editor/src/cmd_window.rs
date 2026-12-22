@@ -92,6 +92,7 @@ pub const NAMES: &[&str] = &[
     "move_selection",
     "move_to_group",
     "move_to_neighboring_group",
+    "move_to_new_window",
     "new_file",
     "new_file_at",
     "new_folder",
@@ -507,6 +508,12 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             } else {
                 x.active_group = to;
                 x.focus = Focus::Tabs;
+            }
+        }
+        "move_to_new_window" => {
+            let alone = app.window(w).is_some_and(|w| w.has_only_a_tab());
+            if let Some(v) = active.filter(|_| !alone) {
+                app.move_tab_to_new_window(v, None);
             }
         }
         "set_layout" => {

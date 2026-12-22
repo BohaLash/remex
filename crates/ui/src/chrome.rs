@@ -3,7 +3,7 @@
 use crate::paint::{self, Painter};
 use crate::scene::{FontSpec, Rect};
 use crate::text::{self, Look};
-use crate::ui::{Target, Ui, args};
+use crate::ui::{TabRow, Target, Ui, args};
 use remex_config::Value;
 use remex_editor::window::Focus;
 use remex_editor::{App, ViewId};
@@ -186,18 +186,39 @@ fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_activ
             }
         }
         ui.tab_scroll[g] = ui.tab_scroll[g].clamp(0.0, room);
-        let mut x = strip.x - ui.tab_scroll[g];
+        let row = TabRow {
+            bar: r,
+            strip,
+            overlap,
+            movable: group.tabs.len(),
+            tabs: list.iter().copied().zip(widths.iter().copied()).collect(),
+        };
+        let dragged = ui.dragged_tab().filter(|d| d.moved);
+        let mut x = 0.0;
         let mut places = Vec::new();
-        for w in &widths {
-            places.push(Rect::new(x, strip.y, *w, strip.h));
+        for (v, w) in &row.tabs {
+            let mut at = x;
+            if let (Some(d), Some(m)) = (dragged.filter(|d| d.view == *v), ui.mouse) {
+                // This one stays at the mouse, and the others make room.
+                at = row.position(m.0 - d.grab.0, ui.tab_scroll[g], *w);
+                ui.tab_slides.insert(*v, at);
+            } else if let Some(now) = ui.tab_slides.get_mut(v) {
+                let there = p.animations.slide(now, x);
+                at = *now;
+                if there && dragged.is_none() {
+                    ui.tab_slides.remove(v);
+                }
+            }
+            places.push(Rect::new(strip.x - ui.tab_scroll[g] + at, strip.y, *w, strip.h));
             x += w - overlap;
         }
+        ui.tab_rows.push(row);
         let selected = |v: &ViewId| group.selected.contains(v) || group.active == Some(*v);
         let hovered =
             places.iter().position(|r| p.hovered(r.inset([overlap / 2.0, 0.0, overlap / 2.0, 0.0])));
         // Selected tabs lie on top of the others.
         let mut order: Vec<usize> = (0..list.len()).collect();
-        order.sort_by_key(|i| selected(&list[*i]));
+        order.sort_by_key(|i| (selected(&list[*i]), dragged.is_some_and(|d| d.view == list[*i])));
         p.clipped(strip, |p| {
             for i in order {
                 let v = list[i];

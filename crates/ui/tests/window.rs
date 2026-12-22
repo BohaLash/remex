@@ -470,3 +470,88 @@ fn no_command_breaks_a_window() {
         }
     });
 }
+
+/// Opens files `tab0` and so on, each with its name as the text.
+fn with_tabs(name: &str, count: usize) -> Screen {
+    let mut s = Screen::new(name);
+    s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = false;
+    for i in 0..count {
+        let file = s.t.file(&format!("tab{i}"), "x");
+        s.t.app.open_file(s.t.w, &file, Default::default());
+    }
+    s.t.settle();
+    s.draw();
+    s
+}
+
+#[test]
+fn tabs_scroll_from_everywhere() {
+    let mut s = with_tabs("tab-scroll", 40);
+    // The wheel moves the tabs evenly, whatever is below the mouse.
+    s.ui.scroll(&mut s.t.app, (500.0, 15.0), 9999.0, 0.0);
+    s.draw();
+    let mut last = s.ui.tabs_start();
+    for _ in 0..60 {
+        s.ui.scroll(&mut s.t.app, (500.0, 15.0), -7.0, 0.0);
+        s.draw();
+        let x = s.ui.tabs_start();
+        assert_eq!(x, last - 7.0);
+        last = x;
+    }
+}
+
+#[test]
+fn a_dragged_tab_follows_the_mouse() {
+    let mut s = with_tabs("tab-drag", 4);
+    let order = |s: &Screen| -> Vec<String> {
+        let w = s.t.app.window(s.t.w).unwrap();
+        w.groups[0].tabs.iter().map(|v| s.t.app.buffer(*v).title()).collect()
+    };
+    let from = s.find("tab0");
+    s.press(from, 1, 0);
+    s.draw();
+    let views = s.t.app.window(s.t.w).unwrap().groups[0].tabs.clone();
+    let place = |s: &Screen, i: usize| s.ui.tab_place(views[i]).unwrap().x;
+    let left = place(&s, 0);
+    // Each step of the mouse is a step of the tab.
+    for i in 1..30 {
+        let dx = 10.0 * i as f32;
+        s.drag((from.0 + dx, from.1));
+        assert!((place(&s, 0) - left - dx).abs() < 1.0);
+    }
+    assert_eq!(order(&s)[0], "tab1");
+    assert_ne!(order(&s)[3], "tab1");
+    // The others do not jump, and arrive after a while.
+    s.release((from.0 + 290.0, from.1));
+    let start = Instant::now();
+    while s.ui.is_moving() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+        s.draw();
+    }
+    let places: Vec<f32> = order(&s).iter().map(|n| s.find(n).0).collect();
+    assert!(places.is_sorted() && (places[0] - from.0).abs() < 1.0);
+    let gap = places[1] - places[0];
+    assert!(places.windows(2).all(|p| (p[1] - p[0] - gap).abs() < 1.0), "{places:?}");
+}
+
+#[test]
+fn a_tab_leaves_the_bar_and_comes_back() {
+    let mut s = with_tabs("tab-out", 3);
+    let from = s.find("tab1");
+    s.press(from, 1, 0);
+    s.drag((from.0 + 6.0, from.1 + 20.0));
+    assert!(!s.ui.is_tab_out((from.0, 50.0)) && s.ui.is_tab_out((from.0, 200.0)));
+    let d = s.ui.dragged_tab().unwrap();
+    s.ui.release_tab();
+    let other = s.t.app.move_tab_to_new_window(d.view, None);
+    s.draw();
+    assert!(!s.sees("tab1") && s.t.app.window(other).unwrap().has_only_a_tab());
+    assert!(s.ui.accepts_tab((900.0, 10.0)) && !s.ui.accepts_tab((500.0, 300.0)));
+    // Over the first tab it takes its place.
+    s.ui.take_tab(&mut s.t.app, d.view, d.grab, (d.grab.0, 10.0));
+    s.draw();
+    assert_eq!(s.t.app.window(s.t.w).unwrap().groups[0].tabs[0], d.view);
+    assert!(s.ui.tab_place(d.view).unwrap().x < 1.0);
+    assert_eq!(s.t.app.window(other).unwrap().tabs().count(), 0);
+}

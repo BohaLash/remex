@@ -7,6 +7,7 @@
 	{ "caption": "-" },
 	{ "caption": "New File", "command": "new_file" },
 	{ "caption": "Split View", "command": "new_pane", "args": {"move": false} },
+	{ "caption": "Move to New Window", "command": "move_to_new_window" },
 	{ "caption": "-" },
 	{ "caption": "Copy File Path", "command": "copy_path" },
 	{ "caption": "Reveal in Side Bar", "command": "reveal_in_side_bar" }

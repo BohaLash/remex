@@ -31,6 +31,18 @@ impl Animations {
         if t.smooth { v.0 * v.0 * (3.0 - 2.0 * v.0) } else { v.0 }
     }
 
+    /// Brings a position closer to where it should be: fast at first, then
+    /// slower. Returns whether it arrived.
+    pub fn slide(&mut self, at: &mut f32, to: f32) -> bool {
+        *at += (to - *at) * (1.0 - (-22.0 * self.seconds).exp());
+        let there = (to - *at).abs() < 0.5;
+        if there {
+            *at = to;
+        }
+        self.active |= !there;
+        there
+    }
+
     /// Forgets controls that were not drawn in the last frame.
     pub fn next_frame(&mut self, seconds: f32) {
         self.values.retain(|_, v| std::mem::take(&mut v.1));

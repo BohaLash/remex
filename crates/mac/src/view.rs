@@ -141,7 +141,9 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, e: &NSEvent) {
-            self.moved(e);
+            if !crate::tabs::dragged(e) {
+                self.moved(e);
+            }
         }
 
         #[unsafe(method(otherMouseDragged:))]
@@ -156,7 +158,9 @@ define_class!(
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
-            self.release(e);
+            if !crate::tabs::released(e) {
+                self.release(e);
+            }
         }
 
         #[unsafe(method(otherMouseUp:))]
@@ -457,6 +461,7 @@ impl RemexView {
             (title, plain) = (ui.is_title_bar(at), ui.is_plain_title_bar(at));
             ui.mouse_down(app, at, button, clicks, held);
         });
+        crate::tabs::pressed(self.ivars().window);
         let Some(w) = self.window().filter(|_| title && button == Button::Left) else { return };
         match clicks {
             1 => w.performWindowDragWithEvent(e),

@@ -120,6 +120,11 @@ pub struct Window {
 }
 
 impl Window {
+    /// Is there nothing in the window but this one tab?
+    pub fn has_only_a_tab(&self) -> bool {
+        self.tabs().count() == 1 && self.side_bar.folders.is_empty()
+    }
+
     /// Are there tabs above the text?
     pub fn has_tab_bar(&self) -> bool {
         self.tabs_visible && !self.distraction_free

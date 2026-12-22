@@ -118,11 +118,36 @@ enum Drag {
         vertical: bool,
         index: usize,
     },
-    Tab {
-        view: ViewId,
-        start: (f32, f32),
-        moved: bool,
-    },
+    Tab(DraggedTab),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DraggedTab {
+    pub view: ViewId,
+    /// Where the mouse holds it, from its corner.
+    pub grab: (f32, f32),
+    start: (f32, f32),
+    /// Whether it was more than a click.
+    pub moved: bool,
+}
+
+/// Where the tabs of a group are.
+pub(crate) struct TabRow {
+    pub bar: Rect,
+    /// The part of the bar that has the tabs.
+    pub strip: Rect,
+    pub overlap: f32,
+    /// Tabs with their widths. A preview at the end has no place of its own.
+    pub tabs: Vec<(ViewId, f32)>,
+    pub movable: usize,
+}
+
+impl TabRow {
+    /// A place on the screen as a distance from the first tab, for a tab that
+    /// may not leave the strip.
+    pub fn position(&self, x: f32, scroll: f32, width: f32) -> f32 {
+        x.min(self.strip.right() - width).max(self.strip.x) - self.strip.x + scroll
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +189,9 @@ pub struct Ui {
     pub(crate) tab_scroll: Vec<f32>,
     /// Active tabs shown last, to scroll to a tab only when it changes.
     pub(crate) tab_shown: Vec<Option<ViewId>>,
+    pub(crate) tab_rows: Vec<TabRow>,
+    /// Where tabs are that move to their place after one was dragged.
+    pub(crate) tab_slides: HashMap<ViewId, f32>,
     /// Where thumbs of scroll bars are, and when they moved.
     thumbs: Vec<(Target, Rect, Rect, f32, Instant)>,
     /// Text rows that fit into the overlay.
@@ -202,6 +230,8 @@ impl Ui {
             last: None,
             tab_scroll: vec![],
             tab_shown: vec![],
+            tab_rows: vec![],
+            tab_slides: HashMap::new(),
             thumbs: vec![],
             overlay_rows: 10,
             completion_scroll: 0,
@@ -323,6 +353,7 @@ impl Ui {
         self.wake = None;
         self.carets = None;
         self.hits.clear();
+        self.tab_rows.clear();
         self.thumbs.retain(|t| t.4.elapsed() < Duration::from_secs(60));
         let mut scene = std::mem::take(&mut self.scene);
         scene.instances.clear();
@@ -384,6 +415,10 @@ impl Ui {
             self.hits.push(e);
         }
         self.moving |= p.animations.active;
+        if self.dragged_tab().is_none() {
+            let rows = &self.tab_rows;
+            self.tab_slides.retain(|v, _| rows.iter().any(|r| r.tabs.iter().any(|t| t.0 == *v)));
+        }
         self.scene = scene;
         self.animations = animations;
         app.parse_in_background();
@@ -586,7 +621,8 @@ impl Ui {
                     if clicks == 2 {
                         self.keep(app, v);
                     }
-                    self.drag = Some(Drag::Tab { view: v, start: at, moved: false });
+                    let grab = (at.0 - area.x, at.1 - area.y);
+                    self.drag = Some(Drag::Tab(DraggedTab { view: v, grab, start: at, moved: false }));
                 }
                 Button::Middle => app.close_views(vec![v], Box::new(|_| {})),
                 Button::Right => {
@@ -894,10 +930,16 @@ impl Ui {
                     }
                 }
             }
-            Drag::Tab { view, start, moved } => {
-                *moved |= (at.0 - start.0).abs() > 8.0 || (at.1 - start.1).abs() > 8.0;
-                if *moved {
-                    self.drop_tab(app, *view, at);
+            Drag::Tab(d) if app.views.contains_key(&d.view) => {
+                if !d.moved && (at.0 - d.start.0).abs().max((at.1 - d.start.1).abs()) > 4.0 {
+                    d.moved = true;
+                    self.keep(app, d.view);
+                    self.remember_tabs();
+                    // The press may have scrolled the tab.
+                    d.grab.0 = self.grab_of(d.view, d.start.0).unwrap_or(d.grab.0);
+                }
+                if d.moved {
+                    self.drag_tab(app, d.view, at, d.grab.0);
                 }
             }
             _ => return,
@@ -905,35 +947,126 @@ impl Ui {
         self.drag = Some(drag);
     }
 
-    /// Moves a dragged tab to where the mouse is.
-    fn drop_tab(&self, app: &mut App, v: ViewId, at: (f32, f32)) {
-        let tabs: Vec<(Rect, usize, ViewId)> = (self.hits.iter())
-            .filter_map(|(r, t)| match t {
-                Target::Tab(g, v) => Some((*r, *g, *v)),
-                _ => None,
-            })
-            .collect();
-        let group = self.hits.iter().rev().find_map(|(r, t)| match t {
-            Target::Tabs(g) if r.contains(at) => Some(*g),
-            _ => None,
-        });
-        let Some(g) = group else { return };
+    /// The tabs near a place. They do not end at once below the bar, so that a
+    /// tab is not torn off by accident.
+    fn tab_row_near(&self, at: (f32, f32)) -> Option<usize> {
+        let near = |r: &Rect| r.inset([-40.0, -30.0, -40.0, -30.0]).contains(at);
+        let inside = self.tab_rows.iter().position(|r| r.bar.contains(at));
+        inside.or_else(|| self.tab_rows.iter().position(|r| near(&r.bar)))
+    }
+
+    /// Puts a dragged tab where the mouse is.
+    fn drag_tab(&mut self, app: &mut App, v: ViewId, at: (f32, f32), grab: f32) {
+        let Some(g) = self.tab_row_near(at) else { return };
+        let row = &self.tab_rows[g];
+        let width = self.tab_rows.iter().flat_map(|r| &r.tabs).find(|t| t.0 == v).map_or(100.0, |t| t.1);
+        let x = row.position(at.0 - grab, self.tab_scroll.get(g).copied().unwrap_or(0.0), width);
+        // It goes to the nearest place among the others.
+        let (mut index, mut nearest, mut place) = (0, f32::MAX, 0.0);
+        let others = row.tabs[..row.movable].iter().filter(|t| t.0 != v).map(|t| t.1);
+        for (i, w) in others.chain([0.0]).enumerate() {
+            if (place - x).abs() < nearest {
+                (index, nearest) = (i, (place - x).abs());
+            }
+            place += w - row.overlap;
+        }
         let Some(w) = app.window_mut(self.window) else { return };
-        let index = tabs.iter().filter(|t| t.1 == g && t.2 != v && t.0.x + t.0.w / 2.0 < at.0).count();
-        let from = w.group_of(v);
-        if from != Some(g) {
-            w.remove_view(v, true);
-            let tabs = &mut w.groups[g].tabs;
-            tabs.insert(index.min(tabs.len()), v);
-            w.groups[g].active = Some(v);
-            w.groups[g].selected = vec![v];
-            w.active_group = g;
-            w.stack.insert(0, v);
+        if w.group_of(v) != Some(g) {
+            app.move_tab(v, self.window, g, index);
         } else if let Some(i) = w.groups[g].tabs.iter().position(|x| *x == v) {
             w.groups[g].tabs.remove(i);
-            let at = index.min(w.groups[g].tabs.len());
-            w.groups[g].tabs.insert(at, v);
+            w.groups[g].tabs.insert(index, v);
         }
+    }
+
+    /// The tab that is held with the mouse.
+    pub fn dragged_tab(&self) -> Option<DraggedTab> {
+        match self.drag {
+            Some(Drag::Tab(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Goes on with a tab that comes from another window.
+    pub fn take_tab(&mut self, app: &mut App, view: ViewId, grab: (f32, f32), at: (f32, f32)) {
+        let Some(g) = self.tab_row_near(at) else { return };
+        app.move_tab(view, self.window, g, usize::MAX);
+        self.drag = Some(Drag::Tab(DraggedTab { view, grab, start: at, moved: true }));
+        self.remember_tabs();
+        self.mouse_move(app, at);
+    }
+
+    /// Lets go of a tab without a change.
+    pub fn release_tab(&mut self) {
+        (self.drag, self.mouse) = (None, None);
+    }
+
+    /// Is a dragged tab so far from all others that it leaves the window?
+    pub fn is_tab_out(&self, at: (f32, f32)) -> bool {
+        self.dragged_tab().is_some_and(|d| d.moved) && self.tab_row_near(at).is_none()
+    }
+
+    /// Can a tab be dropped here?
+    pub fn accepts_tab(&self, at: (f32, f32)) -> bool {
+        self.tab_rows.iter().any(|r| r.bar.contains(at))
+            && matches!(self.target(at), Some((_, Target::Tab(..) | Target::Tabs(_) | Target::TabClose(_))))
+    }
+
+    /// Where the first tab starts.
+    pub fn first_tab(&self) -> f32 {
+        self.tab_rows.first().map_or(0.0, |r| r.strip.x)
+    }
+
+    /// How far a place is from the left end of a tab.
+    fn grab_of(&self, view: ViewId, x: f32) -> Option<f32> {
+        let g = self.tab_rows.iter().position(|r| r.tabs.iter().any(|t| t.0 == view))?;
+        let row = &self.tab_rows[g];
+        let i = row.tabs.iter().position(|t| t.0 == view)?;
+        let left: f32 = row.tabs[..i].iter().map(|t| t.1 - row.overlap).sum();
+        Some((x - row.strip.x + self.tab_scroll[g] - left).clamp(0.0, row.tabs[i].1))
+    }
+
+    /// Where a tab was drawn.
+    pub fn tab_place(&self, view: ViewId) -> Option<Rect> {
+        self.hits.iter().find(|h| matches!(h.1, Target::Tab(_, v) if v == view)).map(|h| h.0)
+    }
+
+    /// Where the first tab would be on the screen, as scrolled now.
+    pub fn tabs_start(&self) -> f32 {
+        self.first_tab() - self.tab_scroll.first().copied().unwrap_or(0.0)
+    }
+
+    /// Tabs start to slide from where they are now.
+    fn remember_tabs(&mut self) {
+        for row in &self.tab_rows {
+            let mut x = 0.0;
+            for (v, w) in &row.tabs {
+                self.tab_slides.entry(*v).or_insert(x);
+                x += w - row.overlap;
+            }
+        }
+    }
+
+    /// Scrolls the tabs while one is held at their end.
+    fn scroll_tabs(&mut self, app: &mut App, d: DraggedTab) -> bool {
+        let Some((at, g)) = self.mouse.and_then(|m| Some((m, self.tab_row_near(m)?))) else { return false };
+        let row = &self.tab_rows[g];
+        let width = row.tabs.iter().find(|t| t.0 == d.view).map_or(0.0, |t| t.1);
+        let all = row.tabs.iter().map(|t| t.1 - row.overlap).sum::<f32>() + row.overlap;
+        let x = at.0 - d.grab.0;
+        let step = match () {
+            _ if x < row.strip.x => -8.0,
+            _ if x + width > row.strip.right() => 8.0,
+            _ => return false,
+        };
+        let Some(scroll) = self.tab_scroll.get_mut(g) else { return false };
+        let to = (*scroll + step).min(all - row.strip.w).max(0.0);
+        if to == *scroll {
+            return false;
+        }
+        *scroll = to;
+        self.mouse_move(app, at);
+        true
     }
 
     /// Scrolls while the mouse is held above or below the text.
@@ -947,6 +1080,9 @@ impl Ui {
 
     /// Keeps scrolling when the mouse is held still outside of the text.
     pub fn tick(&mut self, app: &mut App) -> bool {
+        if let Some(d) = self.dragged_tab().filter(|d| d.moved) {
+            return self.scroll_tabs(app, d);
+        }
         let selecting =
             matches!(self.drag, Some(Drag::Select { .. } | Drag::Lines { .. } | Drag::Columns { .. }));
         let Some(at) = self.mouse.filter(|_| selecting) else { return false };
@@ -1037,8 +1173,9 @@ impl Ui {
                     w.side_bar.scroll = (w.side_bar.scroll - f64::from(dy)).max(0.0);
                 }
             }
-            Some(Target::Tabs(g) | Target::Tab(g, _)) => {
-                if let Some(s) = self.tab_scroll.get_mut(g) {
+            Some(Target::Tabs(_) | Target::Tab(..) | Target::TabClose(_)) => {
+                let row = self.tab_rows.iter().position(|r| r.bar.contains(at));
+                if let Some(s) = row.and_then(|g| self.tab_scroll.get_mut(g)) {
                     *s = (*s - dx - dy).max(0.0);
                 }
             }

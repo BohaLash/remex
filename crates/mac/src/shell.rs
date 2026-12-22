@@ -44,7 +44,7 @@ pub struct Options {
 pub struct Win {
     pub id: WindowId,
     pub ui: Ui,
-    ns: Retained<NSWindow>,
+    pub(crate) ns: Retained<NSWindow>,
     view: Retained<RemexView>,
     dirty: bool,
     /// The last change came from input, so more is likely to follow.
@@ -69,6 +69,7 @@ pub struct Shell {
     watcher: Option<Watcher>,
     delegate: Retained<Delegate>,
     quitting: bool,
+    pub(crate) tab_drag: Option<crate::tabs::TabDrag>,
 }
 
 type Job = Box<dyn FnOnce(&mut Shell)>;
@@ -188,6 +189,7 @@ pub fn run(o: Options) {
         watcher: None,
         delegate: delegate.clone(),
         quitting: false,
+        tab_drag: None,
     };
     SHELL.with(|s| s.replace(Some(shell)));
     start_pump();

@@ -192,6 +192,34 @@ impl App {
         self.redraw = true;
     }
 
+    /// Moves a tab to a place in a group, which may be in another window.
+    pub fn move_tab(&mut self, view: ViewId, to: WindowId, group: usize, index: usize) {
+        let from = self.window_of(view);
+        if self.window(to).is_none_or(|w| w.groups.len() <= group) {
+            return;
+        }
+        let before = self.window(to).and_then(|w| w.active_view());
+        if let Some(w) = from.and_then(|w| self.window_mut(w)) {
+            w.remove_view(view, true);
+        }
+        let g = &mut self.window_mut(to).expect("checked above").groups[group];
+        g.tabs.insert(index.min(g.tabs.len()), view);
+        g.selected = vec![view];
+        self.activate_after(to, before, view);
+        if from != Some(to) {
+            // Projects have settings of their own.
+            self.refresh_settings(view);
+        }
+    }
+
+    /// Gives a tab a window of its own.
+    pub fn move_tab_to_new_window(&mut self, view: ViewId, frame: Option<[f64; 4]>) -> WindowId {
+        let id = self.new_window();
+        self.window_mut(id).expect("just added").frame = frame;
+        self.move_tab(view, id, 0, 0);
+        id
+    }
+
     pub fn new_file(&mut self, window: WindowId) -> ViewId {
         let v = self.new_view(None, None);
         self.add_tab(window, v, OpenFlags::default());

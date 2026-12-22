@@ -444,22 +444,31 @@ impl SyntaxSet {
         if first.hidden { hits.find(|i| !i.hidden).or(Some(first)) } else { Some(first) }
     }
 
-    /// Picks a syntax by file name, longest extension first. The last package
-    /// wins, so users can override the defaults, among which the first wins.
+    /// Picks a syntax by file name, longest extension first.
     pub fn by_file_name(&self, file: &str) -> Option<&SyntaxInfo> {
         let mut candidate = Some(file);
         while let Some(ext) = candidate {
-            let hit = |i: &&SyntaxInfo| i.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext));
-            let hits: Vec<_> = self.infos.iter().filter(hit).collect();
-            if let [first, .., last] = hits[..] {
-                return Some(if self.packages.is_bundled(&last.path) { first } else { last });
-            }
-            if let Some(only) = hits.first() {
-                return Some(only);
+            // `.C` is C++, and `.c` is not.
+            let exact = self.by_extension(|e| e == ext);
+            if let Some(info) = exact.or_else(|| self.by_extension(|e| e.eq_ignore_ascii_case(ext))) {
+                return Some(info);
             }
             candidate = ext.split_once('.').map(|(_, rest)| rest).filter(|r| !r.is_empty());
         }
         None
+    }
+
+    /// The last package wins, so users can override the defaults. Among those
+    /// the first package wins, and in it the last name: `.h` is C++.
+    fn by_extension(&self, is: impl Fn(&str) -> bool) -> Option<&SyntaxInfo> {
+        let hits = || self.infos.iter().filter(|i| i.extensions.iter().any(|e| is(e)));
+        let last = hits().next_back()?;
+        if !self.packages.is_bundled(&last.path) {
+            return Some(last);
+        }
+        let folder = |i: &SyntaxInfo| i.path.rsplit_once('/').map(|(f, _)| f.to_owned());
+        let first = folder(hits().next()?);
+        hits().filter(|i| folder(i) == first).max_by(|a, b| a.name.cmp(&b.name))
     }
 
     pub fn by_first_line(&self, line: &str) -> Option<&SyntaxInfo> {

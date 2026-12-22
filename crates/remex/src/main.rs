@@ -73,3 +73,31 @@ fn start(_: Paths, _: Args) -> ExitCode {
     eprintln!("remex: there is no user interface for this system yet");
     ExitCode::FAILURE
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remex_config::Packages;
+    use remex_syntax::SyntaxSet;
+    use std::path::Path;
+
+    #[test]
+    fn file_names_choose_the_syntax() {
+        let Bundle { packages, syntaxes } = bundle();
+        let none = Path::new("/nowhere");
+        let set = SyntaxSet::load(Arc::new(Packages::load(packages, none, none, &[])), syntaxes);
+        for (file, name) in [
+            ("a.c", "C"),
+            ("a.C", "C++"),
+            ("a.h", "C++"),
+            ("a.m", "Objective-C"),
+            ("a.M", "Objective-C++"),
+            ("a.cljc", "ClojureScript"),
+            ("a.PY", "Python"),
+            ("Makefile", "Makefile"),
+        ] {
+            assert_eq!(set.by_file_name(file).map(|s| s.name.as_str()), Some(name), "{file}");
+        }
+        assert!(set.by_file_name("a.nothing").is_none());
+    }
+}

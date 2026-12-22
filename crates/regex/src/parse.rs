@@ -301,6 +301,12 @@ impl Parser<'_> {
         if self.eat("(") {
             let cond = self.until(')')?;
             let cond = cond.trim_matches(|c| matches!(c, '<' | '>' | '\''));
+            // Groups for calls from elsewhere, which match nothing here.
+            if cond == "DEFINE" {
+                let groups = self.concat(&mut flags.clone())?;
+                self.close()?;
+                return Ok(Some(Ast::Atomic(Box::new(Ast::Alt(vec![Ast::Empty, groups])))));
+            }
             let index = match cond.parse() {
                 Ok(n) => n,
                 Err(_) => self
@@ -416,12 +422,9 @@ impl Parser<'_> {
             'S' => Item::Prop(Prop::Space, true),
             'h' => Item::Prop(Prop::XDigit, false),
             'H' => Item::Prop(Prop::XDigit, true),
-            'p' | 'P' => {
-                let name = if self.eat("{") {
-                    self.until('}')?
-                } else {
-                    self.bump().map(String::from).unwrap_or_default()
-                };
+            // Without a brace it is only a letter.
+            'p' | 'P' if self.eat("{") => {
+                let name = self.until('}')?;
                 let (name, inverted) = match name.strip_prefix('^') {
                     Some(n) => (n, true),
                     None => (name.as_str(), false),

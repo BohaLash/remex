@@ -234,7 +234,7 @@ def reload_plugin(name, tell=True):
             remex_host.log(traceback.format_exc())
     modules[name] = (module, classes)
     # Plugins find their own listeners and commands by this.
-    module.plugins = [x for x in (*listeners, *application_commands.values()) if type(x) in classes]
+    module.plugins = module.__plugins__ = [x for x in (*listeners, *application_commands.values()) if type(x) in classes]
     loaded = getattr(module, "plugin_loaded", None)
     if loaded:
         remex_host.main_loop.put(loaded)

@@ -710,16 +710,29 @@ fn modules_of_older_versions_are_there() {
         class Old:\n    def find_module(self, name, path=None): return self if name == 'gone_long_ago' else None\n\
         \x20   def load_module(self, name):\n        m = sys.modules[name] = types.ModuleType(name)\n        m.x = 7\n        return m\n\
         sys.meta_path.append(Old())\nimport gone_long_ago\n\
+        import cgi, importlib.util, inspect, io, xml.etree.ElementTree as E\nfrom typing.io import TextIO\n\
         class LookCommand(sublime_plugin.TextCommand):\n    def run(self, edit):\n\
         \x20       v = self.view\n\
         \x20       print('found', gone_long_ago.x, re.match('a', 'A', re.L | re.I) is not None, sublime.html.escape('<'))\n\
         \x20       print('part', expand_to_paragraph(v, 4), expand_to_paragraph(v, 3), len(all_paragraphs_intersecting_selection(v, sublime.Region(0, v.size()))))\n\
         \x20       print('more', symbol.symbol_at_point(v, 0), normed_indentation_pt(v, sublime.Region(8, 8)))\n\
+        \x20       print('xml', [e.tag for e in E.fromstring('<a><b/></a>').getiterator()], E.SubElement(E.Element('x'), 'y').getchildren())\n\
+        \x20       print('call', inspect.formatargspec(*inspect.getfullargspec(lambda a, b=1, *c, d, **e: 0)))\n\
+        \x20       print('form', cgi.FieldStorage(io.BytesIO(b'a=1&b=2'), {'content-length': '7'}).getfirst('b'))\n\
+        \x20       print('style', sorted({'background', 'caret', 'greenish', 'accent'} & set(v.style())), v.window().select_sheets(iter([v.sheet()])))\n\
         \x20       v.run_command('wrap_lines')\n";
     let Some(mut l) = with("modules", code) else { return };
     l.t.open("", "aa\n\nbb\n  cc|\n");
     l.run("look", "null");
-    for line in ["found 7 True &lt;", "part (4, 12) (3, 3) 2", "more ('aa', []) 1"] {
+    for line in [
+        "found 7 True &lt;",
+        "part (4, 12) (3, 3) 2",
+        "more ('aa', []) 1",
+        "xml ['a', 'b'] []",
+        "call (a, b=1, *c, d, **e)",
+        "form 2",
+        "style ['accent', 'background', 'caret', 'greenish'] None",
+    ] {
         l.until(line, |l| l.said(line));
     }
 }

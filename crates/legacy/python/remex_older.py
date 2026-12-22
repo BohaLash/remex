@@ -237,6 +237,68 @@ def _(m):
     add(m, find_loader=find_loader)
 
 
+@patch("importlib.util")
+def _(m):
+    """Decorators of loaders, whose work Python does itself by now."""
+
+    def module_for_loader(f):
+        @functools.wraps(f)
+        def load(self, name, *args, **kw):
+            module = sys.modules.get(name) or m.module_from_spec(importlib.machinery.ModuleSpec(name, self))
+            sys.modules[name] = module
+            return f(self, module, *args, **kw)
+
+        return load
+
+    add(m, module_for_loader=module_for_loader, set_package=lambda f: f, set_loader=lambda f: f)
+
+
+@patch("typing")
+def _(m):
+    """Two modules that were inside this one."""
+    for name, parts in (("io", ("IO", "TextIO", "BinaryIO")), ("re", ("Pattern", "Match"))):
+        inner = type(sys)("typing." + name)
+        add(inner, **{part: getattr(m, part) for part in parts})
+        sys.modules.setdefault(inner.__name__, inner)
+    m.__path__ = []
+
+
+@patch("xml.etree.ElementTree")
+def _(m):
+    """The fast classes take no new methods, so elements get another class."""
+    if hasattr(m.Element, "getiterator"):
+        return
+    real = m.Element
+
+    class Element(real):
+        def getiterator(self, tag=None):
+            return list(self.iter(tag))
+
+        def getchildren(self):
+            return list(self)
+
+    builder, parser = m.TreeBuilder, m.XMLParser
+
+    class TreeBuilder(builder):
+        def __init__(self, element_factory=None, **options):
+            super().__init__(element_factory or Element, **options)
+            self.plain = lambda: builder(element_factory or Element, **options)
+
+    class XMLParser(parser):
+        def __init__(self, *, target=None, encoding=None):
+            # Events only work with the builder of Python itself.
+            target = target.plain() if type(target) is TreeBuilder else target or builder(Element)
+            super().__init__(target=target, encoding=encoding)
+
+    def sub_element(parent, tag, attrib={}, **extra):
+        element = Element(tag, attrib, **extra)
+        parent.append(element)
+        return element
+
+    m.Element, m.SubElement, m.TreeBuilder, m.XMLParser = Element, sub_element, TreeBuilder, XMLParser
+    m.ElementTree.getiterator = lambda self, tag=None: list(self.iter(tag))
+
+
 @patch("importlib.abc")
 def _(m):
     add(m, Finder=type("Finder", (), {}), PyLoader=type("PyLoader", (m.Loader,), {}))
@@ -265,6 +327,30 @@ def _(m):
 
     ArgSpec = collections.namedtuple("ArgSpec", "args varargs keywords defaults")
     add(m, ArgSpec=ArgSpec, getargspec=lambda f: ArgSpec(*m.getfullargspec(f)[:4]))
+
+    def formatargspec(
+        args, varargs=None, varkw=None, defaults=None, kwonlyargs=(), kwonlydefaults=None, annotations=None,
+        formatarg=str, formatvarargs=lambda x: "*" + x, formatvarkw=lambda x: "**" + x,
+        formatvalue=lambda x: "=" + repr(x), **_,
+    ):
+        first = len(args) - len(defaults or ())
+        out = [formatarg(a) + (formatvalue(defaults[i - first]) if i >= first else "") for i, a in enumerate(args)]
+        if varargs:
+            out.append(formatvarargs(varargs))
+        elif kwonlyargs:
+            out.append("*")
+        known = kwonlydefaults or {}
+        out += [formatarg(a) + (formatvalue(known[a]) if a in known else "") for a in kwonlyargs]
+        return "(%s)" % ", ".join(out + ([formatvarkw(varkw)] if varkw else []))
+
+    add(m, formatargspec=formatargspec)
+
+
+@patch("webbrowser")
+def _(m):
+    import shutil
+
+    add(m, _iscommand=lambda command: bool(shutil.which(command)))
 
 
 @patch("base64")

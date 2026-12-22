@@ -28,6 +28,14 @@ def plugin_host_ready():
     pass
 
 
+def incompatible_syntax_patterns(path):
+    return []
+
+
+def run_syntax_test(path):
+    raise NotImplementedError("tests of syntaxes cannot be run from plugins yet")
+
+
 def view_selection_size(view):
     return len(sublime.View(view).sel())
 

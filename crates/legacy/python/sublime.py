@@ -395,6 +395,7 @@ def ui_info():
     i = _call("app.ui_info")
     style = "dark" if i["dark"] else "light"
     palette = dict(i["colors"], background=i["background"], foreground=i["foreground"])
+    palette.setdefault("accent", palette.get("bluish", i["foreground"]))
     return {
         "system": {"style": style},
         "theme": {"resolved_value": i["theme"], "value": i["theme"], "style": style, "palette": palette},
@@ -1100,8 +1101,8 @@ class Window(_Thing):
             self._do("focus_view", view.id())
 
     def select_sheets(self, sheets):
-        if sheets:
-            self.focus_view(sheets[0])
+        for sheet in sheets:
+            return self.focus_view(sheet)
 
     def bring_to_front(self):
         self._do("bring_to_front")
@@ -1534,7 +1535,7 @@ class View(_Thing):
         return _regions(self._do("find_by_selector", selector))
 
     def style(self):
-        return dict(_call("app.ui_info"))
+        return self._do("style") or {}
 
     def style_for_scope(self, scope):
         return self._do("style_for_scope", scope) or {}

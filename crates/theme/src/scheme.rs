@@ -190,6 +190,18 @@ impl ColorScheme {
         self.globals.get(key).copied()
     }
 
+    /// All colors that are not of a scope, with those that every scheme has.
+    pub fn colors(&self) -> Vec<(&str, Color)> {
+        let mut all: std::collections::BTreeMap<&str, Color> = self.palette().into_iter().collect();
+        let accent = all.get("bluish").copied();
+        all.extend(accent.map(|c| ("accent", c)));
+        all.extend([("background", self.background()), ("foreground", self.foreground())]);
+        all.extend([("caret", self.foreground()), ("gutter", self.background())]);
+        let given = self.globals.iter().filter(|(name, _)| *name != "background");
+        all.extend(given.map(|(name, c)| (name.as_str(), *c)));
+        all.into_iter().collect()
+    }
+
     /// A global that is not a color, such as `brackets_options`.
     pub fn option(&self, key: &str) -> Option<&str> {
         self.options.get(key).map(String::as_str)

@@ -306,7 +306,7 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
                 "theme" => app.prefs.resolve_auto(&settings, "theme"),
                 "background" => hex(scheme.background()),
                 "foreground" => hex(scheme.foreground()),
-            "colors" => colors,
+                "colors" => colors,
             }
             .into()
         }
@@ -327,7 +327,8 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
 
 fn hex(c: remex_theme::Color) -> String {
     let n = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", n(c.r), n(c.g), n(c.b))
+    let alpha = if n(c.a) < 255 { format!("{:02x}", n(c.a)) } else { String::new() };
+    format!("#{:02x}{:02x}{:02x}{alpha}", n(c.r), n(c.g), n(c.b))
 }
 
 fn syntax_value(s: &remex_syntax::SyntaxInfo) -> Value {
@@ -1154,6 +1155,12 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             Selector::new(a.str(1)?).matches(scopes).into()
         }
         "score_selector" => score(app.buffer_mut(v).scope_at(at(0)), a.str(1)?),
+        "style" => {
+            let scheme = app.prefs.scheme(&app.view(v).settings);
+            let colors = scheme.colors().into_iter();
+            let colors: Map = colors.map(|(name, c)| (name.to_owned(), Value::from(hex(c)))).collect();
+            colors.into()
+        }
         "style_for_scope" => {
             let scheme = app.prefs.scheme(&app.view(v).settings);
             let scopes = ScopeStack::parse(a.str(0)?);

@@ -131,6 +131,11 @@ fn same_stack(a: &Arc<Entry>, b: &Arc<Entry>) -> bool {
 }
 
 impl State {
+    /// Whether later lines may still change how earlier ones are parsed.
+    pub fn is_tentative(&self) -> bool {
+        !self.branches.is_empty()
+    }
+
     fn end_line(&mut self) {
         for b in &mut self.branches {
             b.lines_ago += 1;

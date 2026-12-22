@@ -364,6 +364,19 @@ impl Rope {
         }
     }
 
+    /// Text in which every byte keeps its position: invalid bytes are
+    /// replaced by a single `?`.
+    pub fn text_lossless(&self, range: Range<usize>) -> String {
+        let mut bytes = self.bytes(range);
+        let mut from = 0;
+        while let Err(e) = std::str::from_utf8(&bytes[from..]) {
+            let bad = from + e.valid_up_to();
+            bytes[bad] = b'?';
+            from = bad;
+        }
+        String::from_utf8(bytes).expect("all invalid bytes were replaced")
+    }
+
     pub fn byte_at(&self, at: usize) -> Option<u8> {
         let (base, leaf) = self.leaf_at(at)?;
         let mut out = None;

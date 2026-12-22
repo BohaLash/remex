@@ -310,7 +310,7 @@ impl Parser<'_> {
                     .map(|n| n.1)
                     .ok_or_else(|| self.err("unknown group in condition"))?,
             };
-            let mut inner = flags.clone();
+            let mut inner = *flags;
             let yes = self.concat(&mut inner)?;
             let no = if self.eat("|") { self.concat(&mut inner)? } else { Ast::Empty };
             self.close()?;

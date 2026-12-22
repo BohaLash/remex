@@ -63,7 +63,7 @@ impl Encoding {
     /// Decodes a whole file. UTF-8 input is passed through without a copy.
     pub fn decode(self, mut bytes: Vec<u8>) -> Vec<u8> {
         let utf16 = |skip: usize, conv: fn([u8; 2]) -> u16| {
-            let units = bytes[skip.min(bytes.len())..].chunks_exact(2).map(|c| conv([c[0], c[1]]));
+            let units = bytes[skip.min(bytes.len())..].as_chunks::<2>().0.iter().map(|c| conv([c[0], c[1]]));
             char::decode_utf16(units).map(|r| r.unwrap_or('\u{FFFD}')).collect::<String>().into_bytes()
         };
         match self {

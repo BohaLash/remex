@@ -183,6 +183,25 @@ function View:show_popup(html, o)
   end)
 end
 
+-- HTML in the text. Each phantom has a region, html, place ("inline", "below"
+-- or "block") and maybe on_navigate. They replace the earlier ones of the key.
+local places, last_phantom = { inline = 0, below = 1, block = 2 }, 0
+function View:set_phantoms(key, phantoms)
+  local list, links = {}, {}
+  for i, p in ipairs(phantoms) do
+    last_phantom = last_phantom + 1
+    list[i] = { last_phantom, p.region, p.html, places[p.place or "inline"] }
+    links[last_phantom] = p.on_navigate
+  end
+  local follow = next(links) and function(id, href)
+    if links[id] then links[id](href) end
+  end or nil
+  replace_group("phantoms " .. self.id .. " " .. key, function(g)
+    call("view.set_phantoms", self.id, key, list, callback(follow, g))
+  end)
+end
+function View:erase_phantoms(key) self:set_phantoms(key, {}) end
+
 -- Options: scope, icon, flags, annotations.
 function View:add_regions(key, regions, o)
   o = o or {}

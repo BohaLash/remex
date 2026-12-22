@@ -63,6 +63,7 @@ fn list(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     ui.overlay_rows = shown;
     let list_h = if has_list { shown as f32 * ROW } else { 0.0 };
     let empty = has_list && rows.is_empty();
+    let nothing = if empty { remex_editor::quick::nothing_found(app, ui.window) } else { "" };
     let height = 40.0 + list_h + if empty { ROW } else { 0.0 } + if list_h > 0.0 { 5.0 } else { 0.0 };
     let r = Rect::new(((ui.size.0 - width) / 2.0).round(), top, width, height);
     if let Some(o) = app.window_mut(ui.window).and_then(|w| w.overlay.as_mut()) {
@@ -84,7 +85,7 @@ fn list(ui: &mut Ui, p: &mut Painter, app: &mut App) {
                     let label = p.props("quick_panel_label", Attrs::default());
                     let font = p.font(&label, 12.0);
                     let color = p.text_color(&label).fade(0.6);
-                    p.label(font, "No matches", inner.inset([10.0, 0.0, 10.0, inner.h - ROW]), color);
+                    p.label(font, nothing, inner.inset([10.0, 0.0, 10.0, inner.h - ROW]), color);
                 }
                 for (i, (item, at)) in items.iter().enumerate() {
                     let n = scroll + i;
@@ -297,7 +298,15 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     let settings = app.view(v).settings.clone();
     let mono = text::mono_family(&settings);
     let size = settings.float("font_size", 12.0) as f32;
-    let doc = html::layout(p, &source, &scheme, &mono, size, width - 20.0);
+    let base = html::Base {
+        mono,
+        size: size.min(13.0),
+        code: false,
+        line: None,
+        margins: false,
+        width: width - 20.0,
+    };
+    let doc = html::layout(p, &source, &scheme, &base);
     let (w, h) = (doc.width + 20.0, (doc.height + 12.0).min(height.max(60.0)));
     let r = beside(ui, place, w.ceil(), h.ceil());
     ui.covers.push(r);
@@ -312,7 +321,7 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
         p.outline(r, scheme.foreground().fade(0.18), 5.0, 1.0);
         p.clipped(r, |p| {
             for (area, href) in html::draw(p, &doc, r.x + 10.0, r.y + 6.0) {
-                ui.hit(area, Target::Link(href));
+                ui.hit(area, Target::Link(None, href));
             }
         });
     });

@@ -1,7 +1,8 @@
 //! A view shows a buffer: selection, scrolling, folds and marked regions.
 
 use crate::buffer::{Batch, BufferId};
-use crate::layout::{GIANT, LayoutOptions, LineLayout, Measure, RowIndex, giant_rows, giant_stride};
+use crate::layout::{GIANT, Inline, LayoutOptions, LineLayout, Measure, RowIndex, giant_rows, giant_stride};
+use crate::phantom::{Gaps, Phantom, Place};
 use crate::region::{Region, Selection};
 use remex_config::Settings;
 use remex_text::Rope;
@@ -108,6 +109,9 @@ pub struct View {
     /// Is the syntax prose, which wraps by default?
     pub prose: bool,
     folds: Vec<Range<usize>>,
+    /// Sorted by where they begin.
+    phantoms: Vec<Phantom>,
+    gaps: Gaps,
     measure: Rc<dyn Measure>,
     rows: RowIndex,
     layouts: RefCell<HashMap<(usize, usize), Rc<LineLayout>>>,
@@ -141,6 +145,8 @@ impl View {
             element: None,
             prose: false,
             folds: vec![],
+            phantoms: vec![],
+            gaps: Gaps::default(),
             measure,
             rows: RowIndex::new([(1, 1)]),
             layouts: RefCell::default(),
@@ -215,22 +221,27 @@ impl View {
 
     /// Text position at the top edge and how far it is scrolled past it.
     fn top_position(&self, rope: &Rope) -> (usize, f64) {
-        let h = f64::from(self.line_height());
-        let row = (self.scroll.1 / h) as usize;
+        let row = self.row_at(self.scroll.1) as usize;
         if row == 0 {
             return (0, self.scroll.1);
         }
-        (self.row_start(rope, row), self.scroll.1 - row as f64 * h)
+        (self.row_start(rope, row), self.scroll.1 - self.row_top(row))
     }
 
     fn restore_top(&mut self, rope: &Rope, (at, offset): (usize, f64)) {
         let row = if at == 0 { 0 } else { self.row_of(rope, at) };
-        let y = row as f64 * f64::from(self.line_height()) + offset;
+        let y = self.row_top(row) + offset;
         self.shown_y += y - self.scroll.1;
         self.scroll.1 = y;
     }
 
     fn rebuild_rows(&mut self, rope: &Rope) {
+        self.count_all_rows(rope);
+        self.recount_inline(rope);
+        self.arrange(rope);
+    }
+
+    fn count_all_rows(&mut self, rope: &Rope) {
         let lines = rope.line_count();
         if rope.len() > MAX_WRAPPED {
             // Giant lines are found when they come into view.
@@ -298,7 +309,7 @@ impl View {
         if !folded && range.len() > GIANT {
             return giant_rows(range.len(), giant_stride(&*self.measure, self.laid_out.wrap));
         }
-        if !self.wraps() || (!folded && range.len() < 8) {
+        if !self.wraps() || (!folded && range.len() < 8 && self.inline(&range).is_empty()) {
             return 1;
         }
         self.build_layout(rope, line).rows.len()
@@ -336,7 +347,15 @@ impl View {
     fn build_layout(&self, rope: &Rope, line: usize) -> LineLayout {
         let start = rope.line_to_byte(line);
         let (end, folds) = self.display_end(rope, line);
-        LineLayout::new(rope, line, start..end, &folds, &*self.measure, self.laid_out)
+        LineLayout::new(
+            rope,
+            line,
+            start..end,
+            &folds,
+            &self.inline(&(start..end)),
+            &*self.measure,
+            self.laid_out,
+        )
     }
 
     fn is_giant(&self, rope: &Rope, line: usize) -> Option<Range<usize>> {
@@ -381,6 +400,7 @@ impl View {
         }
         let mut row = rows.start;
         let mut budget = 200;
+        let before = self.row_count();
         while row < rows.end.min(self.rows.rows()) && budget > 0 {
             let (line, sub) = self.rows.line_of(row);
             let have = self.rows.rows_of(line);
@@ -390,6 +410,9 @@ impl View {
             }
             row += want.max(1) - sub.min(want.max(1) - 1);
             budget -= 1;
+        }
+        if self.row_count() != before {
+            self.arrange(rope);
         }
     }
 
@@ -442,7 +465,7 @@ impl View {
         if y < 0.0 {
             return 0;
         }
-        let row = (y / f64::from(self.line_height())) as usize;
+        let row = self.row_at(y) as usize;
         if row >= self.rows.rows() {
             return rope.len();
         }
@@ -451,9 +474,8 @@ impl View {
 
     /// Rows at least partly visible.
     pub fn visible_rows(&self) -> Range<usize> {
-        let h = f64::from(self.line_height());
-        let first = (self.shown_y.max(0.0) / h) as usize;
-        let last = ((self.shown_y + f64::from(self.size.1)) / h).ceil().max(0.0) as usize;
+        let first = self.row_at(self.shown_y.max(0.0)) as usize;
+        let last = self.row_at((self.shown_y + f64::from(self.size.1)).max(0.0)).ceil() as usize;
         first.min(self.row_count())..last.min(self.row_count())
     }
 
@@ -468,7 +490,7 @@ impl View {
 
     pub fn max_scroll(&self) -> f64 {
         let h = f64::from(self.line_height());
-        let content = self.row_count() as f64 * h;
+        let content = self.content_height();
         let view = f64::from(self.size.1);
         let past = if self.is_widget() { 0.0 } else { f64::from(self.options.scroll_past_end) };
         // Past the end, but the last line always stays visible.
@@ -499,7 +521,7 @@ impl View {
     pub fn show(&mut self, rope: &Rope, at: usize, center: bool) {
         let (row, x) = self.locate(rope, at);
         let h = f64::from(self.line_height());
-        let y = row as f64 * h;
+        let y = self.row_top(row);
         let view = f64::from(self.size.1);
         let margin = (h * 1.5).min((view - h) / 2.0).max(0.0);
         let (top, bottom) = (self.scroll.1, self.scroll.1 + view);
@@ -552,6 +574,9 @@ impl View {
             let (a, b) = (batch.map(r.begin(), false), batch.map(r.end(), true));
             *r = Region::new(a, b);
         }
+        for p in &mut self.phantoms {
+            p.region = batch.map_region(&p.region);
+        }
         let folded = !self.folds.is_empty();
         self.folds = (self.folds.iter())
             .map(|f| batch.map(f.start, true)..batch.map(f.end, false))
@@ -568,9 +593,10 @@ impl View {
                 };
                 self.rows.splice(e.line, e.removed + 1, &counts);
             }
+            self.arrange(rope);
         }
         if let Some((line, offset)) = top {
-            let y = self.rows.row_of(line) as f64 * f64::from(self.line_height()) + offset;
+            let y = self.row_top(self.rows.row_of(line)) + offset;
             self.shown_y += y - self.scroll.1;
             self.scroll.1 = y;
         }
@@ -580,9 +606,8 @@ impl View {
     /// The line at the top edge, counted in the text after the edits, and how
     /// far its first row is scrolled out. Uses the old rows only.
     fn top_line_after(&self, batch: &Batch) -> (usize, f64) {
-        let h = f64::from(self.line_height());
-        let (line, _) = self.rows.line_of((self.scroll.1 / h) as usize);
-        let offset = self.scroll.1 - self.rows.row_of(line) as f64 * h;
+        let (line, _) = self.rows.line_of(self.row_at(self.scroll.1) as usize);
+        let offset = self.scroll.1 - self.row_top(self.rows.row_of(line));
         let mut line = line;
         for e in batch.edits.iter().filter(|e| e.removed != e.added) {
             if e.line < line {
@@ -590,6 +615,121 @@ impl View {
             }
         }
         (line, offset)
+    }
+
+    /// Where a row begins, from the top of the text.
+    pub fn row_top(&self, row: usize) -> f64 {
+        row as f64 * f64::from(self.line_height()) + self.gaps.before(row)
+    }
+
+    /// The row at a height and which part of it. May be past the last row.
+    pub fn row_at(&self, y: f64) -> f64 {
+        self.gaps.row_at(y, f64::from(self.line_height()))
+    }
+
+    pub fn content_height(&self) -> f64 {
+        self.row_count() as f64 * f64::from(self.line_height()) + self.gaps.total()
+    }
+
+    pub fn phantoms(&self) -> &[Phantom] {
+        &self.phantoms
+    }
+
+    /// Replaces the phantoms that have a key.
+    pub fn set_phantoms(&mut self, rope: &Rope, key: &str, mut new: Vec<Phantom>) {
+        if new.is_empty() && !self.phantoms.iter().any(|p| &*p.key == key) {
+            return;
+        }
+        // The same content still has the same size.
+        let known: HashMap<_, _> =
+            self.phantoms.iter().filter_map(|p| Some((p.html.clone(), p.size?))).collect();
+        for p in &mut new {
+            p.size = p.size.or_else(|| known.get(&p.html).copied());
+        }
+        self.change_phantoms(rope, |all| {
+            all.retain(|p| &*p.key != key);
+            all.append(&mut new);
+        });
+    }
+
+    /// Takes the sizes of phantoms that were laid out.
+    pub fn phantoms_measured(&mut self, rope: &Rope, sizes: &HashMap<u64, (f32, f32)>) {
+        self.change_phantoms(rope, |all| {
+            for p in all {
+                p.size = sizes.get(&p.id).copied().or(p.size);
+            }
+        });
+    }
+
+    /// Changes phantoms and keeps the text at the top in place.
+    fn change_phantoms(&mut self, rope: &Rope, change: impl FnOnce(&mut Vec<Phantom>)) {
+        let top = self.top_position(rope);
+        let mut lines = self.inline_lines(rope);
+        change(&mut self.phantoms);
+        self.phantoms.sort_by_key(|p| p.region.begin());
+        lines.extend(self.inline_lines(rope));
+        self.layouts.borrow_mut().clear();
+        self.recount(rope, lines);
+        self.arrange(rope);
+        self.restore_top(rope, top);
+        self.clamp_scroll();
+    }
+
+    /// Lines whose number of rows depends on phantoms.
+    fn inline_lines(&self, rope: &Rope) -> Vec<usize> {
+        if !self.wraps() {
+            return vec![];
+        }
+        let inline = self.phantoms.iter().filter(|p| p.place == Place::Inline);
+        inline.map(|p| rope.byte_to_line(p.region.begin().min(rope.len()))).collect()
+    }
+
+    fn recount_inline(&mut self, rope: &Rope) {
+        self.recount(rope, self.inline_lines(rope));
+    }
+
+    fn recount(&mut self, rope: &Rope, mut lines: Vec<usize>) {
+        for l in &mut lines {
+            *l = self.display_line(rope, *l);
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        for line in lines {
+            let n = self.count_rows(rope, line);
+            if n != self.rows.rows_of(line) {
+                self.rows.splice(line, 1, &[(1, n)]);
+            }
+        }
+    }
+
+    /// The phantoms inside of a line.
+    fn inline(&self, line: &Range<usize>) -> Vec<Inline> {
+        let from = self.phantoms.partition_point(|p| p.region.begin() < line.start);
+        (self.phantoms[from..].iter())
+            .take_while(|p| p.region.begin() <= line.end)
+            .filter(|p| p.place == Place::Inline)
+            .filter_map(|p| Some(Inline { at: p.region.begin(), width: p.size?.0, id: p.id }))
+            .collect()
+    }
+
+    /// Makes room for phantoms that are below lines or higher than them.
+    fn arrange(&mut self, rope: &Rope) {
+        self.gaps.clear();
+        let h = self.line_height();
+        for i in 0..self.phantoms.len() {
+            let p = &self.phantoms[i];
+            let at = p.region.begin().min(rope.len());
+            let height = match (p.place, p.size) {
+                (Place::Inline, size) => size.map_or(0.0, |s| s.1 - h),
+                (_, size) => size.map_or(0.0, |s| s.1),
+            };
+            let hidden = self.folds.iter().any(|f| f.start < at && at < f.end);
+            let under = (height > 0.0 && !hidden).then(|| {
+                let row = self.row_of(rope, at);
+                (row, self.gaps.add(row, f64::from(height)) as f32)
+            });
+            self.phantoms[i].under = under;
+        }
     }
 
     pub fn folds(&self) -> &[Range<usize>] {
@@ -652,7 +792,7 @@ impl View {
     pub fn index_changed(&mut self, rope: &Rope, top: usize) {
         self.layouts.borrow_mut().clear();
         self.rebuild_rows(rope);
-        let offset = self.scroll.1 % f64::from(self.line_height());
+        let offset = self.scroll.1 - self.row_top(self.row_at(self.scroll.1) as usize);
         self.restore_top(rope, (top, offset));
     }
 

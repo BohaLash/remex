@@ -5,7 +5,8 @@ mod common;
 
 use common::Test;
 use remex_config::{Value, json, map};
-use remex_editor::Effect;
+use remex_editor::phantom::Place;
+use remex_editor::{Effect, Region};
 use std::time::{Duration, Instant};
 
 fn with(name: &str, code: &str) -> Test {
@@ -192,4 +193,30 @@ fn guide() {
     let v = t.open("", "«one» two");
     run(&mut t, "shout", "{}");
     assert_eq!(t.app.text(v), "ONE! two");
+}
+
+#[test]
+fn phantoms() {
+    let mut t = with(
+        "lua-phantoms",
+        r#"
+        remex.text_command("hint", function(view)
+          view:set_phantoms("k", {
+            { region = remex.region(1, 2), html = "<a href='x'>go</a>", place = "below",
+              on_navigate = function(href) print("went to " .. href) end },
+            { region = remex.region(3), html = "plain" },
+          })
+        end)
+        remex.text_command("no_hint", function(view) view:erase_phantoms("k") end)
+        "#,
+    );
+    let v = t.open("", "żółw|");
+    run(&mut t, "hint", "null");
+    let list = t.app.view(v).phantoms().to_vec();
+    assert_eq!(list.len(), 2, "{:?}", t.app.console);
+    assert_eq!((list[0].region, list[0].place), (Region::new(2, 4), Place::Below));
+    list[0].on_navigate.clone().unwrap()(&mut t.app, list[0].id, "there");
+    assert!(t.app.console.iter().any(|l| l.contains("went to there")), "{:?}", t.app.console);
+    run(&mut t, "no_hint", "null");
+    assert!(t.app.view(v).phantoms().is_empty());
 }

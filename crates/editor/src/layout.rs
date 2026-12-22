@@ -73,6 +73,8 @@ pub enum GlyphKind {
     Control,
     /// Stands for folded text.
     Fold,
+    /// Space for HTML of a plugin, without any text.
+    Phantom(u64),
 }
 
 /// One cluster of a laid out line.
@@ -84,6 +86,14 @@ pub struct Glyph {
     pub x: f32,
     pub width: f32,
     pub kind: GlyphKind,
+}
+
+/// HTML inside of a line: its position, width and id.
+#[derive(Clone, Copy, Debug)]
+pub struct Inline {
+    pub at: usize,
+    pub width: f32,
+    pub id: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +116,12 @@ pub struct LineLayout {
     pub giant: Option<usize>,
 }
 
+impl Glyph {
+    fn phantom(p: &Inline) -> Glyph {
+        Glyph { at: p.at, len: 0, x: 0.0, width: p.width, kind: GlyphKind::Phantom(p.id) }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutOptions {
     pub tab_size: usize,
@@ -123,9 +139,11 @@ impl LineLayout {
         line: usize,
         range: Range<usize>,
         folds: &[Range<usize>],
+        inline: &[Inline],
         m: &dyn Measure,
         o: LayoutOptions,
     ) -> LineLayout {
+        let mut inline = inline.iter().peekable();
         let mut l = LineLayout {
             line,
             range: range.clone(),
@@ -148,6 +166,9 @@ impl LineLayout {
             let text = rope.text_lossless(at..end);
             let mut i = 0;
             while i < text.len() {
+                while let Some(p) = inline.next_if(|p| p.at <= at + i) {
+                    l.push(&mut x, &mut breaks, &mut indent, o, Glyph::phantom(p), b'x');
+                }
                 let b = text.as_bytes()[i];
                 let next_ascii = text.as_bytes().get(i + 1).is_none_or(u8::is_ascii);
                 let (len, width, kind) = match b {
@@ -176,6 +197,12 @@ impl LineLayout {
                     b,
                 );
                 i += len;
+            }
+            let hidden = fold.map_or(range.end, |f| f.end);
+            while let Some(p) = inline.next_if(|p| p.at < hidden || (fold.is_none() && p.at == hidden)) {
+                if p.at <= end {
+                    l.push(&mut x, &mut breaks, &mut indent, o, Glyph::phantom(p), b'x');
+                }
             }
             if let Some(f) = fold {
                 let g = Glyph { at: f.start, len: f.len(), x: 0.0, width: em * 3.0, kind: GlyphKind::Fold };
@@ -231,7 +258,8 @@ impl LineLayout {
         o: LayoutOptions,
     ) -> LineLayout {
         let part = giant_row_range(rope, &range, row, giant_stride(m, o.wrap));
-        let mut l = LineLayout::new(rope, line, part, &[], m, LayoutOptions { wrap: f32::INFINITY, ..o });
+        let mut l =
+            LineLayout::new(rope, line, part, &[], &[], m, LayoutOptions { wrap: f32::INFINITY, ..o });
         l.giant = Some(row);
         l
     }
@@ -244,7 +272,8 @@ impl LineLayout {
 
     /// Row and x position of a byte offset.
     pub fn locate(&self, at: usize) -> (usize, f32) {
-        let i = self.glyphs.partition_point(|g| g.at + g.len <= at);
+        // Positions are before the HTML at the same place.
+        let i = self.glyphs.partition_point(|g| g.at + g.len <= at && !(g.len == 0 && g.at == at));
         let row = self.rows.partition_point(|r| r.glyph <= i) - 1;
         match self.glyphs.get(i) {
             // Inside of folded text the position is that of the fold.

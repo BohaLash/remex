@@ -286,6 +286,46 @@ class Late(sublime_plugin.EventListener):
 }
 
 #[test]
+fn phantoms() {
+    let Some(mut l) = with(
+        "py-phantoms",
+        r#"
+import sublime, sublime_plugin
+from sublime import Phantom, PhantomSet, Region
+
+class HintCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        v = self.view
+        self.set = PhantomSet(v, "hints")
+        first = Phantom(Region(1, 2), "<a href='a&amp;b'>go</a>", sublime.LAYOUT_BELOW, lambda h: print("went", h))
+        self.set.update([first])
+        one = v.add_phantom("own", Region(3), "one")
+        two = v.add_phantom("own", Region(4), "two")
+        v.insert(edit, 0, "123")
+        print("moved", v.query_phantom(first.id), v.query_phantoms([two, one]))
+        # Those that are kept stay where the edit moved them.
+        self.set.update([first, Phantom(Region(0), "more")])
+        v.erase_phantom_by_id(one)
+        print("left", v.query_phantoms([one, two, first.id]))
+"#,
+    ) else {
+        return;
+    };
+    let v = l.t.open("", "a żółw|");
+    l.run("hint", "null");
+    l.until("it is done", |l| l.said("left"));
+    assert!(l.said("moved [Region(4, 5)] [Region(7, 7), Region(6, 6)]"), "{:?}", l.t.app.console);
+    assert!(l.said("left [Region(-1, -1), Region(7, 7), Region(4, 5)]"), "{:?}", l.t.app.console);
+    let list = l.t.app.view(v).phantoms().to_vec();
+    assert_eq!(
+        list.iter().map(|p| &*p.html).collect::<Vec<_>>(),
+        ["more", "<a href='a&amp;b'>go</a>", "two"]
+    );
+    list[1].on_navigate.clone().unwrap()(&mut l.t.app, list[1].id, "a&b");
+    l.until("the link arrives", |l| l.said("went a&b"));
+}
+
+#[test]
 fn dialogs_settings_and_threads() {
     let Some(mut l) = with(
         "py-dialogs",

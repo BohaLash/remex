@@ -361,6 +361,28 @@ impl<'a> Painter<'a> {
         self.texture(path).map(|(s, d)| (s.size[0] / d, s.size[1] / d))
     }
 
+    /// A picture that is not a file, by a name that is only its own.
+    pub fn picture(&mut self, key: &str, load: &mut dyn FnMut() -> Option<remex_theme::Image>, r: Rect) {
+        if let Some(s) = self.backend.image(key, load) {
+            self.push(self.snap(r), s.uv, Color::WHITE, [0.0, 0.0, kind::IMAGE, 0.0]);
+        }
+    }
+
+    pub fn picture_size(
+        &self,
+        key: &str,
+        load: &mut dyn FnMut() -> Option<remex_theme::Image>,
+    ) -> Option<(f32, f32)> {
+        self.backend.image(key, load).map(|s| (s.size[0], s.size[1]))
+    }
+
+    /// An image that fills a rectangle.
+    pub fn stretched(&mut self, path: &str, r: Rect) {
+        if let Some((s, _)) = self.texture(path) {
+            self.push(self.snap(r), s.uv, Color::WHITE, [0.0, 0.0, kind::IMAGE, 0.0]);
+        }
+    }
+
     /// Stretches the middle of an image and keeps its margins.
     fn nine_slice(&mut self, path: &str, r: Rect, m: [f32; 4], center: bool, color: Color) {
         let Some((s, density)) = self.texture(path) else { return };

@@ -42,7 +42,8 @@ pub enum Target {
     OverlayScroll,
     CompletionRow(usize),
     CompletionScroll,
-    Link(String),
+    /// In a popup, or in a phantom of a view.
+    Link(Option<(ViewId, u64)>, std::rc::Rc<str>),
     Popup,
     /// Outside of an overlay: closes it.
     Outside,
@@ -495,7 +496,7 @@ impl Ui {
         }
         match self.mouse.and_then(|m| self.target(m)).map(|t| t.1) {
             Some(Target::Text(_)) => Cursor::Text,
-            Some(Target::Link(_)) => Cursor::Hand,
+            Some(Target::Link(..)) => Cursor::Hand,
             Some(Target::SideEdge | Target::Split(true, _)) => Cursor::ResizeH,
             Some(Target::PanelEdge | Target::Split(false, _)) => Cursor::ResizeV,
             _ => Cursor::Arrow,
@@ -544,7 +545,7 @@ impl Ui {
         if !matches!(target, Target::CompletionRow(_) | Target::CompletionScroll) {
             app.completions.hide();
         }
-        if !matches!(target, Target::Popup | Target::Link(_)) {
+        if !matches!(target, Target::Popup | Target::Link(..)) {
             app.hide_popup();
         }
         let in_overlay = matches!(target, Target::OverlayRow(_) | Target::OverlayScroll | Target::Nothing)
@@ -659,14 +660,27 @@ impl Ui {
                     app.run_text(v, "commit_completion", &Value::Null);
                 }
             }
-            Target::Link(href) => {
-                let navigate = app.popup.as_ref().and_then(|p| p.on_navigate.clone());
-                match navigate {
-                    Some(f) => f(app, &href),
-                    None => app.effects.push(remex_editor::Effect::OpenUrl(href)),
+            Target::Link(from, href) => self.follow(app, from, &href),
+            _ => {}
+        }
+    }
+
+    /// A click on a link in a popup, or in a phantom of a view.
+    fn follow(&self, app: &mut App, from: Option<(ViewId, u64)>, href: &str) {
+        let open = |app: &mut App| app.effects.push(remex_editor::Effect::OpenUrl(href.to_owned()));
+        match from {
+            None => match app.popup.as_ref().and_then(|p| p.on_navigate.clone()) {
+                Some(f) => f(app, href),
+                None => open(app),
+            },
+            Some((v, id)) => {
+                let phantom = app.views.get(&v).and_then(|v| v.phantoms().iter().find(|p| p.id == id));
+                match phantom.map(|p| p.on_navigate.clone()) {
+                    Some(Some(f)) => f(app, id, href),
+                    Some(None) => open(app),
+                    None => {}
                 }
             }
-            _ => {}
         }
     }
 
@@ -787,7 +801,7 @@ impl Ui {
     fn drag_minimap(&self, app: &mut App, v: ViewId, y: f64, grab: f64, height: f32, _top: Option<f64>) {
         let view = app.view_mut(v);
         let max = view.max_scroll();
-        let ratio = 2.0 / f64::from(view.line_height());
+        let ratio = view.row_count() as f64 * 2.0 / view.content_height();
         let content = view.row_count() as f64 * 2.0;
         let shown = f64::from(view.size.1) * ratio;
         // The viewport moves through whichever is smaller.
@@ -840,8 +854,7 @@ impl Ui {
                 let view = app.view(v);
                 let rope = &app.buffer(v).rope;
                 let to = (at.0 - r.x + view.scroll.0, f64::from(at.1 - r.y) + view.shown_y);
-                let h = f64::from(view.line_height());
-                let row = |y: f64| ((y / h).max(0.0) as usize).min(view.row_count() - 1);
+                let row = |y: f64| (view.row_at(y.max(0.0)) as usize).min(view.row_count() - 1);
                 let (first, last) = (row(from.1), row(to.1));
                 let rows = first.min(last)..=first.max(last);
                 let mut all: Vec<Region> = rows
@@ -1208,7 +1221,7 @@ impl Ui {
         let r = self.text_rect(app, v);
         let (row, x) = view.locate(&app.buffer(v).rope, at);
         let h = view.line_height();
-        let y = (row as f64 * f64::from(h) - view.shown_y) as f32;
+        let y = (view.row_top(row) - view.shown_y) as f32;
         Some(Rect::new(r.x + x - view.scroll.0, r.y + y, 1.0, h))
     }
 

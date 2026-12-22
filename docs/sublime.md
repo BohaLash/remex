@@ -50,8 +50,8 @@ The answers of the plugin API were compared with those of Sublime Text Build
 most others are about places outside of the text. What is known to be
 missing or different:
 
-- Phantoms appear as plain text at the end of their line. `minihtml` works in
-  popups.
+- `minihtml` in popups and phantoms knows boxes, colors, fonts, lists, links and
+  images. Positioning (`position`, `top`, `text-align`) is ignored.
 - HTML and image sheets are only partly there.
 - `context_backtrace`, `indexed_references`, `set_reference_document` and
   `workspace_file_name` do nothing or give an empty answer.

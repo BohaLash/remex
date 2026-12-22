@@ -721,7 +721,7 @@ fn append_results(app: &mut App, v: ViewId, text: &str, found: Vec<Range<usize>>
         app.select(v, vec![Region::caret(start)]);
         let (view, b) = app.both(v);
         view.show(&b.rope, b.rope.len(), false);
-        view.scroll.1 = view.first_row(b.rope.byte_to_line(start + 1)) as f64 * f64::from(view.line_height());
+        view.scroll.1 = view.row_top(view.first_row(b.rope.byte_to_line(start + 1)));
         view.clamp_scroll();
     }
     let window = app.window_of(v);

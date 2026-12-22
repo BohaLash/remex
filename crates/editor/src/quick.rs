@@ -339,6 +339,21 @@ fn refilter_goto(app: &mut App, w: WindowId, text: &str) {
     (o.items, o.rows, o.selected, o.scroll) = (items, rows, 0, 0.0);
 }
 
+/// What an empty list says.
+pub fn nothing_found(app: &App, w: WindowId) -> &'static str {
+    let Some(window) = app.window(w) else { return "" };
+    let Some(o) = &window.overlay else { return "" };
+    if !matches!(o.mode, OverlayMode::Goto { .. }) {
+        return "No matches";
+    }
+    let no_files = app.index.project_files.get(&w).is_none_or(|f| f.is_empty());
+    match split_goto(&app.text(o.input)).1 {
+        Some((':', _)) => "Type the number of a line",
+        None if no_files => "No open file matches. Open a folder to find all files in it.",
+        _ => "No matches",
+    }
+}
+
 fn buffer_words(app: &App, v: ViewId) -> Vec<String> {
     let rope = &app.buffer(v).rope;
     let text = rope.text_lossless(0..rope.floor_char(rope.len().min(4 << 20)));

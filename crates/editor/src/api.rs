@@ -7,6 +7,7 @@ use crate::app::{App, Effect, FileDialog, Popup};
 use crate::files::{OpenFlags, parse_position};
 use crate::find::{FindFlags, Finder};
 use crate::motion;
+use crate::phantom::{Navigate, Phantom, Place};
 use crate::quick::{self, Item};
 use crate::region::Region;
 use crate::symbols::Kind;
@@ -1017,19 +1018,18 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "layout_extent" => {
             let view = app.view(v);
-            let height = view.row_count() as f64 * f64::from(view.line_height());
-            vec![f64::from(view.content_width()).into(), height.into()].into()
+            vec![f64::from(view.content_width()).into(), view.content_height().into()].into()
         }
         "line_height" => f64::from(app.view(v).line_height()).into(),
         "em_width" => f64::from(app.view(v).measure().em()).into(),
         "text_to_layout" => {
             let (row, x) = app.view(v).locate(&rope, at(0));
-            vec![f64::from(x).into(), (row as f64 * f64::from(app.view(v).line_height())).into()].into()
+            vec![f64::from(x).into(), app.view(v).row_top(row).into()].into()
         }
         "layout_to_text" => {
             let n = |i: usize| a.get(0).items().get(i).and_then(Value::as_f64).unwrap_or(0.0);
             let view = app.view(v);
-            let row = (n(1).max(0.0) / f64::from(view.line_height())) as usize;
+            let row = view.row_at(n(1).max(0.0)) as usize;
             point(view.hit_row(&rope, row.min(view.row_count() - 1), n(0) as f32, false))
         }
         "scope_name" => scope_string(app.buffer_mut(v).scope_at(at(0))).into(),
@@ -1260,6 +1260,45 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             strings(words.iter().map(|c| c.trigger.as_str()))
         }
         "folded_regions" => list(app.view(v).folds(), |r| both(r.clone())),
+        // Key, phantoms as `[id, region, html, place]`, and what gets clicked
+        // links together with the id.
+        "set_phantoms" => {
+            let navigate = a.callback(2).map(|id| later(back, id));
+            let navigate: Option<Navigate> = navigate.map(|f| {
+                Rc::new(move |app: &mut App, id: u64, href: &str| {
+                    f(app, vec![(id as i64).into(), href.into()])
+                }) as _
+            });
+            let key: Rc<str> = a.str(0)?.into();
+            let phantom = |p: &Value| -> Result<Phantom, String> {
+                let p = p.items();
+                let get = |i: usize| p.get(i).unwrap_or(&Value::Null);
+                Ok(Phantom {
+                    id: get(0).as_i64().ok_or("a phantom has an id")? as u64,
+                    key: key.clone(),
+                    region: region(&rope, get(1))?,
+                    html: get(2).as_str().unwrap_or("").into(),
+                    place: Place::new(get(3).as_i64().unwrap_or(0)),
+                    on_navigate: navigate.clone(),
+                    size: None,
+                    under: None,
+                })
+            };
+            let new = a.get(1).items().iter().map(phantom).collect::<Result<Vec<_>, _>>()?;
+            app.view_mut(v).set_phantoms(&rope, &key, new);
+            app.redraw = true;
+            Value::Null
+        }
+        // Where phantoms are now, by their ids.
+        "query_phantoms" => {
+            let all = app.view(v).phantoms();
+            let find = |id: &Value| all.iter().find(|p| Some(p.id as i64) == id.as_i64());
+            let nowhere = || Value::from(vec![(-1).into(), (-1).into()]);
+            let ids = a.get(0).items().iter();
+            ids.map(|id| find(id).map_or_else(nowhere, |p| from_region(&rope, &p.region)))
+                .collect::<Vec<_>>()
+                .into()
+        }
         // Content, place, width, height, and what gets links and the end.
         "show_popup" => {
             app.hide_popup();

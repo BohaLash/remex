@@ -750,20 +750,58 @@ class PhantomSet:
         # The view may be gone, and other threads may be waiting.
         if self.phantoms:
             view, key = self.view, self.key
-            set_timeout(lambda: view.erase_phantoms(key))
+            set_timeout(lambda: view.is_valid() and view.erase_phantoms(key))
 
     def update(self, new_phantoms):
-        self.phantoms = list(new_phantoms)
-        _show_phantoms(self.view, self.key, self.phantoms)
+        new_phantoms = list(new_phantoms)
+        if self.phantoms:
+            # Edits have moved those that are kept.
+            _where_now(self.view, self.phantoms)
+        kept = {id(p) for p in self.phantoms}
+        for p in new_phantoms:
+            if id(p) not in kept or p.id is None:
+                p.id = _phantom_id()
+        self.phantoms = new_phantoms
+        _show_phantoms(self.view, self.key, new_phantoms)
+
+
+# The phantoms of each view and key, and what links in them do.
+_phantoms = {}
+_phantom_links = {}
+_last_phantom = 0
+_phantom_callback = None
+
+
+def _phantom_id():
+    global _last_phantom
+    _last_phantom += 1
+    return _last_phantom
+
+
+def _where_now(view, phantoms):
+    for p, region in zip(phantoms, view.query_phantoms([p.id for p in phantoms])):
+        if region.a >= 0:
+            p.region = region
 
 
 def _show_phantoms(view, key, phantoms):
-    """The editor has no phantoms. It shows their text behind the line."""
-    if not phantoms:
-        return _call("view.erase_regions", view.id(), "phantom." + key)
-    texts = [_re.sub(r"<style.*?</style>", "", str(p.content), flags=_re.S) for p in phantoms]
-    regions = [p.region for p in phantoms]
-    _call("view.add_regions", view.id(), "phantom." + key, regions, "", "", HIDDEN | PERSISTENT, texts)
+    global _phantom_callback
+    if _phantom_callback is None:
+        _phantom_callback = _callback(_follow_phantom_link)
+    for p in _phantoms.pop((view.id(), key), ()):
+        _phantom_links.pop(p.id, None)
+    if phantoms:
+        _phantoms[view.id(), key] = list(phantoms)
+    for p in phantoms:
+        _phantom_links[p.id] = (view, p.on_navigate)
+    shown = [[p.id, p.region, str(p.content), p.layout] for p in phantoms]
+    _call("view.set_phantoms", view.id(), key, shown, _phantom_callback)
+
+
+def _follow_phantom_link(me, href):
+    view, on_navigate = _phantom_links.get(me, (None, None))
+    if view:
+        _open_link(on_navigate, view)(href)
 
 
 # Completions
@@ -1549,29 +1587,27 @@ class View(_Thing):
         self._do("erase_regions", key)
 
     def add_phantom(self, key, region, content, layout=LAYOUT_INLINE, on_navigate=None):
-        PhantomSet._count += 1
         p = Phantom(region, content, layout, on_navigate)
-        p.id = PhantomSet._count
-        phantoms = _phantoms.setdefault((self.view_id, key), [])
-        phantoms.append(p)
-        _show_phantoms(self, key, phantoms)
+        p.id = _phantom_id()
+        before = _phantoms.get((self.view_id, key), [])
+        _where_now(self, before)
+        _show_phantoms(self, key, before + [p])
         return p.id
 
     def erase_phantoms(self, key):
-        _phantoms.pop((self.view_id, key), None)
         _show_phantoms(self, key, [])
 
     def erase_phantom_by_id(self, pid):
         for (view, key), phantoms in list(_phantoms.items()):
             if view == self.view_id and any(p.id == pid for p in phantoms):
-                phantoms[:] = [p for p in phantoms if p.id != pid]
-                _show_phantoms(self, key, phantoms)
+                _where_now(self, phantoms)
+                _show_phantoms(self, key, [p for p in phantoms if p.id != pid])
 
     def query_phantom(self, pid):
         return self.query_phantoms([pid])
 
     def query_phantoms(self, pids):
-        return [p.region for (v, _), ps in _phantoms.items() if v == self.view_id for p in ps if p.id in pids]
+        return _regions(self._do("query_phantoms", list(pids))) if pids else []
 
     def assign_syntax(self, syntax):
         try:
@@ -1657,9 +1693,6 @@ class View(_Thing):
             regions = [regions]
         texts = [self.substr(r) for r in regions] if regions else [self.substr(Region(0, self.size()))]
         return "<pre>%s</pre>" % "\n".join(map(_html.escape, texts))
-
-
-_phantoms = {}
 
 
 def _open_link(on_navigate, view):

@@ -5,8 +5,8 @@ mod common;
 
 use common::Test;
 use remex_config::Value;
-use remex_editor::ViewId;
 use remex_editor::keymap::mods;
+use remex_editor::{Region, ViewId};
 use remex_theme::Image;
 use remex_ui::scene::kind;
 use remex_ui::{Backend, Button, Cursor, FontId, FontMetrics, FontSpec, Rect, Sprite, Ui, menu};
@@ -322,6 +322,97 @@ fn completions_and_popups() {
     let opened =
         |e: &remex_editor::Effect| matches!(e, remex_editor::Effect::OpenUrl(u) if u == "https://x.y");
     assert!(s.t.app.effects.iter().any(opened));
+}
+
+#[test]
+fn phantoms() {
+    use remex_editor::phantom::{Phantom, Place};
+    let mut s = Screen::new("ui-phantoms");
+    let text = (0..60).map(|i| format!("row{i:02} text\n")).collect::<String>();
+    let v = s.t.open("", &format!("|{text}"));
+    let clicked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = clicked.clone();
+    let follow: remex_editor::phantom::Navigate =
+        std::rc::Rc::new(move |_, id, href| log.borrow_mut().push((id, href.to_owned())));
+    let phantom = |id: u64, at: usize, html: &str, place: Place| Phantom {
+        id,
+        key: "k".into(),
+        region: Region::caret(at),
+        html: html.into(),
+        place,
+        on_navigate: Some(follow.clone()),
+        size: None,
+        under: None,
+    };
+    let plain: Vec<(f32, f32)> = ["row01", "row02", "row03", "row04"].map(|r| s.find(r)).to_vec();
+    let html = "<style>a { padding: 3px }</style><div>first</div><div>go <a href='there'>link</a></div>";
+    let list = vec![
+        phantom(1, 11 + 6, html, Place::Below),
+        phantom(2, 33 + 3, "<b>hint</b>", Place::Inline),
+        phantom(3, 11, "again", Place::Block),
+    ];
+    let rope = s.t.app.rope(v);
+    s.t.app.view_mut(v).set_phantoms(&rope, "k", list);
+    // Two phantoms of 24 and 44 points are below the second line.
+    assert_eq!(s.find("row01"), plain[0]);
+    let y = |s: &mut Screen, text: &str| s.find(text).1;
+    assert_eq!(y(&mut s, "row02"), plain[1].1 + 68.0);
+    let (row, first, again) = (s.find("row01"), s.find("first"), s.find("again"));
+    assert_eq!((first.0 - row.0, again.0 - row.0), (60.0, 0.0));
+    assert!(row.1 < again.1 && again.1 < first.1);
+    // The one in the line moves what is after it.
+    assert_eq!(y(&mut s, "hint"), plain[2].1 + 68.0);
+    let view = s.t.app.view(v);
+    assert_eq!([36, 37].map(|at| view.locate(&rope, at)), [(3, 30.0), (3, 30.0 + 49.0 + 10.0)]);
+    // Clicks below them hit the right text, and links work.
+    let at = s.find("row04");
+    s.click(at, 1, 0);
+    assert_eq!(s.t.app.view(v).selection.first().b, 44);
+    let link = s.find("link");
+    s.click(link, 1, 0);
+    assert_eq!(*clicked.borrow(), [(1, "there".to_owned())]);
+    // They follow the text, also when it is scrolled and folded.
+    s.t.app.select(v, vec![Region::caret(0)]);
+    s.t.keys("enter");
+    assert_eq!(y(&mut s, "first"), first.1 + 20.0);
+    s.t.app.view_mut(v).scroll_by(0.0, 60.0);
+    assert_eq!(y(&mut s, "first"), first.1 - 40.0);
+    let rope = s.t.app.rope(v);
+    s.t.app.view_mut(v).fold(&rope, [5..30]);
+    assert!(!s.sees("first") && s.sees("hint"));
+    s.t.app.view_mut(v).unfold(&rope, &[5..30]);
+    // What is on the screen stays in place when others are gone.
+    s.t.app.view_mut(v).scroll_by(0.0, 200.0);
+    let before = s.find("row20");
+    s.t.app.view_mut(v).set_phantoms(&rope, "k", vec![]);
+    assert_eq!(s.find("row20"), before);
+    assert_eq!(s.t.app.view(v).content_height(), 62.0 * 20.0);
+}
+
+#[test]
+fn phantoms_in_wrapped_lines() {
+    use remex_editor::phantom::{Phantom, Place};
+    let mut s = Screen::new("ui-phantoms-wrap");
+    let v = s.t.open("", &format!("|{}\nnext\n", "word ".repeat(14).trim_end()));
+    s.t.app.view_mut(v).settings.set("word_wrap", Value::Bool(true));
+    let rope = s.t.app.rope(v);
+    let (view, _) = s.t.app.both(v);
+    view.settings_changed(&rope);
+    let next = s.find("next").1;
+    let hint = Phantom {
+        id: 1,
+        key: "k".into(),
+        region: Region::caret(5),
+        html: "a rather long hint".into(),
+        place: Place::Inline,
+        on_navigate: None,
+        size: None,
+        under: None,
+    };
+    s.t.app.view_mut(v).set_phantoms(&rope, "k", vec![hint]);
+    assert_eq!(s.find("next").1, next + 20.0);
+    s.t.app.view_mut(v).set_phantoms(&rope, "k", vec![]);
+    assert_eq!(s.find("next").1, next);
 }
 
 #[test]

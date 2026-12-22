@@ -70,6 +70,9 @@ The methods of views and windows have the names of the API of Sublime Text:
   `view:set_sel(regions)` replaces the selection. There is no `edit`.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:show_popup(html, { at, max_width, max_height, on_navigate, on_hide })`
+- `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows
+  HTML in the text. `place` is `"inline"`, `"below"` or `"block"`. They replace
+  the earlier ones with this key; `view:erase_phantoms(key)` removes them.
 - `view:add_regions(key, regions, { scope, icon, flags, annotations })`, with
   the numbers in `remex.region_flags`.
 - `window:show_quick_panel(items, on_select, { selected, placeholder,

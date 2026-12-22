@@ -1,5 +1,6 @@
 //! Drawing a view: text, gutter, selections, minimap and scroll bars.
 
+use crate::html;
 use crate::paint::{self, Painter};
 use crate::scene::{FontId, FontSpec, Rect};
 use crate::ui::{Carets, Target, Ui};
@@ -8,6 +9,7 @@ use remex_editor::cmd_diff::{self, Hunk};
 use remex_editor::find::{FindFlags, Finder};
 use remex_editor::highlight::LineSpans;
 use remex_editor::layout::GlyphKind;
+use remex_editor::phantom::{Phantom, Place};
 use remex_editor::view::region_flags as rf;
 use remex_editor::{App, Region, ViewId, WindowId};
 use remex_text::Rope;
@@ -23,6 +25,124 @@ pub struct ViewCache {
     brackets: Option<(u64, usize, Option<(usize, usize)>)>,
     hunks: Option<(u64, Rc<Vec<Hunk>>)>,
     minimap: Minimap,
+    phantoms: Phantoms,
+}
+
+/// The phantoms of a view by their content, laid out for some look.
+#[derive(Default)]
+struct Phantoms {
+    base: Option<(Rc<ColorScheme>, html::Base)>,
+    docs: HashMap<Rc<str>, Rc<html::Doc>>,
+    /// Those for an older look, which are used until there is time.
+    old: HashMap<Rc<str>, Rc<html::Doc>>,
+}
+
+/// Space around phantoms: above and below, and at the sides of inline ones.
+const AROUND: (f32, f32, f32) = (2.0, 4.0, 5.0);
+
+/// Finds out how large phantoms are, those on the screen first.
+fn measure_phantoms(
+    ui: &mut Ui,
+    p: &Painter,
+    app: &mut App,
+    v: ViewId,
+    scheme: &Rc<ColorScheme>,
+    width: f32,
+) {
+    let view = app.view(v);
+    let cache = &mut ui.views.entry(v).or_default().phantoms;
+    if view.phantoms().is_empty() {
+        *cache = Phantoms::default();
+        return;
+    }
+    let base = html::Base {
+        mono: mono_family(&view.settings),
+        size: view.settings.float("font_size", 12.0) as f32,
+        code: true,
+        line: Some(view.line_height()),
+        margins: true,
+        width: width.floor(),
+    };
+    if !cache.base.as_ref().is_some_and(|(s, b)| Rc::ptr_eq(s, scheme) && *b == base) {
+        cache.old.extend(cache.docs.drain());
+        cache.base = Some((scheme.clone(), base.clone()));
+    }
+    let rope = &app.buffer(v).rope;
+    let seen = view.visible_range(rope);
+    let is_new = |c: &Phantoms, p: &Phantom| p.size.is_none() || !c.docs.contains_key(&p.html);
+    let mut todo: Vec<&Phantom> = view.phantoms().iter().filter(|p| is_new(cache, p)).collect();
+    if todo.is_empty() {
+        cache.old.clear();
+        if cache.docs.len() > view.phantoms().len() * 2 + 32 {
+            let used: HashSet<&Rc<str>> = view.phantoms().iter().map(|p| &p.html).collect();
+            cache.docs.retain(|html, _| used.contains(html));
+        }
+        return;
+    }
+    todo.sort_by_key(|p| !seen.contains(&p.region.begin()));
+    let begin = Instant::now();
+    let mut sizes = HashMap::new();
+    for phantom in todo {
+        if begin.elapsed() > Duration::from_millis(4) {
+            ui.moving = true;
+            break;
+        }
+        let doc = (cache.docs.entry(phantom.html.clone()))
+            .or_insert_with(|| Rc::new(html::layout(p, &phantom.html, scheme, &base)));
+        let size = match phantom.place {
+            Place::Inline => ((doc.width + AROUND.1 + AROUND.2).ceil(), doc.height),
+            _ => (doc.width, doc.height + AROUND.0 * 2.0),
+        };
+        if phantom.size != Some(size) {
+            sizes.insert(phantom.id, size);
+        }
+    }
+    if !sizes.is_empty() {
+        let (view, b) = app.both(v);
+        view.phantoms_measured(&b.rope, &sizes);
+    }
+}
+
+fn phantoms(ui: &mut Ui, p: &mut Painter, app: &App, v: ViewId, rows: &[Row], x: f32, h: f32) {
+    let view = app.view(v);
+    let Some(cache) = ui.views.get(&v).map(|c| &c.phantoms) else { return };
+    let doc = |html: &Rc<str>| cache.docs.get(html).or_else(|| cache.old.get(html)).cloned();
+    let mut found = Vec::new();
+    let mut inline = HashMap::new();
+    for row in rows {
+        let sub = if row.layout.giant.is_some() { 0 } else { row.sub };
+        for g in row.layout.row_glyphs(sub) {
+            if let GlyphKind::Phantom(id) = g.kind {
+                inline.insert(id, (g.x, row.y));
+            }
+        }
+    }
+    for a in view.phantoms() {
+        let at = match a.place {
+            Place::Inline => inline.get(&a.id).copied(),
+            _ => a.under.and_then(|(row, dy)| {
+                let row = rows.iter().find(|r| r.row == row)?;
+                let left = if a.place == Place::Block { 0.0 } else { row.extent_at(a.region.begin()) };
+                Some((left, row.y + h + dy + AROUND.0))
+            }),
+        };
+        if let (Some((left, top)), Some(doc)) = (at, doc(&a.html)) {
+            // Small ones are in the middle of the row.
+            let (left, top) = match a.place {
+                Place::Inline => (left + AROUND.1, top + ((h - doc.height) / 2.0).max(0.0)),
+                _ => (left, top),
+            };
+            found.push((a.id, doc, x + left, top));
+        }
+    }
+    for (id, doc, x, y) in found {
+        if let Some(c) = doc.background {
+            p.rect(Rect::new(x, y, doc.width, doc.height), c);
+        }
+        for (r, href) in html::draw(p, &doc, x, y) {
+            ui.hit(r.intersect(&p.clip()), Target::Link(Some((v, id)), href));
+        }
+    }
 }
 
 /// Change count, rows, whether the text is highlighted, and the color scheme.
@@ -174,6 +294,8 @@ impl<'a> Colors<'a> {
 /// One row on the screen.
 struct Row {
     y: f32,
+    /// Number in the view.
+    row: usize,
     line: usize,
     sub: usize,
     layout: Rc<remex_editor::layout::LineLayout>,
@@ -184,6 +306,10 @@ struct Row {
 }
 
 impl Row {
+    fn extent_at(&self, at: usize) -> f32 {
+        self.layout.locate(at).1
+    }
+
     /// Horizontal extent of a range within the row.
     fn extent(&self, a: usize, b: usize, newline: f32) -> Option<(f32, f32)> {
         let whole_line = self.ends && b > self.range.end && a <= self.range.end;
@@ -200,7 +326,6 @@ impl Row {
 
 fn rows(app: &App, v: ViewId, rope: &Rope, top: f32) -> Vec<Row> {
     let view = app.view(v);
-    let h = view.line_height();
     let mut out = Vec::new();
     for row in view.visible_rows() {
         let (line, sub_row) = view.line_at_row(row);
@@ -211,7 +336,8 @@ fn rows(app: &App, v: ViewId, rope: &Rope, top: f32) -> Vec<Row> {
         let giant_last = layout.giant.is_none_or(|n| sub_row + 1 >= n);
         let end = if layout.giant.is_some() { glyphs.last().map_or(end, |g| g.at + g.len) } else { end };
         out.push(Row {
-            y: top + (row as f64 * f64::from(h) - view.shown_y) as f32,
+            y: top + (view.row_top(row) - view.shown_y) as f32,
+            row,
             line,
             sub: sub_row,
             range: start..end,
@@ -267,6 +393,10 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
                 view.show(&b.rope, view.selection.first().b, false);
             }
         }
+    }
+    measure_phantoms(ui, p, app, v, &scheme, text.w);
+    {
+        let (view, b) = app.both(v);
         let rows = view.visible_rows();
         view.discover_giants(&b.rope, rows);
         if view.animate(p.animations.seconds) {
@@ -299,6 +429,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
             brackets(ui, p, app, v, &scheme, &rows, x0, h);
         }
         carets(ui, p, app, v, &scheme, x0, r.y, h, em, look.focused);
+        phantoms(ui, p, app, v, &rows, x0, h);
         annotations(p, app, v, &scheme, &rows, text, h);
     });
     if gutter.w > 8.0 && !widget {
@@ -693,7 +824,7 @@ fn glyphs(
                     let wide = p.text_width(font, &label);
                     p.text(font, &label, gx + (g.width - wide) / 2.0, baseline, dim);
                 }
-                GlyphKind::Tab => {}
+                GlyphKind::Tab | GlyphKind::Phantom(_) => {}
             }
         }
     }
@@ -751,7 +882,7 @@ fn white_space(
         let sub = if row.layout.giant.is_some() { 0 } else { row.sub };
         for g in row.layout.row_glyphs(sub) {
             let b = rope.byte_at(g.at);
-            if !matches!(b, Some(b' ' | b'\t')) || g.width == 0.0 || n > 20_000 {
+            if !matches!(b, Some(b' ' | b'\t')) || g.len == 0 || g.width == 0.0 || n > 20_000 {
                 continue;
             }
             if !all {
@@ -851,7 +982,7 @@ fn carets(
     let from = view.selection.partition_point(|r| r.b < visible.start);
     for r in view.selection[from..].iter().take_while(|r| r.b <= visible.end) {
         let (row, cx) = view.locate(rope, r.b);
-        let y = top + (row as f64 * f64::from(h) - view.shown_y) as f32;
+        let y = top + (view.row_top(row) - view.shown_y) as f32;
         if y > clip.bottom() || y + h < clip.y {
             continue;
         }
@@ -1059,14 +1190,14 @@ const MINI_COLUMN: f32 = 1.0;
 /// that the view shows as a range of `y`.
 pub fn minimap_scroll(app: &App, v: ViewId, height: f32) -> (f64, f64, f64) {
     let view = app.view(v);
-    let h = f64::from(view.line_height());
-    let ratio = f64::from(MINI_ROW) / h;
+    // Rows are the same in both, but phantoms are only in the text.
+    let mini = |y: f64| view.row_at(y) * f64::from(MINI_ROW);
     let content = view.row_count() as f64 * f64::from(MINI_ROW);
-    let shown = f64::from(view.size.1) * ratio;
+    let shown = mini(view.shown_y + f64::from(view.size.1)) - mini(view.shown_y);
     let room = (content + shown.min(f64::from(height)) * 0.0 - f64::from(height)).max(0.0);
     let max = view.max_scroll();
     let top = if max > 0.0 { room * (view.shown_y / max).clamp(0.0, 1.0) } else { 0.0 };
-    (top, view.shown_y * ratio - top, shown)
+    (top, mini(view.shown_y) - top, shown)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1166,7 +1297,8 @@ fn minimap_bars(
             if x > columns {
                 break;
             }
-            let blank = g.kind == GlyphKind::Tab || (g.len == 1 && rope.byte_at(g.at) == Some(b' '));
+            let blank =
+                g.len == 0 || g.kind == GlyphKind::Tab || (g.len == 1 && rope.byte_at(g.at) == Some(b' '));
             if blank {
                 out.extend(bar.take());
                 continue;

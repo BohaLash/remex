@@ -371,3 +371,19 @@ fn carets_blink_without_a_new_scene() {
     s.ui.blink(&s.t.app);
     assert_eq!(before, s.ui.scene.instances);
 }
+
+#[test]
+fn an_empty_window_says_what_to_do() {
+    let mut s = Screen::new("welcome");
+    let key = |s: &Screen| s.t.app.prefs.keymap.keys_for("new_file", &Value::Null).unwrap();
+    let text = format!("Create a new file with {}", key(&s));
+    let (x, y) = s.find(&text);
+    assert!((x - 3.0 + text.chars().count() as f32 * 5.0 - 500.0).abs() < 2.0 && (250.0..450.0).contains(&y));
+    assert!(s.sees("drag and drop"));
+    // There is no room for it in a small window.
+    s.ui.size = (300.0, 700.0);
+    assert!(!s.sees("Create"));
+    s.ui.size = (1000.0, 700.0);
+    s.t.open("", "text");
+    assert!(!s.sees("Create"));
+}

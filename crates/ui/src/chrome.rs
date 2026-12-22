@@ -1,7 +1,7 @@
 //! Tabs, side bar and status bar.
 
 use crate::paint::{self, Painter};
-use crate::scene::Rect;
+use crate::scene::{FontSpec, Rect};
 use crate::text::{self, Look};
 use crate::ui::{Target, Ui, args};
 use remex_config::Value;
@@ -64,6 +64,7 @@ fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, sho
     let focus = window.focused_view();
     let minimap = window.minimap_visible && !window.distraction_free;
     let free = window.distraction_free;
+    let alone = window.groups.len() == 1;
     if show_tabs {
         let props = p.props("tabset_control", Attrs::default());
         let height = props.num("tab_height").unwrap_or(30.0) + props.margin("content_margin")[1].min(8.0);
@@ -78,6 +79,9 @@ fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, sho
     if shown.is_empty() {
         p.rect(r, p.scheme_background);
         ui.hit(r, Target::Tabs(g));
+        if alone {
+            welcome(p, app, r);
+        }
         return;
     }
     let width = (r.w / shown.len() as f32).floor();
@@ -98,6 +102,37 @@ fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, sho
                 app.prefs.scheme(&app.view(*v).settings).foreground().fade(0.15),
             );
         }
+    }
+}
+
+/// Says what to do in a window without files.
+fn welcome(p: &mut Painter, app: &App, r: Rect) {
+    let open = if cfg!(target_os = "macos") { "prompt_open" } else { "prompt_open_file" };
+    // The keys are those of the user, who may have none for this.
+    let with = |command: &str| {
+        let keys = app.prefs.keymap.keys_for(command, &Value::Null);
+        keys.map_or(String::new(), |k| format!(" with {k}"))
+    };
+    let lines = [
+        (28.0, true, 0.75, 44.0, "Remex".to_owned()),
+        (13.0, false, 0.6, 22.0, "A small, fast text editor in the spirit of Sublime Text.".to_owned()),
+        (13.0, false, 0.0, 20.0, String::new()),
+        (13.0, false, 0.45, 22.0, format!("Create a new file{}", with("new_file"))),
+        (13.0, false, 0.45, 22.0, format!("Open an existing one{}, or drag and drop it here", with(open))),
+    ];
+    let lines = lines.map(|(size, bold, strength, height, text)| {
+        let font = p.backend.font(&FontSpec { family: String::new(), size, bold, italic: false });
+        (font, strength, height, p.text_width(font, &text), text)
+    });
+    let wide = lines.iter().map(|l| l.3).fold(0.0, f32::max);
+    let mut place = r.center(wide, lines.iter().map(|l| l.2).sum());
+    if place.w + 40.0 > r.w || place.h + 40.0 > r.h {
+        return;
+    }
+    let color = app.prefs.scheme(&app.prefs.global()).foreground();
+    for (font, strength, height, width, text) in lines {
+        let row = place.cut_top(height);
+        p.text(font, &text, row.x + (row.w - width) / 2.0, p.baseline(font, row), color.fade(strength));
     }
 }
 
@@ -298,7 +333,7 @@ pub fn side_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
                         p.node("file_system_entry", Attrs::default(), 2, c, |p, _| {
                             let own = p.props("sidebar_label", attrs);
                             let font = match bold && row.is_root {
-                                true => p.backend.font(&crate::scene::FontSpec {
+                                true => p.backend.font(&FontSpec {
                                     family: String::new(),
                                     size: own.num("font.size").unwrap_or(12.0),
                                     bold: true,

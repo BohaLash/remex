@@ -1,0 +1,498 @@
+//! The view that fills a window: gets events and shows the Metal layer.
+
+use crate::keys;
+use crate::shell::{self, Shell};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
+    NSPasteboardTypeFileURL, NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSViewLayerContentsRedrawPolicy,
+};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSPoint, NSRange,
+    NSRangePointer, NSRect, NSSize, NSString, NSURL,
+};
+use objc2_metal::MTLPixelFormat;
+use objc2_quartz_core::{CADisplayLink, CALayer, CAMetalLayer};
+use remex_editor::context::KeyResult;
+use remex_editor::keymap::mods;
+use remex_editor::{App, WindowId};
+use remex_ui::{Button, Cursor, Ui};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+
+pub struct Ivars {
+    window: WindowId,
+    pub layer: Retained<CAMetalLayer>,
+    pub link: RefCell<Option<Retained<CADisplayLink>>>,
+    /// A key that an input method got first and may give back.
+    offered: RefCell<Option<Retained<NSEvent>>>,
+    /// Movement of mouse wheels that is too small to scroll by.
+    swallow_key: Cell<bool>,
+}
+
+define_class!(
+    // Safety: NSView may be subclassed, and there is no `Drop`.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RemexView"]
+    #[ivars = Ivars]
+    pub struct RemexView;
+
+    unsafe impl NSObjectProtocol for RemexView {}
+
+    /// Methods of NSView and NSResponder.
+    impl RemexView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(isOpaque))]
+        fn is_opaque(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(makeBackingLayer))]
+        fn make_backing_layer(&self) -> Retained<CALayer> {
+            self.ivars().layer.clone().into_super()
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.fit_layer();
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn backing_changed(&self) {
+            self.fit_layer();
+        }
+
+        #[unsafe(method(displayLayer:))]
+        fn display_layer(&self, _layer: &CALayer) {
+            let id = self.ivars().window;
+            shell::with(|s| s.draw_now(id, true));
+        }
+
+        #[unsafe(method(tick:))]
+        fn tick(&self, _link: &CADisplayLink) {
+            let id = self.ivars().window;
+            shell::with(|s| s.tick(id));
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            for a in self.trackingAreas() {
+                self.removeTrackingArea(&a);
+            }
+            let options = NSTrackingAreaOptions::MouseMoved
+                | NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::CursorUpdate
+                | NSTrackingAreaOptions::ActiveInKeyWindow
+                | NSTrackingAreaOptions::InVisibleRect;
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    self.bounds(),
+                    options,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+        }
+
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, _e: &NSEvent) {
+            self.show_cursor();
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            let control = e.modifierFlags().contains(NSEventModifierFlags::Control);
+            self.press(e, if control { Button::Right } else { Button::Left });
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, e: &NSEvent) {
+            self.press(e, Button::Right);
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, e: &NSEvent) {
+            self.press(e, Button::Middle);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, e: &NSEvent) {
+            self.moved(e);
+        }
+
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, e: &NSEvent) {
+            self.moved(e);
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, e: &NSEvent) {
+            self.moved(e);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, e: &NSEvent) {
+            self.release(e);
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, e: &NSEvent) {
+            self.release(e);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &NSEvent) {
+            self.ui(|app, ui| ui.mouse_leave(app));
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            let at = self.at(e);
+            let (mut x, mut y) = (e.scrollingDeltaX() as f32, e.scrollingDeltaY() as f32);
+            if !e.hasPreciseScrollingDeltas() {
+                // Steps of a wheel count lines.
+                (x, y) = (x * 18.0, y * 18.0);
+            }
+            if x != 0.0 || y != 0.0 {
+                self.ui(|app, ui| ui.scroll(app, at, x, y));
+            }
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, e: &NSEvent) -> objc2::runtime::Bool {
+            let key_window = self.window().is_some_and(|w| w.isKeyWindow());
+            let p = keys::press(e);
+            if !key_window || p.key.mods & (mods::SUPER | mods::CTRL) == 0 || self.is_composing() {
+                return false.into();
+            }
+            let done = self.key(&p);
+            // The same event comes again as a normal key press.
+            self.ivars().swallow_key.set(!done && p.key.mods & mods::SUPER == 0);
+            done.into()
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            NSCursor::setHiddenUntilMouseMoves(true);
+            let p = keys::press(e);
+            let tried = self.ivars().swallow_key.take();
+            let shortcut = p.key.mods & (mods::SUPER | mods::CTRL) != 0;
+            if self.is_composing() || !shortcut && self.has_input_method() {
+                self.ivars().offered.replace(Some(objc2::Message::retain(e)));
+                self.interpretKeyEvents(&NSArray::from_slice(&[e]));
+                self.ivars().offered.take();
+                return;
+            }
+            if !tried && self.key(&p) {
+                return;
+            }
+            if !p.text.is_empty() {
+                let id = self.ivars().window;
+                shell::with(|s| s.app.type_text(id, &p.text));
+            } else if !shortcut {
+                // Dead keys start to compose a letter.
+                self.interpretKeyEvents(&NSArray::from_slice(&[e]));
+            }
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _: Option<&AnyObject>) {
+            self.run("cut");
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _: Option<&AnyObject>) {
+            self.run("copy");
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _: Option<&AnyObject>) {
+            self.run("paste");
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _: Option<&AnyObject>) {
+            self.run("select_all");
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _: Option<&AnyObject>) {
+            self.run("undo");
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _: Option<&AnyObject>) {
+            self.run("redo_or_repeat");
+        }
+    }
+
+    unsafe impl NSTextInputClient for RemexView {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, text: &AnyObject, range: NSRange) {
+            let (text, id) = (plain(text), self.ivars().window);
+            let offered = self.ivars().offered.take();
+            // A letter that an input method lets through may have a binding.
+            if let Some(p) = offered.map(|e| keys::press(&e)).filter(|p| p.text == text)
+                && !self.is_composing()
+                && self.key(&p)
+            {
+                return;
+            }
+            shell::with(|s| {
+                let Some(v) = s.app.window(id).and_then(|w| w.focused_view()) else { return };
+                if s.app.composing(v).is_some() {
+                    s.app.compose(v, "", 0..0);
+                } else if range.location != NSNotFound as usize && range.length > 0 {
+                    // The accent menu replaces the letter that was typed.
+                    s.app.run("left_delete", &remex_config::Value::Null);
+                }
+                s.app.type_text(id, &text);
+            });
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, _command: Sel) {
+            if let Some(e) = self.ivars().offered.take() {
+                self.key(&keys::press(&e));
+            }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(&self, text: &AnyObject, selected: NSRange, _range: NSRange) {
+            let (text, id) = (plain(text), self.ivars().window);
+            let byte = |units: usize| {
+                let mut left = units;
+                let take = |c: &char| {
+                    let more = left > 0;
+                    left = left.saturating_sub(c.len_utf16());
+                    more
+                };
+                text.chars().take_while(take).map(char::len_utf8).sum::<usize>()
+            };
+            let range = byte(selected.location)..byte(selected.location + selected.length);
+            shell::with(|s| {
+                if let Some(v) = s.app.window(id).and_then(|w| w.focused_view()) {
+                    s.app.compose(v, &text, range);
+                }
+            });
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {
+            let id = self.ivars().window;
+            shell::with(|s| {
+                if let Some(v) = s.app.window(id).and_then(|w| w.focused_view()) {
+                    s.app.end_composing(v);
+                }
+            });
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange::new(0, 0)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            if self.is_composing() { NSRange::new(0, 1) } else { NSRange::new(NSNotFound as usize, 0) }
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            self.is_composing()
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn substring(
+            &self,
+            _range: NSRange,
+            _actual: NSRangePointer,
+        ) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect(&self, _range: NSRange, _actual: NSRangePointer) -> NSRect {
+            let id = self.ivars().window;
+            let find = |s: &mut Shell| {
+                let w = s.windows.iter().find(|w| w.id == id)?;
+                w.ui.caret_rect(&s.app)
+            };
+            let Some(r) = shell::with(find).flatten() else { return NSRect::ZERO };
+            let size = NSSize::new(f64::from(r.w), f64::from(r.h));
+            let r = NSRect::new(NSPoint::new(f64::from(r.x), f64::from(r.y)), size);
+            let r = self.convertRect_toView(r, None);
+            self.window().map_or(r, |w| w.convertRectToScreen(r))
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index(&self, _at: NSPoint) -> usize {
+            NSNotFound as usize
+        }
+    }
+
+    unsafe impl NSDraggingDestination for RemexView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let p = self.convertPoint_fromView(info.draggingLocation(), None);
+            let at = (p.x as f32, p.y as f32);
+            let mut paths: Vec<PathBuf> = vec![];
+            for item in info.draggingPasteboard().pasteboardItems().iter().flatten() {
+                let text = item.stringForType(unsafe { NSPasteboardTypeFileURL });
+                let path = text.and_then(|t| NSURL::URLWithString(&t)).and_then(|u| u.path());
+                paths.extend(path.map(|p| PathBuf::from(p.to_string())));
+            }
+            let id = self.ivars().window;
+            shell::with(|s| {
+                let on_side_bar = s.windows.iter().any(|w| w.id == id && w.ui.is_side_bar(at));
+                s.app.open_paths(id, &paths, on_side_bar);
+            });
+            true
+        }
+    }
+);
+
+/// Input methods pass plain strings or ones with attributes.
+fn plain(text: &AnyObject) -> String {
+    if let Some(s) = text.downcast_ref::<NSAttributedString>() {
+        return s.string().to_string();
+    }
+    text.downcast_ref::<NSString>().map_or(String::new(), |s| s.to_string())
+}
+
+impl RemexView {
+    pub fn new(mtm: MainThreadMarker, window: WindowId, frame: NSRect) -> Retained<RemexView> {
+        let layer = CAMetalLayer::new();
+        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        layer.setOpaque(true);
+        let srgb = unsafe { objc2_core_graphics::kCGColorSpaceSRGB };
+        layer.setColorspace(objc2_core_graphics::CGColorSpace::with_name(Some(srgb)).as_deref());
+        let ivars = Ivars {
+            window,
+            layer,
+            link: RefCell::default(),
+            offered: RefCell::default(),
+            swallow_key: Cell::new(false),
+        };
+        let this = RemexView::alloc(mtm).set_ivars(ivars);
+        let this: Retained<RemexView> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        this.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
+        this.setWantsLayer(true);
+        unsafe { this.registerForDraggedTypes(&NSArray::from_slice(&[NSPasteboardTypeFileURL])) };
+        if this.respondsToSelector(sel!(displayLinkWithTarget:selector:)) {
+            let link = unsafe { this.displayLinkWithTarget_selector(&this, sel!(tick:)) };
+            link.setPaused(true);
+            unsafe {
+                let modes = objc2_foundation::NSRunLoopCommonModes;
+                link.addToRunLoop_forMode(&objc2_foundation::NSRunLoop::mainRunLoop(), modes);
+            }
+            this.ivars().link.replace(Some(link));
+        }
+        this
+    }
+
+    pub fn fit_layer(&self) {
+        let Some(w) = self.window() else { return };
+        let (scale, size) = (w.backingScaleFactor(), self.bounds().size);
+        let layer = &self.ivars().layer;
+        layer.setContentsScale(scale);
+        layer.setDrawableSize(NSSize::new((size.width * scale).round(), (size.height * scale).round()));
+        let id = self.ivars().window;
+        shell::with(|s| s.resized(id, (size.width as f32, size.height as f32), scale as f32));
+    }
+
+    fn at(&self, e: &NSEvent) -> (f32, f32) {
+        let p = self.convertPoint_fromView(e.locationInWindow(), None);
+        (p.x as f32, p.y as f32)
+    }
+
+    fn ui(&self, f: impl FnOnce(&mut App, &mut Ui)) {
+        let id = self.ivars().window;
+        shell::with(|s| {
+            if let Some(w) = s.windows.iter_mut().find(|w| w.id == id) {
+                f(&mut s.app, &mut w.ui);
+            }
+        });
+    }
+
+    fn press(&self, e: &NSEvent, button: Button) {
+        let (at, clicks) = (self.at(e), e.clickCount().max(1) as usize);
+        let held = keys::modifiers(e.modifierFlags());
+        self.ui(|app, ui| ui.mouse_down(app, at, button, clicks, held));
+    }
+
+    fn moved(&self, e: &NSEvent) {
+        let at = self.at(e);
+        self.ui(|app, ui| ui.mouse_move(app, at));
+        self.show_cursor();
+    }
+
+    fn release(&self, e: &NSEvent) {
+        let at = self.at(e);
+        let copy = e.modifierFlags().contains(NSEventModifierFlags::Option);
+        self.ui(|app, ui| ui.mouse_up(app, at, copy));
+    }
+
+    fn show_cursor(&self) {
+        let mut shape = Cursor::Arrow;
+        self.ui(|_, ui| shape = ui.cursor());
+        #[allow(deprecated)]
+        let c = match shape {
+            Cursor::Arrow => NSCursor::arrowCursor(),
+            Cursor::Text => NSCursor::IBeamCursor(),
+            Cursor::Hand => NSCursor::pointingHandCursor(),
+            Cursor::ResizeH => NSCursor::resizeLeftRightCursor(),
+            Cursor::ResizeV => NSCursor::resizeUpDownCursor(),
+        };
+        c.set();
+    }
+
+    fn key(&self, p: &remex_editor::context::KeyPress) -> bool {
+        let id = self.ivars().window;
+        shell::with(|s| s.app.key_press(id, p) == KeyResult::Handled).unwrap_or(false)
+    }
+
+    fn run(&self, command: &str) {
+        let id = self.ivars().window;
+        shell::with(|s| s.app.run_in(Some(id), None, command, &remex_config::Value::Null));
+    }
+
+    fn is_composing(&self) -> bool {
+        let id = self.ivars().window;
+        let find = |s: &mut Shell| s.app.composing(s.app.window(id)?.focused_view()?);
+        shell::with(find).flatten().is_some()
+    }
+
+    /// Does the keyboard go through an input method, as for Japanese?
+    fn has_input_method(&self) -> bool {
+        let source = self.inputContext().and_then(|c| c.selectedKeyboardInputSource());
+        source.is_some_and(|s| s.to_string().starts_with("com.apple.inputmethod"))
+    }
+}

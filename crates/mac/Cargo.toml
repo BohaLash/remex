@@ -1,0 +1,27 @@
+[package]
+name = "remex-mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+remex-config.workspace = true
+remex-editor.workspace = true
+remex-theme.workspace = true
+remex-ui.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = { version = "0.3", default-features = false }
+libc.workspace = true
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-foundation = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+
+[dev-dependencies]
+miniz_oxide.workspace = true

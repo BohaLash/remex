@@ -1,0 +1,938 @@
+//! Connects the editor with AppKit: the run loop, windows and what the editor
+//! asks the system to do.
+
+use crate::fonts::{Fonts, ViewFont};
+use crate::menubar;
+use crate::metal::{Device, Renderer};
+use crate::view::RemexView;
+use crate::watch::Watcher;
+use block2::RcBlock;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_core_foundation::{
+    CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, CFRunLoopSource,
+    CFRunLoopSourceContext, CFRunLoopTimer, kCFRunLoopCommonModes,
+};
+use objc2_foundation::*;
+use objc2_quartz_core::CATransaction;
+use remex_config::{Settings, Value};
+use remex_editor::app::{ChoiceDone, FileDialog, PathsDone};
+use remex_editor::layout::Measure;
+use remex_editor::prefs::{Bundle, Paths, Prefs};
+use remex_editor::{App, Effect, Platform, WindowId};
+use remex_ui::Ui;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+/// How to start.
+pub struct Options {
+    pub paths: Paths,
+    pub bundle: Bundle,
+    /// Do not restore the last session.
+    pub fresh: bool,
+    /// Called before the first window is shown, to open files.
+    pub setup: Box<dyn FnOnce(&mut App)>,
+}
+
+pub struct Win {
+    pub id: WindowId,
+    pub ui: Ui,
+    ns: Retained<NSWindow>,
+    view: Retained<RemexView>,
+    dirty: bool,
+    /// When to draw again if nothing happens before.
+    due: Option<Instant>,
+    shown: bool,
+    /// Frames without changes since the display link runs.
+    idle: u32,
+    title: (String, Option<PathBuf>, bool),
+    chrome: Option<[f32; 4]>,
+}
+
+pub struct Shell {
+    pub app: App,
+    pub windows: Vec<Win>,
+    fonts: Rc<Fonts>,
+    renderer: Option<Renderer>,
+    device: Option<Receiver<Result<Device, String>>>,
+    watcher: Option<Watcher>,
+    delegate: Retained<Delegate>,
+    quitting: bool,
+}
+
+type Job = Box<dyn FnOnce(&mut Shell)>;
+
+thread_local! {
+    static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
+    static LATER: RefCell<VecDeque<Job>> = const { RefCell::new(VecDeque::new()) };
+    static TIMER: RefCell<Option<CFRetained<CFRunLoopTimer>>> = const { RefCell::new(None) };
+    static PUMPING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs code with the state. AppKit calls back from many places, also while
+/// the state is in use: then nothing happens.
+pub fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
+    SHELL.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Runs code once the state is free, before the run loop sleeps.
+pub fn later(f: impl FnOnce(&mut Shell) + 'static) {
+    LATER.with(|l| l.borrow_mut().push_back(Box::new(f)));
+    CFRunLoop::main().expect("there is one").wake_up();
+}
+
+struct Mac {
+    fonts: Rc<Fonts>,
+    waker: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Platform for Mac {
+    fn measure(&self, s: &Settings) -> Rc<dyn Measure> {
+        Rc::new(ViewFont::new(self.fonts.clone(), s))
+    }
+
+    fn clipboard(&self) -> Option<String> {
+        let text = NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString })?;
+        Some(text.to_string())
+    }
+
+    fn set_clipboard(&self, text: &str) {
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    }
+
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.waker.clone()
+    }
+}
+
+/// A source that wakes the main thread, whichever thread signals it.
+fn waker() -> Arc<dyn Fn() + Send + Sync> {
+    struct Source(CFRetained<CFRunLoopSource>);
+    // Safety: sources may be signalled from any thread.
+    unsafe impl Send for Source {}
+    unsafe impl Sync for Source {}
+    unsafe extern "C-unwind" fn nothing(_: *mut std::ffi::c_void) {}
+    let mut context = CFRunLoopSourceContext {
+        version: 0,
+        info: null_mut(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: Some(nothing),
+    };
+    let source = unsafe { CFRunLoopSource::new(None, 0, &mut context) }.expect("a run loop source");
+    let main = CFRunLoop::main().expect("there is one");
+    main.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+    let source = Source(source);
+    Arc::new(move || {
+        let source = &source;
+        source.0.signal();
+        if let Some(main) = CFRunLoop::main() {
+            main.wake_up();
+        }
+    })
+}
+
+fn system_is_dark() -> bool {
+    let key = ns_string!("AppleInterfaceStyle");
+    NSUserDefaults::standardUserDefaults().stringForKey(key).is_some_and(|s| s.to_string() == "Dark")
+}
+
+/// Runs the application until it quits.
+pub fn run(o: Options) {
+    let mtm = MainThreadMarker::new().expect("called from the main thread");
+    let (tx, device) = channel();
+    std::thread::spawn(move || drop(tx.send(Device::new())));
+    let ns = NSApplication::sharedApplication(mtm);
+    ns.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    register_defaults();
+    let delegate = Delegate::new(mtm);
+    ns.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+    let fonts = Rc::new(Fonts::default());
+    let mut prefs = Prefs::load(o.paths, o.bundle);
+    prefs.dark = system_is_dark();
+    let mut app = App::new(prefs, Box::new(Mac { fonts: fonts.clone(), waker: waker() }));
+    let restored = !o.fresh && app.restore_session();
+    if !restored || app.windows.is_empty() {
+        app.new_window();
+    }
+    (o.setup)(&mut app);
+    let shell = Shell {
+        app,
+        windows: vec![],
+        fonts,
+        renderer: None,
+        device: Some(device),
+        watcher: None,
+        delegate: delegate.clone(),
+        quitting: false,
+    };
+    SHELL.with(|s| s.replace(Some(shell)));
+    start_pump();
+    pump();
+    menubar::install(mtm, &delegate);
+    #[allow(deprecated)]
+    ns.activateIgnoringOtherApps(true);
+    CATransaction::flush();
+    later(|s| {
+        s.app.load_metadata();
+        s.watch();
+    });
+    ns.run();
+}
+
+fn register_defaults() {
+    // Holding a key repeats it instead of showing accents.
+    let no = NSNumber::new_bool(false);
+    let keys = [ns_string!("ApplePressAndHoldEnabled"), ns_string!("NSAutomaticWindowAnimationsEnabled")];
+    let d = NSDictionary::from_slices(&keys, &[no.as_ref(), no.as_ref()]);
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&d) };
+}
+
+unsafe extern "C-unwind" fn before_waiting(
+    _: *mut CFRunLoopObserver,
+    _: CFRunLoopActivity,
+    _: *mut std::ffi::c_void,
+) {
+    pump();
+}
+
+unsafe extern "C-unwind" fn timer_fired(_: *mut CFRunLoopTimer, _: *mut std::ffi::c_void) {}
+
+/// Work happens right before the run loop would sleep, after all events.
+fn start_pump() {
+    let main = CFRunLoop::main().expect("there is one");
+    unsafe {
+        let activity = CFRunLoopActivity::BeforeWaiting.0;
+        let o = CFRunLoopObserver::new(None, activity, true, 0, Some(before_waiting), null_mut());
+        main.add_observer(o.as_deref(), kCFRunLoopCommonModes);
+        // Fires far in the future until it is needed.
+        let t = CFRunLoopTimer::new(None, 1e10, 1e10, 0, 0, Some(timer_fired), null_mut());
+        main.add_timer(t.as_deref(), kCFRunLoopCommonModes);
+        TIMER.with(|x| x.replace(t));
+    }
+}
+
+fn pump() {
+    if PUMPING.replace(true) {
+        return;
+    }
+    autoreleasepool(|_| {
+        for _ in 0..20 {
+            while let Some(job) = LATER.with(|l| l.borrow_mut().pop_front()) {
+                if with(job).is_none() {
+                    break;
+                }
+            }
+            let Some(effects) = with(|s| {
+                s.app.run_tasks();
+                std::mem::take(&mut s.app.effects)
+            }) else {
+                break;
+            };
+            let more = !effects.is_empty();
+            // The state is free here: AppKit may call back.
+            PUMPING.set(false);
+            effects.into_iter().for_each(run_effect);
+            PUMPING.set(true);
+            if !more && LATER.with(|l| l.borrow().is_empty()) {
+                break;
+            }
+        }
+        let next = with(Shell::frames).flatten();
+        TIMER.with(|t| {
+            if let Some(t) = &*t.borrow() {
+                let at = next.map_or(1e10, |n| {
+                    CFAbsoluteTimeGetCurrent() + n.saturating_duration_since(Instant::now()).as_secs_f64()
+                });
+                t.set_next_fire_date(at);
+            }
+        });
+    });
+    PUMPING.set(false);
+}
+
+impl Shell {
+    pub fn delegate(&self) -> Retained<Delegate> {
+        self.delegate.clone()
+    }
+
+    pub fn window(&mut self, id: WindowId) -> Option<&mut Win> {
+        self.windows.iter_mut().find(|w| w.id == id)
+    }
+
+    fn renderer(&mut self) -> &Renderer {
+        if let Some(rx) = self.device.take() {
+            match rx.recv().unwrap_or_else(|_| Err("the graphics thread stopped".into())) {
+                Ok(d) => self.renderer = Some(Renderer::new(d)),
+                Err(e) => fatal(&format!("Remex cannot draw: {e}.")),
+            }
+        }
+        self.renderer.as_ref().expect("created above")
+    }
+
+    /// Draws what changed. Returns when there is something to do next.
+    fn frames(&mut self) -> Option<Instant> {
+        if std::mem::take(&mut self.app.redraw) {
+            self.windows.iter_mut().for_each(|w| w.dirty = true);
+        }
+        let now = Instant::now();
+        let mut next = self.app.next_timer();
+        for i in 0..self.windows.len() {
+            let w = &mut self.windows[i];
+            if w.due.is_some_and(|d| d <= now) {
+                w.dirty = true;
+            }
+            let running = w.view.ivars().link.borrow().as_ref().is_some_and(|l| !l.isPaused());
+            // While frames follow each other the display sets the pace.
+            if w.dirty && !running && w.is_visible() {
+                let id = w.id;
+                self.draw_now(id, false);
+            }
+            if let Some(d) = self.windows[i].due {
+                next = Some(next.map_or(d, |n| n.min(d)));
+            }
+        }
+        next
+    }
+
+    /// The display is ready for another frame.
+    pub fn tick(&mut self, id: WindowId) {
+        let animated = self.app.views.values().any(|v| v.shown_y != v.scroll.1);
+        if std::mem::take(&mut self.app.redraw) || animated {
+            self.windows.iter_mut().for_each(|w| w.dirty = true);
+        }
+        let app = &mut self.app;
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        w.dirty |= w.ui.tick(app);
+        if w.dirty || w.due.is_some_and(|d| d <= Instant::now()) {
+            w.idle = 0;
+            self.draw_now(id, false);
+        } else {
+            w.idle += 1;
+            if w.idle > 20 {
+                w.set_running(false);
+            }
+        }
+    }
+
+    pub fn draw_now(&mut self, id: WindowId, resizing: bool) {
+        self.renderer();
+        let Some(i) = self.windows.iter().position(|w| w.id == id) else { return };
+        let (app, fonts) = (&mut self.app, &self.fonts);
+        let w = &mut self.windows[i];
+        if w.ui.size.0 < 1.0 || w.ui.size.1 < 1.0 {
+            return;
+        }
+        w.dirty = false;
+        w.ui.key = !w.shown || w.ns.isKeyWindow();
+        let next = w.ui.draw(app, &**fonts);
+        w.due = next.map(|d| Instant::now() + d);
+        let layer = &w.view.ivars().layer;
+        let sync = resizing || !w.shown;
+        layer.setPresentsWithTransaction(sync);
+        let renderer = self.renderer.as_ref().expect("created above");
+        if layer.device().is_none() {
+            layer.setDevice(Some(&renderer.device.device));
+        }
+        let ok =
+            renderer.present(&w.ui.scene, &fonts.atlas, remex_ui::Backend::generation(&**fonts), layer, sync);
+        // Without a surface to draw to, try again soon.
+        if !ok {
+            w.dirty = true;
+            w.due = Some(Instant::now() + Duration::from_millis(16));
+        }
+        if w.shown && (w.ui.is_moving() || w.is_active_soon()) {
+            w.set_running(true);
+        }
+        w.update_title(app);
+    }
+
+    pub fn resized(&mut self, id: WindowId, size: (f32, f32), scale: f32) {
+        let Some(w) = self.window(id) else { return };
+        if (w.ui.size, w.ui.scale) != (size, scale) {
+            (w.ui.size, w.ui.scale) = (size, scale);
+            w.dirty = true;
+            if w.shown {
+                self.draw_now(id, true);
+            }
+        }
+    }
+
+    /// Watches the folders that matter now.
+    pub fn watch(&mut self) {
+        let folders = self.app.watched();
+        self.watcher
+            .get_or_insert_with(|| {
+                Watcher::new(Box::new(|paths| later(move |s| s.app.files_changed(&paths))))
+            })
+            .watch(folders);
+    }
+
+    fn save_frame(&mut self, id: WindowId) {
+        let Some(w) = self.window(id) else { return };
+        let f = w.ns.frame();
+        let frame = [f.origin.x, f.origin.y, f.size.width, f.size.height];
+        if let Some(w) = self.app.window_mut(id).filter(|w| !w.full_screen) {
+            w.frame = Some(frame);
+        }
+    }
+}
+
+impl Win {
+    fn is_visible(&self) -> bool {
+        !self.shown || self.ns.occlusionState().contains(NSWindowOcclusionState::Visible)
+    }
+
+    /// After input more input is likely, and then the display link avoids
+    /// drawing more often than it can show.
+    fn is_active_soon(&self) -> bool {
+        self.view.ivars().link.borrow().is_some()
+    }
+
+    fn set_running(&mut self, on: bool) {
+        self.idle = 0;
+        if let Some(l) = &*self.view.ivars().link.borrow() {
+            l.setPaused(!on);
+        }
+    }
+
+    fn update_title(&mut self, app: &App) {
+        let Some(window) = app.window(self.id) else { return };
+        let view = window.active_view();
+        let folder = window.side_bar.folders.first().and_then(|f| f.path.file_name());
+        let project = window.project_file.as_ref().and_then(|p| p.file_stem()).or(folder);
+        let project = project.map(|p| p.to_string_lossy().into_owned());
+        let name = view.map(|v| app.buffer(v).title());
+        let title = match (name, project) {
+            (Some(n), Some(p)) => format!("{n} — {p}"),
+            (Some(n), None) => n,
+            (None, Some(p)) => p,
+            (None, None) => "Remex".into(),
+        };
+        let file = view.and_then(|v| app.buffer(v).file.clone());
+        let dirty = view.is_some_and(|v| app.buffer(v).is_dirty() && !app.buffer(v).scratch);
+        let new = (title, file, dirty);
+        if new != self.title {
+            self.ns.setTitle(&NSString::from_str(&new.0));
+            let url = new.1.as_ref().map(|f| file_url(f));
+            self.ns.setRepresentedURL(url.as_deref());
+            self.ns.setDocumentEdited(new.2);
+            self.title = new;
+        }
+        let c = self.ui.title_color();
+        let color = [c.r, c.g, c.b, c.a];
+        if self.chrome != Some(color) {
+            self.chrome = Some(color);
+            let [r, g, b] = [c.r, c.g, c.b].map(f64::from);
+            self.ns.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
+            let name =
+                unsafe { if c.brightness() < 0.5 { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+            self.ns.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+        }
+    }
+}
+
+fn file_url(p: &Path) -> Retained<NSURL> {
+    NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))
+}
+
+fn fatal(text: &str) -> ! {
+    eprintln!("remex: {text}");
+    if let Some(mtm) = MainThreadMarker::new() {
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(text));
+        alert.runModal();
+    }
+    std::process::exit(1)
+}
+
+// Effects
+
+fn run_effect(e: Effect) {
+    let mtm = MainThreadMarker::new().expect("effects run on the main thread");
+    let ns_window = |id| with(|s| s.window(id).map(|w| w.ns.clone())).flatten();
+    match e {
+        Effect::OpenWindow(id) => open_window(mtm, id),
+        Effect::CloseWindow(id) => {
+            let w =
+                with(|s| s.windows.iter().position(|w| w.id == id).map(|i| s.windows.remove(i))).flatten();
+            if let Some(w) = w {
+                if let Some(l) = w.view.ivars().link.take() {
+                    l.invalidate();
+                }
+                w.ns.setDelegate(None);
+                w.ns.close();
+            }
+        }
+        Effect::BringToFront(id) => {
+            if let Some(w) = ns_window(id) {
+                w.makeKeyAndOrderFront(None);
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+            }
+        }
+        Effect::Dialog(id, dialog, done) => file_dialog(mtm, ns_window(id), dialog, done),
+        Effect::Ask(text, buttons, done) => ask(mtm, &text, &buttons, done),
+        Effect::OpenUrl(url) => {
+            if let Some(u) = NSURL::URLWithString(&NSString::from_str(&url)) {
+                NSWorkspace::sharedWorkspace().openURL(&u);
+            }
+        }
+        Effect::Reveal(p) => {
+            NSWorkspace::sharedWorkspace()
+                .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[file_url(&p)]));
+        }
+        Effect::Trash(p) => {
+            let done = RcBlock::new(move |_, _| later(|s| s.app.redraw = true));
+            let urls = NSArray::from_retained_slice(&[file_url(&p)]);
+            NSWorkspace::sharedWorkspace().recycleURLs_completionHandler(&urls, Some(&done));
+        }
+        Effect::ContextMenu(id, name) => {
+            let found = with(|s| {
+                let w = s.window(id)?;
+                let at = w.ui.mouse_position().unwrap_or((20.0, 20.0));
+                Some((w.view.clone(), at))
+            });
+            if let Some((view, at)) = found.flatten() {
+                menubar::pop_up(mtm, id, &name, &view, NSPoint::new(f64::from(at.0), f64::from(at.1)));
+            }
+        }
+        Effect::FullScreen(id) => {
+            if let Some(w) = ns_window(id) {
+                w.toggleFullScreen(None);
+            }
+        }
+        Effect::MenuChanged => {
+            menubar::changed();
+            with(|s| {
+                if s.watcher.is_some() {
+                    s.watch();
+                }
+            });
+        }
+        Effect::ThemeChanged => drop(with(|s| {
+            s.app.redraw = true;
+            s.windows.iter_mut().for_each(|w| w.chrome = None);
+        })),
+        Effect::Quit => {
+            with(|s| s.quitting = true);
+            NSApplication::sharedApplication(mtm).terminate(None);
+        }
+    }
+}
+
+fn open_window(mtm: MainThreadMarker, id: WindowId) {
+    let Some((frame, delegate)) = with(|s| s.app.window(id).map(|w| (w.frame, s.delegate.clone()))).flatten()
+    else {
+        return;
+    };
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable;
+    let screen = NSScreen::mainScreen(mtm).map_or(NSRect::ZERO, |s| s.visibleFrame());
+    let (w, h) = (1100.0f64.min(screen.size.width * 0.8), 760.0f64.min(screen.size.height * 0.85));
+    let middle = NSPoint::new(
+        screen.origin.x + (screen.size.width - w) / 2.0,
+        screen.origin.y + (screen.size.height - h) * 0.6,
+    );
+    let content = NSRect::new(middle, NSSize::new(w, h));
+    // Safety: the window is not released when it closes.
+    let ns = unsafe {
+        let ns = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            content,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        ns.setReleasedWhenClosed(false);
+        ns
+    };
+    ns.setTitlebarAppearsTransparent(true);
+    ns.setTabbingMode(NSWindowTabbingMode::Disallowed);
+    ns.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    ns.setRestorable(false);
+    ns.setMinSize(NSSize::new(320.0, 200.0));
+    ns.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+    ns.setAcceptsMouseMovedEvents(true);
+    let on_screen = |f: &[f64; 4]| {
+        let r = NSRect::new(NSPoint::new(f[0], f[1]), NSSize::new(f[2], f[3]));
+        let shows = |s: &NSScreen| {
+            let v = s.visibleFrame();
+            r.origin.x < v.origin.x + v.size.width - 80.0
+                && r.origin.x + r.size.width > v.origin.x + 80.0
+                && r.origin.y + r.size.height > v.origin.y + 60.0
+                && r.origin.y + r.size.height < v.origin.y + v.size.height + 60.0
+        };
+        NSScreen::screens(mtm).iter().any(|s| shows(&s)).then_some(r)
+    };
+    match frame.as_ref().and_then(on_screen) {
+        Some(r) => ns.setFrame_display(r, false),
+        None => {
+            // Next to the window in front.
+            let front = with(|s| s.windows.last().map(|w| w.ns.frame())).flatten();
+            if let Some(f) = front {
+                let at = NSPoint::new(f.origin.x + 24.0, f.origin.y - 24.0);
+                ns.setFrame_display(NSRect::new(at, f.size), false);
+            }
+        }
+    }
+    let bounds = ns.contentRectForFrameRect(ns.frame());
+    let view = RemexView::new(mtm, id, NSRect::new(NSPoint::ZERO, bounds.size));
+    let scale = ns.backingScaleFactor() as f32;
+    let mut ui = Ui::new(id);
+    (ui.size, ui.scale) = ((bounds.size.width as f32, bounds.size.height as f32), scale);
+    let win = Win {
+        id,
+        ui,
+        ns: ns.clone(),
+        view: view.clone(),
+        dirty: true,
+        due: None,
+        shown: false,
+        idle: 0,
+        title: Default::default(),
+        chrome: None,
+    };
+    with(|s| s.windows.push(win));
+    ns.setContentView(Some(&view));
+    ns.makeFirstResponder(Some(&view));
+    view.fit_layer();
+    // The first frame is ready before the window appears.
+    with(|s| {
+        s.draw_now(id, true);
+        s.window(id).expect("just added").shown = true;
+        s.app.active_window = Some(id);
+    });
+    ns.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    ns.makeKeyAndOrderFront(None);
+    with(|s| s.save_frame(id));
+    first_frame();
+}
+
+/// Reports the time until the first window, for the benchmark.
+fn first_frame() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("REMEX_TIME").is_some() {
+            CATransaction::flush();
+            eprintln!("window after {:.1} ms", since_start().as_secs_f64() * 1000.0);
+        }
+    });
+}
+
+/// Time since the system started this process.
+pub fn since_start() -> Duration {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    let pid = std::process::id() as i32;
+    let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    if read != size {
+        return Duration::ZERO;
+    }
+    let start = Duration::from_secs(info.pbi_start_tvsec) + Duration::from_micros(info.pbi_start_tvusec);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    now.saturating_sub(start)
+}
+
+fn file_dialog(
+    mtm: MainThreadMarker,
+    parent: Option<Retained<NSWindow>>,
+    dialog: FileDialog,
+    done: PathsDone,
+) {
+    let (panel, open): (Retained<NSSavePanel>, _) = match &dialog {
+        FileDialog::Open { folders, files, multiple, directory } => {
+            let p = NSOpenPanel::openPanel(mtm);
+            p.setCanChooseDirectories(*folders);
+            p.setCanChooseFiles(*files);
+            p.setAllowsMultipleSelection(*multiple);
+            p.setShowsHiddenFiles(true);
+            if let Some(d) = directory {
+                p.setDirectoryURL(Some(&file_url(d)));
+            }
+            (p.clone().into_super(), Some(p))
+        }
+        FileDialog::Save { directory, name } => {
+            let p = NSSavePanel::savePanel(mtm);
+            p.setNameFieldStringValue(&NSString::from_str(name));
+            p.setExtensionHidden(false);
+            p.setCanCreateDirectories(true);
+            if let Some(d) = directory {
+                p.setDirectoryURL(Some(&file_url(d)));
+            }
+            (p, None)
+        }
+    };
+    let done = Cell::new(Some(done));
+    let result = panel.clone();
+    let handler = RcBlock::new(move |response: NSModalResponse| {
+        let mut paths = vec![];
+        if response == NSModalResponseOK {
+            let path = |u: &NSURL| u.path().map(|p| PathBuf::from(p.to_string()));
+            match &open {
+                Some(p) => paths.extend(p.URLs().iter().filter_map(|u| path(&u))),
+                None => paths.extend(result.URL().and_then(|u| path(&u))),
+            }
+        }
+        if let Some(done) = done.take() {
+            later(move |s| done(&mut s.app, paths));
+        }
+    });
+    match parent {
+        Some(w) => panel.beginSheetModalForWindow_completionHandler(&w, &handler),
+        None => panel.beginWithCompletionHandler(&handler),
+    }
+}
+
+fn ask(mtm: MainThreadMarker, text: &str, buttons: &[String], done: ChoiceDone) {
+    let alert = NSAlert::new(mtm);
+    // The first sentence is the title.
+    let (title, rest) = text.split_once(". ").map_or((text.to_owned(), ""), |(a, b)| (format!("{a}."), b));
+    alert.setMessageText(&NSString::from_str(&title));
+    alert.setInformativeText(&NSString::from_str(rest));
+    for (i, b) in buttons.iter().enumerate() {
+        let button = alert.addButtonWithTitle(&NSString::from_str(b));
+        if i > 0 && i + 1 == buttons.len() {
+            button.setKeyEquivalent(ns_string!("\u{1b}"));
+        }
+    }
+    let last = buttons.len() - 1;
+    let done = Cell::new(Some(done));
+    let finish = move |response: NSModalResponse| {
+        let choice = usize::try_from(response - NSAlertFirstButtonReturn).map_or(last, |i| i.min(last));
+        if let Some(done) = done.take() {
+            later(move |s| done(&mut s.app, choice));
+        }
+    };
+    let parent = with(|s| {
+        let id = s.app.active_window?;
+        s.window(id).map(|w| w.ns.clone())
+    });
+    match parent.flatten().filter(|w| w.attachedSheet().is_none()) {
+        Some(w) => alert.beginSheetModalForWindow_completionHandler(&w, Some(&RcBlock::new(finish))),
+        None => finish(alert.runModal()),
+    }
+}
+
+// Delegate
+
+define_class!(
+    // Safety: NSObject may be subclassed, and there is no `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RemexDelegate"]
+    pub struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            let quitting = with(|s| {
+                if !s.quitting {
+                    s.app.quit();
+                }
+                s.quitting
+            });
+            if quitting == Some(true) {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        }
+
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn terminate_after_last(&self, _: &NSApplication) -> bool {
+            false
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _: &NSApplication, visible: bool) -> bool {
+            if !visible {
+                later(|s| {
+                    if s.app.windows.is_empty() {
+                        s.app.new_window();
+                    }
+                });
+            }
+            true
+        }
+
+        #[unsafe(method(applicationSupportsSecureRestorableState:))]
+        fn secure_state(&self, _: &NSApplication) -> bool {
+            true
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
+            let paths: Vec<PathBuf> =
+                urls.iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).collect();
+            later(move |s| s.open(&paths, false));
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn active(&self, _: &NSNotification) {
+            // Files may have changed where nobody watches.
+            later(|s| {
+                for v in s.app.views.keys().copied().collect::<Vec<_>>() {
+                    if s.app.views.contains_key(&v) {
+                        s.app.check_file(v);
+                    }
+                }
+            });
+        }
+    }
+
+    unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, w: &NSWindow) -> bool {
+            on_window(w, |s, id| {
+                s.app.run_in(Some(id), None, "close_window", &Value::Null);
+            });
+            false
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn became_key(&self, n: &NSNotification) {
+            on_notification(n, |s, id| {
+                s.app.window_focused(id, true);
+                s.app.redraw = true;
+            });
+            menubar::changed();
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn resigned_key(&self, n: &NSNotification) {
+            on_notification(n, |s, id| {
+                s.app.window_focused(id, false);
+                s.app.redraw = true;
+            });
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn moved(&self, n: &NSNotification) {
+            on_notification(n, Shell::save_frame);
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn resized(&self, n: &NSNotification) {
+            on_notification(n, Shell::save_frame);
+        }
+
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn occlusion(&self, n: &NSNotification) {
+            on_notification(n, |s, id| {
+                if let Some(w) = s.window(id) {
+                    w.dirty = true;
+                }
+            });
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn entered_full_screen(&self, n: &NSNotification) {
+            full_screen(n, true);
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn left_full_screen(&self, n: &NSNotification) {
+            full_screen(n, false);
+        }
+    }
+
+    unsafe impl NSMenuDelegate for Delegate {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            menubar::fill(menu, self);
+        }
+    }
+
+    impl Delegate {
+        #[unsafe(method(menuCommand:))]
+        fn menu_command(&self, item: &NSMenuItem) {
+            menubar::activate(item.tag());
+        }
+
+        #[unsafe(method(appearanceChanged:))]
+        fn appearance_changed(&self, _: &NSNotification) {
+            later(|s| {
+                let dark = system_is_dark();
+                if s.app.prefs.dark != dark {
+                    s.app.prefs.dark = dark;
+                    s.app.reload_settings();
+                }
+            });
+        }
+    }
+);
+
+impl Shell {
+    /// Opens paths in the window in front, or in a new one.
+    pub fn open(&mut self, paths: &[PathBuf], new_window: bool) {
+        let front = self.app.active_window.filter(|w| self.app.window(*w).is_some());
+        let window = match front {
+            Some(w) if !new_window => w,
+            _ => self.app.new_window(),
+        };
+        self.app.open_paths(window, paths, false);
+        self.app.effects.push(Effect::BringToFront(self.app.active_window.unwrap_or(window)));
+    }
+}
+
+fn on_window(ns: &NSWindow, f: impl FnOnce(&mut Shell, WindowId)) {
+    with(|s| {
+        let id = s.windows.iter().find(|w| std::ptr::eq(&raw const *w.ns, ns)).map(|w| w.id);
+        if let Some(id) = id {
+            f(s, id);
+        }
+    });
+}
+
+fn on_notification(n: &NSNotification, f: impl FnOnce(&mut Shell, WindowId)) {
+    if let Some(w) = n.object().and_then(|o| o.downcast::<NSWindow>().ok()) {
+        on_window(&w, f);
+    }
+}
+
+fn full_screen(n: &NSNotification, on: bool) {
+    on_notification(n, |s, id| {
+        if let Some(w) = s.app.window_mut(id) {
+            w.full_screen = on;
+        }
+        s.app.redraw = true;
+    });
+}
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Delegate> {
+        let this = Delegate::alloc(mtm).set_ivars(());
+        let this: Retained<Delegate> = unsafe { msg_send![super(this), init] };
+        let name = ns_string!("AppleInterfaceThemeChangedNotification");
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &this,
+                sel!(appearanceChanged:),
+                Some(name),
+                None,
+            );
+        }
+        this
+    }
+}

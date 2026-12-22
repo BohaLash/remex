@@ -47,8 +47,12 @@ pub struct Win {
     ns: Retained<NSWindow>,
     view: Retained<RemexView>,
     dirty: bool,
+    /// The last change came from input, so more is likely to follow.
+    busy: bool,
     /// When to draw again if nothing happens before.
     due: Option<Instant>,
+    /// State of the atlas that the scene was made for.
+    generation: u64,
     shown: bool,
     /// Frames without changes since the display link runs.
     idle: u32,
@@ -292,19 +296,24 @@ impl Shell {
     /// Draws what changed. Returns when there is something to do next.
     fn frames(&mut self) -> Option<Instant> {
         if std::mem::take(&mut self.app.redraw) {
-            self.windows.iter_mut().for_each(|w| w.dirty = true);
+            self.windows.iter_mut().for_each(|w| (w.dirty, w.busy) = (true, true));
         }
         let now = Instant::now();
         let mut next = self.app.next_timer();
         for i in 0..self.windows.len() {
             let w = &mut self.windows[i];
-            if w.due.is_some_and(|d| d <= now) {
-                w.dirty = true;
+            // A window that nobody sees waits until it is shown again.
+            if !w.is_visible() {
+                continue;
             }
+            let id = w.id;
+            if !w.dirty && w.due.is_some_and(|d| d <= now) && !self.blink(id) {
+                self.windows[i].dirty = true;
+            }
+            let w = &self.windows[i];
             let running = w.view.ivars().link.borrow().as_ref().is_some_and(|l| !l.isPaused());
             // While frames follow each other the display sets the pace.
-            if w.dirty && !running && w.is_visible() {
-                let id = w.id;
+            if w.dirty && !running {
                 self.draw_now(id, false);
             }
             if let Some(d) = self.windows[i].due {
@@ -323,15 +332,36 @@ impl Shell {
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
         w.dirty |= w.ui.tick(app);
-        if w.dirty || w.due.is_some_and(|d| d <= Instant::now()) {
-            w.idle = 0;
+        let (dirty, idle) = (w.dirty, w.idle);
+        if dirty || w.due.is_some_and(|d| d <= Instant::now()) && !self.blink(id) {
             self.draw_now(id, false);
+        }
+        let Some(w) = self.window(id) else { return };
+        if dirty || w.ui.is_moving() {
+            w.idle = 0;
         } else {
-            w.idle += 1;
-            if w.idle > 20 {
+            w.idle = idle + 1;
+            if w.idle > 10 {
                 w.set_running(false);
             }
         }
+    }
+
+    /// Draws the last scene again with only the carets changed, which takes
+    /// a fraction of the time. Returns whether that was enough.
+    fn blink(&mut self, id: WindowId) -> bool {
+        let generation = remex_ui::Backend::generation(&*self.fonts);
+        let (app, renderer) = (&self.app, &self.renderer);
+        let (Some(w), Some(renderer)) = (self.windows.iter_mut().find(|w| w.id == id), renderer) else {
+            return false;
+        };
+        // The scene points to glyphs that may have moved.
+        if !w.shown || w.generation != generation {
+            return false;
+        }
+        let Some(next) = w.ui.blink(app) else { return false };
+        w.due = Some(Instant::now() + next);
+        renderer.present(&w.ui.scene, &self.fonts.atlas, generation, &w.view.ivars().layer, false)
     }
 
     pub fn draw_now(&mut self, id: WindowId, resizing: bool) {
@@ -353,14 +383,15 @@ impl Shell {
         if layer.device().is_none() {
             layer.setDevice(Some(&renderer.device.device));
         }
-        let ok =
-            renderer.present(&w.ui.scene, &fonts.atlas, remex_ui::Backend::generation(&**fonts), layer, sync);
+        w.generation = remex_ui::Backend::generation(&**fonts);
+        let ok = renderer.present(&w.ui.scene, &fonts.atlas, w.generation, layer, sync);
         // Without a surface to draw to, try again soon.
         if !ok {
             w.dirty = true;
             w.due = Some(Instant::now() + Duration::from_millis(16));
         }
-        if w.shown && (w.ui.is_moving() || w.is_active_soon()) {
+        // The display link then avoids drawing more often than can be shown.
+        if w.shown && (w.ui.is_moving() || std::mem::take(&mut w.busy)) {
             w.set_running(true);
         }
         w.update_title(app);
@@ -402,14 +433,10 @@ impl Win {
         !self.shown || self.ns.occlusionState().contains(NSWindowOcclusionState::Visible)
     }
 
-    /// After input more input is likely, and then the display link avoids
-    /// drawing more often than it can show.
-    fn is_active_soon(&self) -> bool {
-        self.view.ivars().link.borrow().is_some()
-    }
-
     fn set_running(&mut self, on: bool) {
-        self.idle = 0;
+        if on {
+            self.idle = 0;
+        }
         if let Some(l) = &*self.view.ivars().link.borrow() {
             l.setPaused(!on);
         }
@@ -608,7 +635,9 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
         ns: ns.clone(),
         view: view.clone(),
         dirty: true,
+        busy: false,
         due: None,
+        generation: 0,
         shown: false,
         idle: 0,
         title: Default::default(),

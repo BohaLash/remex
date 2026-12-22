@@ -10,6 +10,7 @@ use remex_editor::window::Focus;
 use remex_editor::{App, Region, Selection, ViewId, WindowId};
 use remex_theme::{Attrs, Color};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -129,6 +130,15 @@ enum By {
     Lines,
 }
 
+/// The carets in the scene, so that they can blink without a new scene.
+pub(crate) struct Carets {
+    /// Shapes of the scene.
+    pub shapes: Range<usize>,
+    /// How opaque the shapes are when they are fully visible.
+    pub opacity: Vec<f32>,
+    pub style: String,
+}
+
 pub struct Ui {
     pub window: WindowId,
     pub size: (f32, f32),
@@ -144,6 +154,9 @@ pub struct Ui {
     /// Something moves by itself and needs the next frame.
     pub(crate) moving: bool,
     wake: Option<Duration>,
+    /// When something other than the carets has to change.
+    due: Option<Instant>,
+    pub(crate) carets: Option<Carets>,
     last: Option<Instant>,
     /// Horizontal scroll of the tabs in each group.
     pub(crate) tab_scroll: Vec<f32>,
@@ -179,6 +192,8 @@ impl Ui {
             views: HashMap::new(),
             moving: false,
             wake: None,
+            due: None,
+            carets: None,
             last: None,
             tab_scroll: vec![],
             tab_shown: vec![],
@@ -221,29 +236,50 @@ impl Ui {
         matches!(self.drag, Some(Drag::Minimap { view, .. }) if view == v)
     }
 
-    /// Opacity of the carets some time after the last movement.
-    pub(crate) fn caret_alpha(&mut self, style: &str, since: Duration) -> f32 {
+    /// Opacity of the carets some time after the last movement, and when it
+    /// changes.
+    fn caret_alpha(style: &str, since: Duration) -> (f32, Option<Duration>) {
         const HOLD: f32 = 0.55;
         let t = since.as_secs_f32();
         // Nobody watches a caret for minutes, and it costs energy.
         if style == "solid" || t > 30.0 {
-            return 1.0;
+            return (1.0, None);
         }
         let phase = (t / HOLD) as u32;
         let inside = t % HOLD;
         let on = phase.is_multiple_of(2);
         if style == "blink" {
-            self.wake_in(Duration::from_secs_f32(HOLD - inside + 0.005));
-            return if on { 1.0 } else { 0.0 };
+            let next = Duration::from_secs_f32(HOLD - inside + 0.005);
+            return (if on { 1.0 } else { 0.0 }, Some(next));
         }
         const FADE: f32 = 0.12;
         if phase > 0 && inside < FADE {
-            self.moving = true;
             let k = inside / FADE;
-            return if on { k } else { 1.0 - k };
+            return (if on { k } else { 1.0 - k }, Some(Duration::from_millis(30)));
         }
-        self.wake_in(Duration::from_secs_f32(HOLD - inside + 0.002));
-        if on { 1.0 } else { 0.0 }
+        (if on { 1.0 } else { 0.0 }, Some(Duration::from_secs_f32(HOLD - inside + 0.002)))
+    }
+
+    /// Gives the carets in the scene their opacity for now. Returns when it
+    /// changes.
+    fn fade_carets(&mut self, app: &App) -> Option<Duration> {
+        let c = self.carets.as_ref()?;
+        let (alpha, next) = Ui::caret_alpha(&c.style, app.caret_moved.elapsed());
+        for (shape, opacity) in self.scene.instances[c.shapes.clone()].iter_mut().zip(&c.opacity) {
+            shape.color[3] = opacity * alpha;
+        }
+        next
+    }
+
+    /// Updates only the carets, if nothing else in the scene is due. Returns
+    /// when to draw next, or nothing if the window has to be drawn anew.
+    pub fn blink(&mut self, app: &App) -> Option<Duration> {
+        if self.moving || self.due.is_some_and(|d| d <= Instant::now()) {
+            return None;
+        }
+        let next = self.fade_carets(app);
+        let other = self.due.map(|d| d.saturating_duration_since(Instant::now()));
+        next.into_iter().chain(other).min()
     }
 
     /// Draws the window into `scene`. Returns when to draw it next, if
@@ -261,12 +297,15 @@ impl Ui {
             }
             // The atlas was full and had to be emptied halfway through.
         }
-        if self.moving { Some(Duration::ZERO) } else { self.wake }
+        self.due = self.wake.map(|w| Instant::now() + w);
+        let carets = self.fade_carets(app);
+        if self.moving { Some(Duration::ZERO) } else { self.wake.into_iter().chain(carets).min() }
     }
 
     fn frame(&mut self, app: &mut App, backend: &dyn Backend, seconds: f32) {
         self.moving = false;
         self.wake = None;
+        self.carets = None;
         self.hits.clear();
         self.thumbs.retain(|t| t.4.elapsed() < Duration::from_secs(60));
         let mut scene = std::mem::take(&mut self.scene);

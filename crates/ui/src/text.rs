@@ -2,7 +2,7 @@
 
 use crate::paint::{self, Painter};
 use crate::scene::{FontId, FontSpec, Rect};
-use crate::ui::{Target, Ui};
+use crate::ui::{Carets, Target, Ui};
 use remex_config::{Settings, Value};
 use remex_editor::cmd_diff::{self, Hunk};
 use remex_editor::find::{FindFlags, Finder};
@@ -840,12 +840,8 @@ fn carets(
         return;
     }
     let get = |k: &str, d: f64| view.settings.float(k, d) as f32;
-    let style = view.settings.str("caret_style").unwrap_or("smooth");
-    let alpha = ui.caret_alpha(style, app.caret_moved.elapsed());
-    let color = s.global("caret").unwrap_or(s.foreground()).fade(alpha);
-    if color.a <= 0.0 {
-        return;
-    }
+    let color = s.global("caret").unwrap_or(s.foreground());
+    let begin = p.scene.instances.len();
     let (up, down, wide) =
         (get("caret_extra_top", 0.0), get("caret_extra_bottom", 0.0), get("caret_extra_width", 0.0));
     let block = view.settings.bool("block_caret", false) || view.overwrite;
@@ -860,12 +856,18 @@ fn carets(
             continue;
         }
         if block {
-            let c = s.global("block_caret").unwrap_or(color.fade(0.5)).fade(alpha);
+            let c = s.global("block_caret").unwrap_or(color.fade(0.5));
             p.rect(Rect::new(x + cx, y, em, h), c);
         } else {
             p.rect(Rect::new(x + cx - 0.5, y - up + 1.0, 1.0 + wide, h + up + down - 2.0), color);
         }
     }
+    let shapes = begin..p.scene.instances.len();
+    ui.carets = Some(Carets {
+        opacity: p.scene.instances[shapes.clone()].iter().map(|i| i.color[3]).collect(),
+        style: view.settings.str("caret_style").unwrap_or("smooth").to_owned(),
+        shapes,
+    });
 }
 
 fn annotations(p: &mut Painter, app: &App, v: ViewId, s: &ColorScheme, rows: &[Row], text: Rect, h: f32) {
@@ -1109,11 +1111,12 @@ fn draw_minimap(
         }
         let (bars, complete) = minimap_bars(app, v, s, rope, c * CHUNK, CHUNK, r.w / MINI_COLUMN);
         map.chunks.insert(c, bars);
-        if complete {
+        // Colors of a huge file are only known near the visible lines.
+        if complete || done || app.buffer(v).huge.is_some() {
             map.stale.remove(&c);
         } else {
             map.stale.insert(c);
-            ui.wake_in(Duration::from_millis(50));
+            ui.wake_in(Duration::from_millis(150));
         }
     }
     p.clipped(r, |p| {

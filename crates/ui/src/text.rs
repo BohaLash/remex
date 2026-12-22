@@ -160,6 +160,8 @@ const CHUNK: usize = 64;
 struct Minimap {
     key: MinimapKey,
     built: Option<Instant>,
+    /// The first change of the text that it does not show.
+    changed: Option<Instant>,
     chunks: HashMap<usize, Vec<Bar>>,
     /// Chunks that show an older state of the text.
     stale: HashSet<usize>,
@@ -1225,13 +1227,17 @@ fn draw_minimap(
     let key: MinimapKey = (app.buffer(v).change_count, app.view(v).row_count(), done, s.path.clone());
     let mut map = std::mem::take(&mut ui.views.entry(v).or_default().minimap);
     if map.key != key {
-        // While someone types the old picture is good enough.
+        // While someone types the old picture is good enough. Never in the same
+        // frame as a change of the text, which should appear soon.
         const REST: Duration = Duration::from_millis(80);
-        let resting = map.key.3 == key.3 && map.built.is_some_and(|b| b.elapsed() < REST);
-        if resting {
-            ui.wake_in(REST);
+        const SOON: Duration = Duration::from_millis(30);
+        let since = *map.changed.get_or_insert_with(Instant::now);
+        let old = map.key.3 == key.3 && map.built.is_some();
+        let wait = if since.elapsed() < SOON { SOON } else { REST };
+        if old && (wait == SOON || map.built.is_some_and(|b| b.elapsed() < REST)) {
+            ui.wake_in(wait);
         } else {
-            (map.key, map.built) = (key, Some(Instant::now()));
+            (map.key, map.built, map.changed) = (key, Some(Instant::now()), None);
             map.stale.extend(map.chunks.keys().copied());
         }
     }

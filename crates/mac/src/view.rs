@@ -193,6 +193,7 @@ define_class!(
             if !key_window || p.key.mods & (mods::SUPER | mods::CTRL) == 0 || self.is_composing() {
                 return false.into();
             }
+            shell::with(|s| s.pressed = true);
             let done = self.key(&p);
             // The same event comes again as a normal key press.
             self.ivars().swallow_key.set(!done && p.key.mods & mods::SUPER == 0);
@@ -203,6 +204,7 @@ define_class!(
         fn key_down(&self, e: &NSEvent) {
             NSCursor::setHiddenUntilMouseMoves(true);
             let p = keys::press(e);
+            shell::with(|s| s.pressed = true);
             let tried = self.ivars().swallow_key.take();
             let shortcut = p.key.mods & (mods::SUPER | mods::CTRL) != 0;
             if self.is_composing() || !shortcut && self.has_input_method() {

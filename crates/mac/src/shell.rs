@@ -63,6 +63,7 @@ pub struct Win {
     drawn: Option<Option<Duration>>,
     /// The title bar is still missing.
     bare: bool,
+    presented: Instant,
     title: (String, Option<PathBuf>, bool),
     chrome: Option<[f32; 4]>,
 }
@@ -76,6 +77,8 @@ pub struct Shell {
     watcher: Option<Watcher>,
     delegate: Retained<Delegate>,
     quitting: bool,
+    /// A key was pressed since the last frame.
+    pub(crate) pressed: bool,
     pub(crate) tab_drag: Option<crate::tabs::TabDrag>,
     /// The first window, until it is shown.
     first: Option<First>,
@@ -288,6 +291,7 @@ pub fn run(o: Options) {
         watcher: None,
         delegate: delegate.clone(),
         quitting: false,
+        pressed: false,
         tab_drag: None,
         first: ui.map(|(ui, next)| First { ns: first, ui, next }),
     };
@@ -412,6 +416,7 @@ impl Shell {
             self.windows.iter_mut().for_each(|w| (w.dirty, w.busy) = (true, true));
         }
         let now = Instant::now();
+        let pressed = std::mem::take(&mut self.pressed);
         let mut next = self.app.next_timer();
         for i in 0..self.windows.len() {
             let w = &mut self.windows[i];
@@ -425,8 +430,10 @@ impl Shell {
             }
             let w = &self.windows[i];
             let running = w.view.ivars().link.borrow().as_ref().is_some_and(|l| !l.isPaused());
-            // While frames follow each other the display sets the pace.
-            if w.dirty && !running {
+            // While frames follow each other the display sets the pace. Only what
+            // a key does appears at once, but not more often than can be shown.
+            let at_once = pressed && !w.ui.is_moving() && w.presented.elapsed() > Duration::from_millis(12);
+            if w.dirty && (!running || at_once) {
                 self.draw_now(id, false);
             }
             if let Some(d) = self.windows[i].due {
@@ -477,7 +484,7 @@ impl Shell {
         renderer.present(&w.ui.scene, &self.fonts.atlas, generation, &w.view.ivars().layer, false)
     }
 
-    pub fn draw_now(&mut self, id: WindowId, resizing: bool) {
+    pub fn draw_now(&mut self, id: WindowId, with_window: bool) {
         self.renderer();
         let Some(i) = self.windows.iter().position(|w| w.id == id) else { return };
         let (app, fonts) = (&mut self.app, &self.fonts);
@@ -500,8 +507,15 @@ impl Shell {
             paint_window_buttons(&mut w.ui);
         }
         let layer = &w.view.ivars().layer;
-        let sync = resizing || !w.shown;
+        let sync = with_window || !w.shown;
         layer.setPresentsWithTransaction(sync);
+        // Without waiting for the display a frame is seen 8 ms earlier. Only a
+        // full screen could show halves of two frames then.
+        let full_screen = w.ns.styleMask().contains(NSWindowStyleMask::FullScreen);
+        if layer.displaySyncEnabled() != full_screen {
+            layer.setDisplaySyncEnabled(full_screen);
+        }
+        w.presented = Instant::now();
         let renderer = self.renderer.as_ref().expect("created above");
         if layer.device().is_none() {
             layer.setDevice(Some(&renderer.device.device));
@@ -841,6 +855,7 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
         idle: 0,
         drawn,
         bare: false,
+        presented: Instant::now(),
         title: Default::default(),
         chrome: None,
     };

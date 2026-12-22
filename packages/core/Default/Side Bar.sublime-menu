@@ -1,0 +1,11 @@
+[
+	{ "caption": "New File…", "command": "new_file_at", "args": {"paths": []} },
+	{ "caption": "New Folder…", "command": "new_folder", "args": {"paths": []} },
+	{ "caption": "-" },
+	{ "caption": "Rename…", "command": "rename_path", "args": {"paths": []} },
+	{ "caption": "Move to Trash…", "command": "delete_file", "args": {"paths": []} },
+	{ "caption": "-" },
+	{ "caption": "Reveal in Finder", "command": "reveal_in_finder", "args": {"paths": []} },
+	{ "caption": "Copy Path", "command": "copy_path", "args": {"paths": []} },
+	{ "caption": "Find in Folder…", "command": "find_in_folder", "args": {"paths": []} }
+]

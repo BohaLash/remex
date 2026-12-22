@@ -1,0 +1,634 @@
+// Key bindings for all platforms. `primary` is Command on macOS and Control
+// elsewhere. Later bindings win, so user and platform files override these.
+[
+	// Moving the cursors
+	{ "keys": ["left"], "command": "move", "args": {"by": "characters", "forward": false} },
+	{ "keys": ["shift+left"], "command": "move", "args": {"by": "characters", "forward": false, "extend": true} },
+	{ "keys": ["right"], "command": "move", "args": {"by": "characters", "forward": true} },
+	{ "keys": ["shift+right"], "command": "move", "args": {"by": "characters", "forward": true, "extend": true} },
+	{ "keys": ["up"], "command": "move", "args": {"by": "lines", "forward": false} },
+	{ "keys": ["shift+up"], "command": "move", "args": {"by": "lines", "forward": false, "extend": true} },
+	{ "keys": ["down"], "command": "move", "args": {"by": "lines", "forward": true} },
+	{ "keys": ["shift+down"], "command": "move", "args": {"by": "lines", "forward": true, "extend": true} },
+	{ "keys": ["pageup"], "command": "move", "args": {"by": "pages", "forward": false} },
+	{ "keys": ["shift+pageup"], "command": "move", "args": {"by": "pages", "forward": false, "extend": true} },
+	{ "keys": ["pagedown"], "command": "move", "args": {"by": "pages", "forward": true} },
+	{ "keys": ["shift+pagedown"], "command": "move", "args": {"by": "pages", "forward": true, "extend": true} },
+
+	// Basic editing
+	{ "keys": ["enter"], "command": "insert", "args": {"characters": "\n"} },
+	{ "keys": ["shift+enter"], "command": "insert", "args": {"characters": "\n"} },
+	{ "keys": ["keypad_enter"], "command": "insert", "args": {"characters": "\n"} },
+	{ "keys": ["shift+keypad_enter"], "command": "insert", "args": {"characters": "\n"} },
+	{ "keys": ["backspace"], "command": "left_delete" },
+	{ "keys": ["shift+backspace"], "command": "left_delete" },
+	{ "keys": ["delete"], "command": "right_delete" },
+	{ "keys": ["primary+z"], "command": "undo" },
+	{ "keys": ["primary+shift+z"], "command": "redo" },
+	{ "keys": ["primary+y"], "command": "redo_or_repeat" },
+	{ "keys": ["primary+u"], "command": "soft_undo" },
+	{ "keys": ["primary+shift+u"], "command": "soft_redo" },
+	{ "keys": ["primary+x"], "command": "cut" },
+	{ "keys": ["primary+c"], "command": "copy" },
+	{ "keys": ["primary+v"], "command": "paste" },
+	{ "keys": ["primary+shift+v"], "command": "paste_and_indent" },
+	{ "keys": ["primary+k", "primary+v"], "command": "paste_from_history" },
+	{ "keys": ["primary+a"], "command": "select_all" },
+	{ "keys": ["primary+]"], "command": "indent" },
+	{ "keys": ["primary+["], "command": "unindent" },
+	{ "keys": ["primary+k", "primary+]"], "command": "reindent", "args": {"single_line": true} },
+	{ "keys": ["primary+/"], "command": "toggle_comment", "args": {"block": false} },
+	{ "keys": ["primary+shift+d"], "command": "duplicate_line" },
+	{ "keys": ["primary+shift+j"], "command": "join_lines" },
+	{ "keys": ["ctrl+shift+k"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete Line.sublime-macro"} },
+	{ "keys": ["primary+enter"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Add Line.sublime-macro"} },
+	{ "keys": ["primary+keypad_enter"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Add Line.sublime-macro"} },
+	{ "keys": ["primary+shift+enter"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Add Line Before.sublime-macro"} },
+	{ "keys": ["primary+shift+keypad_enter"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Add Line Before.sublime-macro"} },
+	{ "keys": ["ctrl+t"], "command": "transpose" },
+	{ "keys": ["primary+k", "primary+u"], "command": "upper_case" },
+	{ "keys": ["primary+k", "primary+l"], "command": "lower_case" },
+	{ "keys": ["primary+k", "primary+k"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete to Hard EOL.sublime-macro"} },
+	{ "keys": ["primary+k", "primary+backspace"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete to Hard BOL.sublime-macro"} },
+	{ "keys": ["primary+k", "primary+y"], "command": "yank" },
+	{ "keys": ["primary+k", "primary+c"], "command": "show_at_center" },
+
+	// Selecting
+	{ "keys": ["primary+l"], "command": "expand_selection", "args": {"to": "line"} },
+	{ "keys": ["primary+d"], "command": "find_under_expand" },
+	{ "keys": ["primary+k", "primary+d"], "command": "find_under_expand_skip" },
+	{ "keys": ["primary+shift+l"], "command": "split_selection_into_lines" },
+	{ "keys": ["primary+shift+space"], "command": "expand_selection", "args": {"to": "scope"} },
+	{ "keys": ["primary+shift+a"], "command": "expand_selection", "args": {"to": "smart"} },
+	{ "keys": ["primary+shift+a"], "command": "expand_selection", "args": {"to": "tag"}, "context": [
+		{ "key": "selector", "operand": "(text.html, text.xml) - source", "match_all": true }
+	] },
+	{ "keys": ["ctrl+shift+m"], "command": "expand_selection", "args": {"to": "brackets"} },
+	{ "keys": ["ctrl+m"], "command": "move_to", "args": {"to": "brackets"} },
+	{ "keys": ["primary+k", "primary+m"], "command": "set_mark" },
+	{ "keys": ["primary+k", "primary+a"], "command": "select_to_mark" },
+	{ "keys": ["primary+k", "primary+w"], "command": "delete_to_mark" },
+	{ "keys": ["primary+k", "primary+x"], "command": "swap_with_mark" },
+	{ "keys": ["primary+k", "primary+g"], "command": "clear_bookmarks", "args": {"name": "mark"} },
+
+	// Files, tabs and panes
+	{ "keys": ["primary+n"], "command": "new_file" },
+	{ "keys": ["primary+shift+n"], "command": "new_window" },
+	{ "keys": ["primary+shift+w"], "command": "close_window" },
+	{ "keys": ["primary+shift+t"], "command": "reopen_last_file" },
+	{ "keys": ["primary+s"], "command": "save" },
+	{ "keys": ["primary+shift+s"], "command": "prompt_save_as" },
+	{ "keys": ["primary+w"], "command": "close" },
+	{ "keys": ["primary+w"], "command": "close_transient", "context": [
+		{ "key": "group_has_transient_sheet" },
+		{ "key": "panel_has_focus", "operand": false }
+	] },
+	{ "keys": ["ctrl+tab"], "command": "next_view_in_stack" },
+	{ "keys": ["ctrl+shift+tab"], "command": "prev_view_in_stack" },
+	{ "keys": ["ctrl+pagedown"], "command": "next_view" },
+	{ "keys": ["ctrl+pageup"], "command": "prev_view" },
+	{ "keys": ["ctrl+shift+pagedown"], "command": "next_view", "args": {"extend": true} },
+	{ "keys": ["ctrl+shift+pageup"], "command": "prev_view", "args": {"extend": true} },
+	{ "keys": ["primary+k", "primary+b"], "command": "toggle_side_bar" },
+	{ "keys": ["ctrl+0"], "command": "focus_side_bar" },
+	{ "keys": ["primary+k", "primary+up"], "command": "new_pane" },
+	{ "keys": ["primary+k", "primary+shift+up"], "command": "new_pane", "args": {"move": false} },
+	{ "keys": ["primary+k", "primary+down"], "command": "close_pane" },
+	{ "keys": ["primary+k", "primary+left"], "command": "focus_neighboring_group", "args": {"forward": false} },
+	{ "keys": ["primary+k", "primary+right"], "command": "focus_neighboring_group" },
+	{ "keys": ["primary+k", "primary+shift+left"], "command": "move_to_neighboring_group", "args": {"forward": false} },
+	{ "keys": ["primary+k", "primary+shift+right"], "command": "move_to_neighboring_group" },
+	{ "keys": ["ctrl+1"], "command": "focus_group", "args": {"group": 0} },
+	{ "keys": ["ctrl+2"], "command": "focus_group", "args": {"group": 1} },
+	{ "keys": ["ctrl+3"], "command": "focus_group", "args": {"group": 2} },
+	{ "keys": ["ctrl+4"], "command": "focus_group", "args": {"group": 3} },
+	{ "keys": ["ctrl+5"], "command": "focus_group", "args": {"group": 4} },
+	{ "keys": ["ctrl+6"], "command": "focus_group", "args": {"group": 5} },
+	{ "keys": ["ctrl+7"], "command": "focus_group", "args": {"group": 6} },
+	{ "keys": ["ctrl+8"], "command": "focus_group", "args": {"group": 7} },
+	{ "keys": ["ctrl+9"], "command": "focus_group", "args": {"group": 8} },
+	{ "keys": ["ctrl+shift+1"], "command": "move_to_group", "args": {"group": 0} },
+	{ "keys": ["ctrl+shift+2"], "command": "move_to_group", "args": {"group": 1} },
+	{ "keys": ["ctrl+shift+3"], "command": "move_to_group", "args": {"group": 2} },
+	{ "keys": ["ctrl+shift+4"], "command": "move_to_group", "args": {"group": 3} },
+	{ "keys": ["ctrl+shift+5"], "command": "move_to_group", "args": {"group": 4} },
+	{ "keys": ["ctrl+shift+6"], "command": "move_to_group", "args": {"group": 5} },
+	{ "keys": ["ctrl+shift+7"], "command": "move_to_group", "args": {"group": 6} },
+	{ "keys": ["ctrl+shift+8"], "command": "move_to_group", "args": {"group": 7} },
+	{ "keys": ["ctrl+shift+9"], "command": "move_to_group", "args": {"group": 8} },
+	{ "keys": ["primary+j", "primary+up"], "command": "unselect_others" },
+	{ "keys": ["primary+j", "primary+left"], "command": "unselect_to_left" },
+	{ "keys": ["primary+j", "primary+right"], "command": "unselect_to_right" },
+	{ "keys": ["primary+j", "primary+shift+left"], "command": "select_to_left" },
+	{ "keys": ["primary+j", "primary+shift+right"], "command": "select_to_right" },
+	{ "keys": ["primary+="], "command": "increase_font_size" },
+	{ "keys": ["primary++"], "command": "increase_font_size" },
+	{ "keys": ["primary+keypad_plus"], "command": "increase_font_size" },
+	{ "keys": ["primary+-"], "command": "decrease_font_size" },
+	{ "keys": ["primary+keypad_minus"], "command": "decrease_font_size" },
+
+	// Going places
+	{ "keys": ["primary+p"], "command": "show_overlay", "args": {"overlay": "goto", "show_files": true} },
+	{ "keys": ["primary+shift+p"], "command": "show_overlay", "args": {"overlay": "command_palette"} },
+	{ "keys": ["primary+r"], "command": "show_overlay", "args": {"overlay": "goto", "text": "@"} },
+	{ "keys": ["ctrl+g"], "command": "show_overlay", "args": {"overlay": "goto", "text": ":"} },
+	{ "keys": ["primary+shift+r"], "command": "goto_symbol_in_project" },
+	{ "keys": ["f12"], "command": "goto_definition" },
+	{ "keys": ["primary+f12"], "command": "goto_definition", "args": {"side_by_side": true} },
+	{ "keys": ["shift+f12"], "command": "goto_reference" },
+	{ "keys": ["primary+shift+f12"], "command": "goto_reference", "args": {"side_by_side": true} },
+	{ "keys": ["f2"], "command": "next_bookmark" },
+	{ "keys": ["shift+f2"], "command": "prev_bookmark" },
+	{ "keys": ["primary+f2"], "command": "toggle_bookmark", "args": {"toggle_line": true} },
+	{ "keys": ["primary+shift+f2"], "command": "clear_bookmarks" },
+	{ "keys": ["alt+f2"], "command": "select_all_bookmarks" },
+	{ "keys": ["ctrl+."], "command": "next_modification" },
+	{ "keys": ["ctrl+,"], "command": "prev_modification" },
+	{ "keys": ["primary+k", "primary+z"], "command": "revert_hunk" },
+	{ "keys": ["primary+k", "primary+shift+z"], "command": "revert_modification" },
+
+	// Finding
+	{ "keys": ["primary+f"], "command": "show_panel", "args": {"panel": "find", "reverse": false} },
+	{ "keys": ["primary+i"], "command": "show_panel", "args": {"panel": "incremental_find", "reverse": false} },
+	{ "keys": ["primary+shift+i"], "command": "show_panel", "args": {"panel": "incremental_find", "reverse": true} },
+	{ "keys": ["primary+shift+f"], "command": "show_panel", "args": {"panel": "find_in_files"} },
+	{ "keys": ["primary+e"], "command": "slurp_find_string" },
+	{ "keys": ["primary+shift+e"], "command": "slurp_replace_string" },
+	{ "keys": ["f4"], "command": "next_result" },
+	{ "keys": ["shift+f4"], "command": "prev_result" },
+
+	// Folding
+	{ "keys": ["primary+k", "primary+1"], "command": "fold_by_level", "args": {"level": 1} },
+	{ "keys": ["primary+k", "primary+2"], "command": "fold_by_level", "args": {"level": 2} },
+	{ "keys": ["primary+k", "primary+3"], "command": "fold_by_level", "args": {"level": 3} },
+	{ "keys": ["primary+k", "primary+4"], "command": "fold_by_level", "args": {"level": 4} },
+	{ "keys": ["primary+k", "primary+5"], "command": "fold_by_level", "args": {"level": 5} },
+	{ "keys": ["primary+k", "primary+6"], "command": "fold_by_level", "args": {"level": 6} },
+	{ "keys": ["primary+k", "primary+7"], "command": "fold_by_level", "args": {"level": 7} },
+	{ "keys": ["primary+k", "primary+8"], "command": "fold_by_level", "args": {"level": 8} },
+	{ "keys": ["primary+k", "primary+9"], "command": "fold_by_level", "args": {"level": 9} },
+	{ "keys": ["primary+k", "primary+0"], "command": "unfold_all" },
+	{ "keys": ["primary+k", "primary+j"], "command": "unfold_all" },
+	{ "keys": ["primary+k", "primary+t"], "command": "fold_tag_attributes" },
+
+	// Tools
+	{ "keys": ["primary+b"], "command": "build" },
+	{ "keys": ["f7"], "command": "build" },
+	{ "keys": ["primary+shift+b"], "command": "build", "args": {"select": true} },
+	{ "keys": ["ctrl+`"], "command": "show_panel", "args": {"panel": "console", "toggle": true} },
+	{ "keys": ["shift+escape"], "command": "show_panel", "args": {"panel": "output.exec"}, "context": [
+		{ "key": "panel_visible", "operand": false }
+	] },
+	{ "keys": ["ctrl+space"], "command": "auto_complete" },
+
+	// Brackets and quotes come in pairs
+	{ "keys": ["("], "command": "insert_snippet", "args": {"contents": "($0)"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^(?:$|[\\s;)\\]}])", "match_all": true }
+	] },
+	{ "keys": ["("], "command": "insert_snippet", "args": {"contents": "(${0:$SELECTION})"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "operand": false, "match_all": true }
+	] },
+	{ "keys": [")"], "command": "move", "args": {"by": "characters", "forward": true}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\)", "match_all": true }
+	] },
+	{ "keys": ["backspace"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete Left Right.sublime-macro"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\\($", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\)", "match_all": true }
+	] },
+	{ "keys": ["["], "command": "insert_snippet", "args": {"contents": "[$0]"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^(?:$|[\\s;)\\]}])", "match_all": true }
+	] },
+	{ "keys": ["["], "command": "insert_snippet", "args": {"contents": "[${0:$SELECTION}]"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "operand": false, "match_all": true }
+	] },
+	{ "keys": ["]"], "command": "move", "args": {"by": "characters", "forward": true}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\]", "match_all": true }
+	] },
+	{ "keys": ["backspace"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete Left Right.sublime-macro"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\\[$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\]", "match_all": true }
+	] },
+	{ "keys": ["{"], "command": "insert_snippet", "args": {"contents": "{$0}"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^(?:$|[\\s)\\]}])", "match_all": true }
+	] },
+	{ "keys": ["{"], "command": "insert_snippet", "args": {"contents": "{${0:$SELECTION}}"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "operand": false, "match_all": true }
+	] },
+	{ "keys": ["}"], "command": "move", "args": {"by": "characters", "forward": true}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\}", "match_all": true }
+	] },
+	{ "keys": ["backspace"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete Left Right.sublime-macro"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\\{$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\}", "match_all": true }
+	] },
+	{ "keys": ["{"], "command": "wrap_block", "args": {"begin": "{", "end": "}"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "indented_block", "match_all": true },
+		{ "key": "following_text", "operator": "regex_match", "operand": "^$", "match_all": true }
+	] },
+	{ "keys": ["\""], "command": "insert_snippet", "args": {"contents": "\"$0\""}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^(?:$|[\\s)\\]}>])", "match_all": true },
+		{ "key": "preceding_text", "operator": "not_regex_contains", "operand": "[\\w\"]$", "match_all": true },
+		{ "key": "eol_selector", "operator": "not_equal", "operand": "string.quoted.double - punctuation.definition.string.end", "match_all": true }
+	] },
+	{ "keys": ["\""], "command": "insert_snippet", "args": {"contents": "\"${0:$SELECTION}\""}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "operand": false, "match_all": true }
+	] },
+	{ "keys": ["\""], "command": "move", "args": {"by": "characters", "forward": true}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\"", "match_all": true },
+		{ "key": "selector", "operator": "not_equal", "operand": "punctuation.definition.string.begin", "match_all": true },
+		{ "key": "eol_selector", "operator": "not_equal", "operand": "string.quoted.double - punctuation.definition.string.end", "match_all": true }
+	] },
+	{ "keys": ["backspace"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete Left Right.sublime-macro"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\"$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\"", "match_all": true },
+		{ "key": "selector", "operator": "not_equal", "operand": "punctuation.definition.string.begin", "match_all": true },
+		{ "key": "eol_selector", "operator": "not_equal", "operand": "string.quoted.double - punctuation.definition.string.end", "match_all": true }
+	] },
+	{ "keys": ["'"], "command": "insert_snippet", "args": {"contents": "'$0'"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^(?:$|[\\s)\\]}>])", "match_all": true },
+		{ "key": "preceding_text", "operator": "not_regex_contains", "operand": "[\\w']$", "match_all": true },
+		{ "key": "eol_selector", "operator": "not_equal", "operand": "string.quoted.single - punctuation.definition.string.end", "match_all": true }
+	] },
+	{ "keys": ["'"], "command": "insert_snippet", "args": {"contents": "'${0:$SELECTION}'"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "operand": false, "match_all": true }
+	] },
+	{ "keys": ["'"], "command": "move", "args": {"by": "characters", "forward": true}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^'", "match_all": true },
+		{ "key": "selector", "operator": "not_equal", "operand": "punctuation.definition.string.begin", "match_all": true },
+		{ "key": "eol_selector", "operator": "not_equal", "operand": "string.quoted.single - punctuation.definition.string.end", "match_all": true }
+	] },
+	{ "keys": ["backspace"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Delete Left Right.sublime-macro"}, "context": [
+		{ "key": "setting.auto_match_enabled" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "'$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^'", "match_all": true },
+		{ "key": "selector", "operator": "not_equal", "operand": "punctuation.definition.string.begin", "match_all": true },
+		{ "key": "eol_selector", "operator": "not_equal", "operand": "string.quoted.single - punctuation.definition.string.end", "match_all": true }
+	] },
+
+	// New lines
+	{ "keys": ["enter"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Add Line in Braces.sublime-macro"}, "context": [
+		{ "key": "setting.auto_indent" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\\{$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\}", "match_all": true }
+	] },
+	{ "keys": ["enter"], "command": "auto_indent_tag", "context": [
+		{ "key": "setting.auto_indent" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "selector", "operand": "punctuation.definition.tag.begin", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": ">$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^</", "match_all": true }
+	] },
+	{ "keys": ["shift+enter"], "command": "run_macro_file", "args": {"file": "res://Packages/Default/Add Line in Braces.sublime-macro"}, "context": [
+		{ "key": "setting.auto_indent" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\\{$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^\\}", "match_all": true }
+	] },
+	{ "keys": ["shift+enter"], "command": "auto_indent_tag", "context": [
+		{ "key": "setting.auto_indent" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "selector", "operand": "punctuation.definition.tag.begin", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": ">$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_contains", "operand": "^</", "match_all": true }
+	] },
+	{ "keys": ["enter"], "command": "insert", "args": {"characters": "\n* "}, "context": [
+		{ "key": "setting.auto_indent" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "is_javadoc", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "^\\s*\\*", "match_all": true },
+		{ "key": "following_text", "operator": "not_regex_contains", "operand": "^/", "match_all": true }
+	] },
+	{ "keys": ["enter"], "command": "insert", "args": {"characters": "\n * "}, "context": [
+		{ "key": "setting.auto_indent" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "is_javadoc", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "^\\s*/\\*[*!]", "match_all": true },
+		{ "key": "following_text", "operator": "not_regex_contains", "operand": "^/", "match_all": true }
+	] },
+	{ "keys": ["/"], "command": "close_tag", "args": {"insert_slash": true}, "context": [
+		{ "key": "setting.auto_close_tags" },
+		{ "key": "selector", "operand": "(text.html, text.xml) - string - comment", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "<$", "match_all": true }
+	] },
+
+	// Tab
+	{ "keys": ["tab"], "command": "insert", "args": {"characters": "\t"} },
+	{ "keys": ["tab"], "command": "auto_complete", "args": {"mini": true, "default": "\t"}, "context": [
+		{ "key": "setting.tab_completion" },
+		{ "key": "auto_complete_visible", "operand": false },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\\w$", "match_all": true }
+	] },
+	{ "keys": ["tab"], "command": "auto_complete", "args": {"snippets_only": true, "default": "\t"}, "context": [
+		{ "key": "setting.tab_completion", "operand": false },
+		{ "key": "auto_complete_visible", "operand": false },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "\\w$", "match_all": true }
+	] },
+	{ "keys": ["tab"], "command": "expand_snippet", "context": [
+		{ "key": "has_snippet" }
+	] },
+	{ "keys": ["tab"], "command": "reindent", "context": [
+		{ "key": "setting.auto_indent" },
+		{ "key": "selection_empty", "match_all": true },
+		{ "key": "preceding_text", "operator": "regex_match", "operand": "^$", "match_all": true },
+		{ "key": "following_text", "operator": "regex_match", "operand": "^$", "match_all": true }
+	] },
+	{ "keys": ["tab"], "command": "indent", "context": [
+		{ "key": "text", "operator": "regex_contains", "operand": "\n" }
+	] },
+	{ "keys": ["tab"], "command": "next_field", "context": [
+		{ "key": "has_next_field" }
+	] },
+	{ "keys": ["tab"], "command": "commit_completion", "context": [
+		{ "key": "auto_complete_visible" }
+	] },
+	{ "keys": ["shift+tab"], "command": "insert", "args": {"characters": "\t"} },
+	{ "keys": ["shift+tab"], "command": "unindent", "context": [
+		{ "key": "setting.shift_tab_unindent" }
+	] },
+	{ "keys": ["shift+tab"], "command": "unindent", "context": [
+		{ "key": "preceding_text", "operator": "regex_contains", "operand": "^\\s*$" }
+	] },
+	{ "keys": ["shift+tab"], "command": "unindent", "context": [
+		{ "key": "text", "operator": "regex_contains", "operand": "\n" }
+	] },
+	{ "keys": ["shift+tab"], "command": "prev_field", "context": [
+		{ "key": "has_prev_field" }
+	] },
+
+	// Completions
+	{ "keys": ["enter"], "command": "commit_completion", "context": [
+		{ "key": "auto_complete_visible" },
+		{ "key": "setting.auto_complete_commit_on_tab", "operand": false }
+	] },
+	{ "keys": ["keypad_enter"], "command": "commit_completion", "context": [
+		{ "key": "auto_complete_visible" },
+		{ "key": "setting.auto_complete_commit_on_tab", "operand": false }
+	] },
+	{ "keys": ["up"], "command": "auto_complete_move", "args": {"by": -1}, "context": [
+		{ "key": "auto_complete_visible" }
+	] },
+	{ "keys": ["down"], "command": "auto_complete_move", "args": {"by": 1}, "context": [
+		{ "key": "auto_complete_visible" }
+	] },
+	{ "keys": ["ctrl+space"], "command": "auto_complete_move", "args": {"by": 1}, "context": [
+		{ "key": "auto_complete_visible" }
+	] },
+	{ "keys": ["pageup"], "command": "auto_complete_move", "args": {"by": -8}, "context": [
+		{ "key": "auto_complete_visible" }
+	] },
+	{ "keys": ["pagedown"], "command": "auto_complete_move", "args": {"by": 8}, "context": [
+		{ "key": "auto_complete_visible" }
+	] },
+
+	// Panels
+	{ "keys": ["primary+alt+c"], "command": "toggle_case_sensitive", "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["primary+alt+r"], "command": "toggle_regex", "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["primary+alt+w"], "command": "toggle_whole_word", "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["primary+alt+a"], "command": "toggle_preserve_case", "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["up"], "command": "history", "args": {"name": "find", "by": 1}, "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["down"], "command": "history", "args": {"name": "find", "by": -1}, "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["tab"], "command": "focus_field", "args": {"by": 1}, "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["shift+tab"], "command": "focus_field", "args": {"by": -1}, "context": [
+		{ "key": "panel_type", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["enter"], "command": "find_next", "context": [
+		{ "key": "panel", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["shift+enter"], "command": "find_prev", "context": [
+		{ "key": "panel", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+enter"], "command": "find_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["enter"], "command": "find_next", "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["shift+enter"], "command": "find_prev", "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+enter"], "command": "find_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["ctrl+alt+enter"], "command": "replace_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["enter"], "command": "hide_panel", "context": [
+		{ "key": "panel", "operand": "incremental_find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["shift+enter"], "command": "chain", "args": {"commands": [["find_prev", {}], ["hide_panel", {}]]}, "context": [
+		{ "key": "panel", "operand": "incremental_find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+enter"], "command": "find_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "incremental_find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["enter"], "command": "find_all", "context": [
+		{ "key": "panel", "operand": "find_in_files" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+enter"], "command": "find_all", "context": [
+		{ "key": "panel", "operand": "find_in_files" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["ctrl+alt+enter"], "command": "replace_all", "context": [
+		{ "key": "panel", "operand": "find_in_files" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["enter"], "command": "console_enter", "context": [
+		{ "key": "panel", "operand": "console" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["keypad_enter"], "command": "find_next", "context": [
+		{ "key": "panel", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["shift+keypad_enter"], "command": "find_prev", "context": [
+		{ "key": "panel", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+keypad_enter"], "command": "find_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["keypad_enter"], "command": "find_next", "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["shift+keypad_enter"], "command": "find_prev", "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+keypad_enter"], "command": "find_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["ctrl+alt+keypad_enter"], "command": "replace_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "replace" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["keypad_enter"], "command": "hide_panel", "context": [
+		{ "key": "panel", "operand": "incremental_find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["shift+keypad_enter"], "command": "chain", "args": {"commands": [["find_prev", {}], ["hide_panel", {}]]}, "context": [
+		{ "key": "panel", "operand": "incremental_find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+keypad_enter"], "command": "find_all", "args": {"close_panel": true}, "context": [
+		{ "key": "panel", "operand": "incremental_find" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["keypad_enter"], "command": "find_all", "context": [
+		{ "key": "panel", "operand": "find_in_files" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["alt+keypad_enter"], "command": "find_all", "context": [
+		{ "key": "panel", "operand": "find_in_files" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["ctrl+alt+keypad_enter"], "command": "replace_all", "context": [
+		{ "key": "panel", "operand": "find_in_files" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["keypad_enter"], "command": "console_enter", "context": [
+		{ "key": "panel", "operand": "console" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["up"], "command": "history", "args": {"name": "console", "by": 1}, "context": [
+		{ "key": "panel", "operand": "console" },
+		{ "key": "panel_has_focus" }
+	] },
+	{ "keys": ["down"], "command": "history", "args": {"name": "console", "by": -1}, "context": [
+		{ "key": "panel", "operand": "console" },
+		{ "key": "panel_has_focus" }
+	] },
+
+	// Lists
+	{ "keys": ["enter"], "command": "select", "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["keypad_enter"], "command": "select", "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["primary+enter"], "command": "select", "args": {"side_by_side": true}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["shift+enter"], "command": "select", "args": {"extend": true}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["up"], "command": "move_selection", "args": {"by": -1}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["down"], "command": "move_selection", "args": {"by": 1}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["tab"], "command": "move_selection", "args": {"by": 1}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["shift+tab"], "command": "move_selection", "args": {"by": -1}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["pageup"], "command": "move_selection", "args": {"by": -10}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["pagedown"], "command": "move_selection", "args": {"by": 10}, "context": [
+		{ "key": "overlay_has_focus" }
+	] },
+	{ "keys": ["primary+p"], "command": "move_selection", "args": {"by": 1}, "context": [
+		{ "key": "overlay_has_focus" },
+		{ "key": "overlay_name", "operand": "goto" }
+	] },
+
+	// Escape closes the topmost thing: the last binding that applies wins
+	{ "keys": ["escape"], "command": "single_selection", "context": [
+		{ "key": "num_selections", "operator": "not_equal", "operand": 1 }
+	] },
+	{ "keys": ["escape"], "command": "clear_fields", "context": [
+		{ "key": "has_next_field" }
+	] },
+	{ "keys": ["escape"], "command": "clear_fields", "context": [
+		{ "key": "has_prev_field" }
+	] },
+	{ "keys": ["escape"], "command": "hide_panel", "args": {"cancel": true}, "context": [
+		{ "key": "panel_visible" }
+	] },
+	{ "keys": ["escape"], "command": "hide_overlay", "context": [
+		{ "key": "overlay_visible" }
+	] },
+	{ "keys": ["escape"], "command": "hide_auto_complete", "context": [
+		{ "key": "auto_complete_visible" }
+	] },
+	{ "keys": ["escape"], "command": "hide_popup", "context": [
+		{ "key": "popup_visible" }
+	] }
+]

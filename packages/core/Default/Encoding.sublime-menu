@@ -1,0 +1,22 @@
+[
+	{ "caption": "Reopen with Encoding", "children": [
+		{ "caption": "UTF-8", "command": "reopen", "args": {"encoding": "UTF-8"} },
+		{ "caption": "UTF-8 with BOM", "command": "reopen", "args": {"encoding": "UTF-8 with BOM"} },
+		{ "caption": "UTF-16 LE", "command": "reopen", "args": {"encoding": "UTF-16 LE"} },
+		{ "caption": "UTF-16 LE with BOM", "command": "reopen", "args": {"encoding": "UTF-16 LE with BOM"} },
+		{ "caption": "UTF-16 BE", "command": "reopen", "args": {"encoding": "UTF-16 BE"} },
+		{ "caption": "UTF-16 BE with BOM", "command": "reopen", "args": {"encoding": "UTF-16 BE with BOM"} },
+		{ "caption": "Western (Windows 1252)", "command": "reopen", "args": {"encoding": "Western (Windows 1252)"} },
+		{ "caption": "Western (ISO 8859-1)", "command": "reopen", "args": {"encoding": "Western (ISO 8859-1)"} }
+	] },
+	{ "caption": "Save with Encoding", "children": [
+		{ "caption": "UTF-8", "command": "save", "args": {"encoding": "UTF-8"} },
+		{ "caption": "UTF-8 with BOM", "command": "save", "args": {"encoding": "UTF-8 with BOM"} },
+		{ "caption": "UTF-16 LE", "command": "save", "args": {"encoding": "UTF-16 LE"} },
+		{ "caption": "UTF-16 LE with BOM", "command": "save", "args": {"encoding": "UTF-16 LE with BOM"} },
+		{ "caption": "UTF-16 BE", "command": "save", "args": {"encoding": "UTF-16 BE"} },
+		{ "caption": "UTF-16 BE with BOM", "command": "save", "args": {"encoding": "UTF-16 BE with BOM"} },
+		{ "caption": "Western (Windows 1252)", "command": "save", "args": {"encoding": "Western (Windows 1252)"} },
+		{ "caption": "Western (ISO 8859-1)", "command": "save", "args": {"encoding": "Western (ISO 8859-1)"} }
+	] }
+]

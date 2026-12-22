@@ -1,0 +1,8 @@
+{
+	"detect_indentation": false,
+	"line_numbers": false,
+	"fold_buttons": false,
+	"word_wrap": false,
+	"result_file_regex": "^(\\S.*):$",
+	"result_line_regex": "^ +(\\d+):"
+}

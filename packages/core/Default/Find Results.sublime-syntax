@@ -1,0 +1,26 @@
+%YAML 1.2
+---
+name: Find Results
+scope: text.find-in-files
+hidden: true
+
+contexts:
+  main:
+    - match: ^(Searching) (\d+) files? for (.*)$
+      captures:
+        1: keyword.other.find-in-files
+        2: constant.numeric.find-in-files
+        3: string.quoted.find-in-files
+    - match: ^(\S.*)(:)$
+      captures:
+        1: entity.name.filename.find-in-files
+        2: punctuation.separator.find-in-files
+    - match: ^ +(\d+)(:)
+      captures:
+        1: constant.numeric.line-number.match.find-in-files
+        2: punctuation.separator.find-in-files
+    - match: ^ +(\d+)
+      captures:
+        1: comment.line-number.find-in-files
+    - match: ^\d+ matches.*$
+      scope: markup.italic.find-in-files

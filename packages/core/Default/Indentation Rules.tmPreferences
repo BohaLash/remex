@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>scope</key>
+	<string>source, text</string>
+	<key>settings</key>
+	<dict>
+		<key>increaseIndentPattern</key>
+		<string>^.*[{(\[]\s*(?:(?://|#|/\*).*)?$</string>
+		<key>decreaseIndentPattern</key>
+		<string>^\s*[})\]]</string>
+		<key>indentParens</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

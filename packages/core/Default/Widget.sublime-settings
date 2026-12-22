@@ -1,0 +1,22 @@
+// Input fields: find, replace, the console and overlays.
+{
+	"rulers": [],
+	"gutter": false,
+	"margin": 1,
+	"line_numbers": false,
+	"fold_buttons": false,
+	"word_wrap": false,
+	"scroll_past_end": false,
+	"highlight_line": false,
+	"draw_indent_guides": false,
+	"draw_white_space": "none",
+	"line_padding_top": 0,
+	"line_padding_bottom": 0,
+	"translate_tabs_to_spaces": false,
+	"auto_complete": false,
+	"auto_match_enabled": false,
+	"auto_indent": false,
+	"match_brackets": false,
+	"tab_completion": false,
+	"is_widget": true
+}

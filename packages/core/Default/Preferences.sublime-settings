@@ -1,0 +1,148 @@
+// The settings Remex starts with. Your own go to Packages/User, in a file of
+// the same name; those of a language to one named after it, for example
+// Packages/User/Rust.sublime-settings.
+{
+	// Appearance. "auto" follows the light or dark mode of the system.
+	"color_scheme": "auto",
+	"light_color_scheme": "Remex Light.sublime-color-scheme",
+	"dark_color_scheme": "Remex Dark.sublime-color-scheme",
+	"theme": "auto",
+	"light_theme": "Default.sublime-theme",
+	"dark_theme": "Default Dark.sublime-theme",
+	"font_face": "",
+	"font_size": 12,
+	// Any of: "no_calt", "no_liga", "no_bold", "no_italic", "gray_antialias"
+	"font_options": [],
+	"line_padding_top": 1,
+	"line_padding_bottom": 1,
+
+	// The gutter
+	"gutter": true,
+	"line_numbers": true,
+	"relative_line_numbers": false,
+	"margin": 4,
+	"fold_buttons": true,
+	"mini_diff": true,
+
+	// Decorations of the text
+	"rulers": [],
+	"highlight_line": false,
+	"caret_style": "smooth",	// "smooth", "phase", "blink" or "solid"
+	"caret_extra_top": 1,
+	"caret_extra_bottom": 1,
+	"caret_extra_width": 1,
+	"block_caret": false,
+	"match_brackets": true,
+	"match_selection": true,
+	"match_tags": true,
+	// "none", "selection" or "all"; a list picks what to show more precisely
+	"draw_white_space": ["selection"],
+	"draw_indent_guides": true,
+	"indent_guide_options": ["draw_normal"],
+
+	// Tabs and indentation
+	"tab_size": 4,
+	"translate_tabs_to_spaces": false,
+	"use_tab_stops": true,
+	"detect_indentation": true,
+	"auto_indent": true,
+	"smart_indent": true,
+	"indent_to_bracket": false,
+	"trim_automatic_white_space": true,
+	"shift_tab_unindent": false,
+
+	// Wrapping. "auto" wraps prose and not code; a width of 0 is the window's.
+	"word_wrap": "auto",
+	"wrap_width": 0,
+	"indent_subsequent_lines": true,
+	"draw_centered": false,
+
+	// Typing
+	"word_separators": "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?",
+	"sub_word_separators": "_",
+	"auto_match_enabled": true,
+	"auto_close_tags": true,
+	"copy_with_empty_selection": true,
+	"drag_text": true,
+	"move_to_limit_on_up_down": false,
+
+	// Completions
+	"auto_complete": true,
+	"auto_complete_delay": 50,
+	"auto_complete_selector": "meta.tag, source - comment - string.quoted.double.block - string.quoted.single.block - string.unquoted.heredoc",
+	"auto_complete_triggers": [
+		{ "selector": "text.html, text.xml", "characters": "<" }
+	],
+	"auto_complete_commit_on_tab": false,
+	"auto_complete_include_snippets": true,
+	"tab_completion": true,
+
+	// Scrolling
+	"scroll_past_end": true,
+	"scroll_context_lines": 0,
+	"scroll_speed": 1.0,
+	"animation_enabled": true,
+	"always_show_minimap_viewport": false,
+	"overlay_scroll_bars": "system",
+
+	// Finding
+	"find_selected_text": true,
+	"find_as_you_type": true,
+	"auto_find_in_selection": false,
+	"find_in_files_context_lines": 2,
+	"find_in_files_use_gitignore": true,
+
+	// Reading and writing files
+	"default_encoding": "UTF-8",
+	"fallback_encoding": "Western (Windows 1252)",
+	"default_line_ending": "system",	// "system", "windows" or "unix"
+	"trim_trailing_white_space_on_save": "none",	// "none", "not_on_caret" or "all"
+	"ensure_newline_at_eof_on_save": false,
+	"save_on_focus_lost": false,
+	"atomic_save": true,
+	"reload_file_on_change": true,
+	// Files of this many bytes and more are not read into memory. They are
+	// edited in place: only the visible part and your changes are kept.
+	"huge_file_size": 134217728,
+
+	// Windows, tabs and the side bar
+	"hot_exit": "always",	// "disabled" asks about unsaved files instead
+	"create_window_at_startup": true,
+	"preview_on_click": true,
+	"open_tabs_after_current": true,
+	"select_previous_tab_on_close": true,
+	"show_tab_close_buttons": true,
+	"highlight_modified_tabs": false,
+	"bold_folder_labels": false,
+	"show_full_path": true,
+	"show_encoding": false,
+	"show_line_endings": false,
+	"show_line_column": "enabled",
+	"show_indentation": true,
+	"show_syntax": true,
+	"show_git_status": true,
+	"folder_exclude_patterns": [".svn", ".git", ".hg", "CVS", ".Trash", ".Trash-*"],
+	"file_exclude_patterns": [
+		"*.pyc", "*.pyo", "*.o", "*.obj", "*.a", "*.lib", "*.so", "*.dylib", "*.dll",
+		"*.exe", "*.class", "*.pdb", "*.idb", "*.db", ".DS_Store", "desktop.ini",
+		"*.sublime-workspace"
+	],
+	// Shown in the side bar but left out of searches and Goto Anything
+	"binary_file_patterns": [
+		"*.jpg", "*.jpeg", "*.png", "*.gif", "*.webp", "*.bmp", "*.tga", "*.ico", "*.icns",
+		"*.psd", "*.ttf", "*.otf", "*.woff", "*.woff2", "*.eot", "*.pdf", "*.zip", "*.gz",
+		"*.xz", "*.bz2", "*.zst", "*.jar", "*.mp3", "*.mp4", "*.mov", "*.wav"
+	],
+
+	// The index behind Goto Definition
+	"index_files": true,
+	"index_workers": 0,
+	"index_exclude_gitignore": true,
+
+	// Builds
+	"save_all_on_build": true,
+	"show_panel_on_build": true,
+
+	// Packages listed here are not loaded.
+	"ignored_packages": []
+}

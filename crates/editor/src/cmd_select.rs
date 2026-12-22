@@ -6,93 +6,155 @@ use crate::region::Region;
 use crate::view::ViewId;
 use remex_syntax::{Selector, scope_names};
 use remex_text::Rope;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// How far to look for a bracket.
 const REACH: usize = 1 << 20;
 
-fn is_code(app: &mut App, v: ViewId, at: usize) -> bool {
-    let scopes = app.buffer_mut(v).scope_at(at);
-    !scope_names(scopes).iter().any(|s| s.starts_with("string.") || s.starts_with("comment."))
+/// The time for a search is over.
+struct Late;
+
+type Pair = Option<(usize, usize)>;
+
+/// Finds pairs of brackets. Text far away may have to be parsed for that, so
+/// it remembers what it learned, and can go on another time.
+#[derive(Default)]
+pub struct Brackets {
+    change_count: u64,
+    syntax: String,
+    /// Whether places are code, and not a string or comment.
+    code: HashMap<usize, bool>,
+    /// The time for something new, and when that is over. It begins with the
+    /// first unknown place, so that each search gets further than the last.
+    budget: Option<Duration>,
+    until: Option<Instant>,
 }
 
-/// Closest pair of brackets around `range`, which may touch them.
-pub fn brackets_around(app: &mut App, v: ViewId, range: Range<usize>) -> Option<(usize, usize)> {
-    let rope = app.rope(v);
-    let code = is_code(app, v, range.start);
-    let from = range.start.saturating_sub(REACH);
-    let mut stack = Vec::new();
-    let mut open = None;
-    let before = rope.bytes(from..range.start);
-    for i in (0..before.len()).rev() {
-        let b = before[i];
-        if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}') || is_code(app, v, from + i) != code {
-            continue;
+impl Brackets {
+    /// Like `pair_at`, but returns nothing if that takes longer than `budget`.
+    /// The next call for the same text continues.
+    pub fn find(&mut self, app: &mut App, v: ViewId, at: usize, budget: Duration) -> Option<Pair> {
+        let b = app.buffer(v);
+        if self.change_count != b.change_count || self.syntax != b.syntax() {
+            (self.change_count, self.syntax) = (b.change_count, b.syntax().to_owned());
+            self.code.clear();
         }
-        match b {
-            b')' => stack.push(b'('),
-            b']' => stack.push(b'['),
-            b'}' => stack.push(b'{'),
-            _ => match stack.last() {
-                Some(s) if *s == b => drop(stack.pop()),
-                Some(_) => {}
-                None => {
-                    open = Some((from + i, b));
-                    break;
-                }
-            },
-        }
+        (self.budget, self.until) = (Some(budget), None);
+        self.pair_at(app, v, at).ok()
     }
-    let (open, kind) = open?;
-    let close = matching(app, v, &rope, open, kind)?;
-    (close >= range.end).then_some((open, close))
+
+    fn is_code(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<bool, Late> {
+        if let Some(known) = self.code.get(&at) {
+            return Ok(*known);
+        }
+        let b = app.buffer_mut(v);
+        if let Some(budget) = self.budget {
+            let until = *self.until.get_or_insert_with(|| Instant::now() + budget);
+            let line = b.rope.byte_to_line(at);
+            if Instant::now() > until || !b.highlighter.advance(&b.rope, line, Duration::ZERO) {
+                return Err(Late);
+            }
+        }
+        let names = scope_names(b.scope_at(at));
+        let code = !names.iter().any(|s| s.starts_with("string.") || s.starts_with("comment."));
+        self.code.insert(at, code);
+        Ok(code)
+    }
+
+    /// Closest pair of brackets around `range`, which may touch them.
+    fn around(&mut self, app: &mut App, v: ViewId, range: Range<usize>) -> Result<Pair, Late> {
+        let rope = app.rope(v);
+        let code = self.is_code(app, v, range.start)?;
+        let from = range.start.saturating_sub(REACH);
+        let mut stack = Vec::new();
+        let before = rope.bytes(from..range.start);
+        for i in (0..before.len()).rev() {
+            let b = before[i];
+            if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}')
+                || self.is_code(app, v, from + i)? != code
+            {
+                continue;
+            }
+            match b {
+                b')' => stack.push(b'('),
+                b']' => stack.push(b'['),
+                b'}' => stack.push(b'{'),
+                _ => match stack.last() {
+                    Some(s) if *s == b => drop(stack.pop()),
+                    Some(_) => {}
+                    None => {
+                        let close = self.matching(app, v, &rope, from + i, b)?;
+                        return Ok(close.filter(|c| *c >= range.end).map(|c| (from + i, c)));
+                    }
+                },
+            }
+        }
+        Ok(None)
+    }
+
+    /// Position of the bracket that closes the one at `open`.
+    fn matching(
+        &mut self,
+        app: &mut App,
+        v: ViewId,
+        rope: &Rope,
+        open: usize,
+        kind: u8,
+    ) -> Result<Option<usize>, Late> {
+        let code = self.is_code(app, v, open)?;
+        let want = match kind {
+            b'(' => b')',
+            b'[' => b']',
+            _ => b'}',
+        };
+        let after = rope.bytes(open + 1..(open + REACH).min(rope.len()));
+        let mut depth = 0;
+        for (i, b) in after.iter().enumerate() {
+            if (*b == kind || *b == want) && self.is_code(app, v, open + 1 + i)? == code {
+                if *b == kind {
+                    depth += 1;
+                } else if depth == 0 {
+                    return Ok(Some(open + 1 + i));
+                } else {
+                    depth -= 1;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The pair with a bracket right next to a cursor, or else around it.
+    fn pair_at(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<Pair, Late> {
+        let rope = app.rope(v);
+        for p in [Some(at), at.checked_sub(1)].into_iter().flatten() {
+            match rope.byte_at(p) {
+                Some(b @ (b'(' | b'[' | b'{')) => {
+                    if let Some(close) = self.matching(app, v, &rope, p, b)? {
+                        return Ok(Some((p, close)));
+                    }
+                }
+                Some(b')' | b']' | b'}') => {
+                    if let Some(pair) = self.around(app, v, p..p)?
+                        && pair.1 == p
+                    {
+                        return Ok(Some(pair));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.around(app, v, at..at)
+    }
 }
 
-/// Position of the bracket that closes the one at `open`.
-fn matching(app: &mut App, v: ViewId, rope: &Rope, open: usize, kind: u8) -> Option<usize> {
-    let code = is_code(app, v, open);
-    let want = match kind {
-        b'(' => b')',
-        b'[' => b']',
-        _ => b'}',
-    };
-    let after = rope.bytes(open + 1..(open + REACH).min(rope.len()));
-    let mut depth = 0;
-    for (i, b) in after.iter().enumerate() {
-        if (*b == kind || *b == want) && is_code(app, v, open + 1 + i) == code {
-            if *b == kind {
-                depth += 1;
-            } else if depth == 0 {
-                return Some(open + 1 + i);
-            } else {
-                depth -= 1;
-            }
-        }
-    }
-    None
+pub fn brackets_around(app: &mut App, v: ViewId, range: Range<usize>) -> Pair {
+    Brackets::default().around(app, v, range).ok().flatten()
 }
 
-/// The pair with a bracket right next to a cursor, or else around it.
-pub fn pair_at(app: &mut App, v: ViewId, at: usize) -> Option<(usize, usize)> {
-    let rope = app.rope(v);
-    for p in [Some(at), at.checked_sub(1)].into_iter().flatten() {
-        match rope.byte_at(p) {
-            Some(b @ (b'(' | b'[' | b'{')) => {
-                if let Some(close) = matching(app, v, &rope, p, b) {
-                    return Some((p, close));
-                }
-            }
-            Some(b')' | b']' | b'}') => {
-                if let Some(pair) = brackets_around(app, v, p..p)
-                    && pair.1 == p
-                {
-                    return Some(pair);
-                }
-            }
-            _ => {}
-        }
-    }
-    brackets_around(app, v, at..at)
+pub fn pair_at(app: &mut App, v: ViewId, at: usize) -> Pair {
+    Brackets::default().pair_at(app, v, at).ok().flatten()
 }
 
 pub fn to_bracket(app: &mut App, v: ViewId, extend: bool) {

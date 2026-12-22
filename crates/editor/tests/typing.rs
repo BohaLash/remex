@@ -230,3 +230,33 @@ fn folds() {
     t.run("fold_by_level", r#"{"level": 1}"#);
     assert_eq!(shown(&t), 5);
 }
+
+#[test]
+fn far_brackets_are_found_bit_by_bit() {
+    use remex_editor::cmd_select::{Brackets, pair_at};
+    use std::time::Duration;
+    let mut t = Test::new("brackets");
+    let body = "\tlet s = \"}\"; // }\n\tb([1], {2});\n".repeat(3000);
+    let v = t.open("Rust", &format!("fn a() {{\n{body}|}}\n"));
+    let close = "fn a() {\n".len() + body.len();
+    let mut search = Brackets::default();
+    let mut find = |t: &mut Test| {
+        for step in 1.. {
+            if let Some(pair) = search.find(&mut t.app, v, close, Duration::from_micros(200)) {
+                return (pair, step);
+            }
+            // Parsing goes on between frames.
+            t.app.run_tasks();
+        }
+        unreachable!()
+    };
+    let (pair, steps) = find(&mut t);
+    assert_eq!(pair, Some(("fn a() ".len(), close)));
+    assert!(steps > 1, "the search was over at once");
+    assert_eq!(find(&mut t), (pair, 1), "what is known is found at once");
+    // Without strings and comments all brackets count.
+    t.app.set_syntax(v, "Packages/Text/Plain text.tmLanguage");
+    let plain = pair_at(&mut t.app, v, close);
+    assert_ne!(plain, pair);
+    assert_eq!(find(&mut t).0, plain);
+}

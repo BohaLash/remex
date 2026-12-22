@@ -6,6 +6,7 @@ use crate::scene::{FontId, FontSpec, Rect};
 use crate::ui::{Carets, Source, Target, Ui};
 use remex_config::{Settings, Value};
 use remex_editor::cmd_diff::{self, Hunk};
+use remex_editor::cmd_select::Brackets;
 use remex_editor::find::{FindFlags, Finder};
 use remex_editor::highlight::LineSpans;
 use remex_editor::layout::GlyphKind;
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct ViewCache {
     brackets: Option<(u64, usize, Option<(usize, usize)>)>,
+    bracket_search: Brackets,
     hunks: Option<(u64, Rc<Vec<Hunk>>)>,
     minimap: Minimap,
     phantoms: Phantoms,
@@ -937,9 +939,16 @@ fn brackets(
     let pair = match cache.brackets {
         Some((c, a, pair)) if c == count && a == at => pair,
         _ => {
-            let pair = remex_editor::cmd_select::pair_at(app, v, at);
-            ui.views.entry(v).or_default().brackets = Some((count, at, pair));
-            pair
+            // A pair that is far away appears some frames later.
+            let mut search = std::mem::take(&mut cache.bracket_search);
+            let found = search.find(app, v, at, Duration::from_millis(2));
+            let cache = ui.views.entry(v).or_default();
+            cache.bracket_search = search;
+            match found {
+                Some(pair) => cache.brackets = Some((count, at, pair)),
+                None => ui.wake_in(Duration::from_millis(16)),
+            }
+            found.flatten()
         }
     };
     let Some((a, b)) = pair else { return };

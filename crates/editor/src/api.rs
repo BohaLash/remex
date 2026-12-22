@@ -76,6 +76,22 @@ fn region(rope: &Rope, v: &Value) -> Result<Region, String> {
     }
 }
 
+/// Moves the ends of a range as far as the ends of what was asked for lie
+/// outside the text. Loops of plugins that go line by line end by that.
+fn outside(rope: &Rope, asked: &Value, r: Range<usize>) -> Value {
+    let n = rope.char_len() as i64;
+    let over = |v: Option<&Value>| {
+        let at = v.and_then(Value::as_f64).unwrap_or(0.0) as i64;
+        (at, at - at.clamp(0, n))
+    };
+    let (a, b) = match asked {
+        Value::Array(r) => (over(r.first()), over(r.get(1))),
+        v => (over(Some(v)), over(Some(v))),
+    };
+    let chars = |at: usize| rope.byte_to_char(at) as i64;
+    vec![(chars(r.start) + a.min(b).1).into(), (chars(r.end) + a.max(b).1).into()].into()
+}
+
 fn regions(rope: &Rope, v: &Value) -> Result<Vec<Region>, String> {
     v.items().iter().map(|r| region(rope, r)).collect()
 }
@@ -957,7 +973,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             if method == "full_line" {
                 end = rope.next_char(end);
             }
-            both(rope.line_start(r.begin())..end)
+            outside(&rope, a.get(0), rope.line_start(r.begin())..end)
         }
         "lines" | "split_by_newlines" => {
             let r = region(&rope, a.get(0))?;
@@ -981,16 +997,29 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let r = region(&rope, a.get(0))?;
             let s = separators(app, v, "");
             let (l, e) = (word(&rope, r.begin(), &s), word(&rope, r.end(), &s));
-            both(if r.is_empty() { l } else { l.start.min(r.begin())..e.end.max(r.end()) })
+            let beyond = a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64);
+            let found = match r.is_empty() {
+                true if beyond => r.range(),
+                true => l,
+                false => l.start.min(r.begin())..e.end.max(r.end()),
+            };
+            outside(&rope, a.get(0), found)
         }
         "classify" => classify(&rope, at(0), &separators(app, v, "")).into(),
         "find_by_class" => {
             let s = separators(app, v, a.text(3));
+            let asked = a.int(0, 0);
+            if asked < 0 || asked > rope.char_len() as i64 {
+                return Ok(point(at(0)));
+            }
             point(find_class(&rope, at(0), a.bool(1, true), a.int(2, 0), &s))
         }
         "expand_by_class" => {
             let r = region(&rope, a.get(0))?;
             let (classes, s) = (a.int(1, 0), separators(app, v, a.text(2)));
+            if a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64) {
+                return Ok(both(r.range()));
+            }
             let is = |at: usize| classify(&rope, at, &s) & classes != 0;
             let start = if is(r.begin()) && !r.is_empty() {
                 r.begin()
@@ -1268,15 +1297,22 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "has_setting" => app.view(v).settings.get(a.str(0)?).is_some().into(),
         "set_setting" => {
             let key = a.str(0)?.to_owned();
+            // Listeners may set what they hear about again.
+            if app.view(v).settings.own().get(&key) == Some(a.get(1)) {
+                return Ok(false.into());
+            }
             app.view_mut(v).settings.set(&key, a.get(1).clone());
             app.view_setting_changed(v, &key);
-            Value::Null
+            true.into()
         }
         "erase_setting" => {
             let key = a.str(0)?.to_owned();
+            if app.view(v).settings.own().get(&key).is_none() {
+                return Ok(false.into());
+            }
             app.view_mut(v).settings.erase(&key);
             app.view_setting_changed(v, &key);
-            Value::Null
+            true.into()
         }
         "settings" => Value::Object(Settings::flatten(&app.view(v).settings)),
         // Key, regions, scope, icon, flags, annotations.

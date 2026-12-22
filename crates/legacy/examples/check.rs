@@ -133,6 +133,7 @@ fn main() {
         packages.with_extension(ext).into_iter().filter(|p| p.starts_with(&start)).collect()
     };
     let mut problems: Vec<Value> = Vec::new();
+    let mut slow: Vec<String> = Vec::new();
     let mut count = |what: &str, all: usize, bad: Vec<String>| {
         if all > 0 {
             out.insert(what, format!("{}/{all}", all - bad.len()));
@@ -179,28 +180,42 @@ fn main() {
     count("themes", files.len(), bad.collect());
     let set = app.prefs.syntaxes.clone();
     let syntaxes: Vec<_> = set.syntaxes().iter().filter(|s| s.path.starts_with(&start)).collect();
+    let mut bad = vec![];
     for s in &syntaxes {
+        let problems = set.problems(&s.path);
+        if !problems.is_empty() {
+            let some: Vec<_> = problems.iter().take(5).map(String::as_str).collect();
+            bad.push(format!("{}: {} problems: {}", s.path, problems.len(), some.join("; ")));
+        }
+        let begin = Instant::now();
         for (_, text) in SAMPLES {
             Parser::new(set.clone()).parse_text(&s.path, text);
         }
+        if begin.elapsed() > Duration::from_millis(500) {
+            slow.push(format!("{}: slow, {:?}", s.path, begin.elapsed()));
+        }
     }
-    count("syntaxes", syntaxes.len(), vec![]);
+    count("syntaxes", syntaxes.len(), bad);
     let snippets = own("sublime-snippet");
     let bad = snippets.iter().filter(|p| {
         packages.read_text(p).and_then(|t| remex_editor::snippet::SnippetFile::parse(&t)).is_none()
     });
     count("snippets", snippets.len(), bad.map(|p| format!("{p}: did not load")).collect());
 
+    problems.extend(slow.into_iter().map(Value::from));
+
     // Plugins
     let modules = own("py").into_iter().filter(|p| !p[start.len()..].contains('/')).count();
     if modules > 0 {
+        // There is a file open, as nearly always. Many plugins count on it.
+        std::fs::create_dir_all(home.join("project")).unwrap();
+        std::fs::write(home.join("project/first.txt"), "first\n").unwrap();
+        app.open_file(w, &home.join("project/first.txt"), Default::default());
         let host = remex_legacy::install(&mut app);
         let begin = Instant::now();
-        while host.loaded().is_empty()
-            && !app.console.iter().any(|l| l.contains("did not load"))
-            && begin.elapsed() < Duration::from_secs(20)
-        {
+        while !host.is_ready() && begin.elapsed() < Duration::from_secs(20) {
             settle(&mut app, Duration::from_millis(20));
+            dismiss(&mut app);
         }
         settle(&mut app, Duration::from_millis(400));
         dismiss(&mut app);

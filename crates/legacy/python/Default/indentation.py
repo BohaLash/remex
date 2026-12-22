@@ -23,3 +23,14 @@ def is_ws(text):
 
 def line_start(view, pt):
     return view.line(pt).begin()
+
+
+def normed_indentation_pt(view, sel, non_space=False):
+    """Where the text of a line starts on the screen. Spaces after the start of
+    the region count only up to there, unless `non_space` is set."""
+    pt, end = line_start(view, sel.begin()), sel.begin()
+    if non_space:
+        end = view.line(pt).end()
+    while pt < end and is_ws(view.substr(sublime.Region(pt, pt + 1))):
+        pt += 1
+    return line_and_normed_pt(view, pt)[1]

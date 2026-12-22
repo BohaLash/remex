@@ -36,6 +36,7 @@ const FILES: &[(&str, &str)] = &[
     ("libraries/imghdr.py", include_str!("../python/libraries/imghdr.py")),
     ("libraries/imp.py", include_str!("../python/libraries/imp.py")),
     ("libraries/pipes.py", include_str!("../python/libraries/pipes.py")),
+    ("libraries/telnetlib.py", include_str!("../python/libraries/telnetlib.py")),
     ("libraries/distutils/__init__.py", include_str!("../python/libraries/distutils/__init__.py")),
     ("libraries/distutils/dir_util.py", include_str!("../python/libraries/distutils/dir_util.py")),
     ("libraries/distutils/errors.py", include_str!("../python/libraries/distutils/errors.py")),
@@ -46,14 +47,18 @@ const FILES: &[(&str, &str)] = &[
     ("fallback/package_control/__init__.py", include_str!("../python/fallback/package_control/__init__.py")),
     ("fallback/package_control/events.py", include_str!("../python/fallback/package_control/events.py")),
     ("Default/__init__.py", include_str!("../python/Default/__init__.py")),
+    ("Default/comment.py", include_str!("../python/Default/comment.py")),
     ("Default/exec.py", include_str!("../python/Default/exec.py")),
     ("Default/history_list.py", include_str!("../python/Default/history_list.py")),
     ("Default/indentation.py", include_str!("../python/Default/indentation.py")),
+    ("Default/new_templates.py", include_str!("../python/Default/new_templates.py")),
     ("Default/open_context_url.py", include_str!("../python/Default/open_context_url.py")),
+    ("Default/paragraph.py", include_str!("../python/Default/paragraph.py")),
     ("Default/paste_from_history.py", include_str!("../python/Default/paste_from_history.py")),
     ("Default/send2trash.py", include_str!("../python/Default/send2trash.py")),
     ("Default/side_bar.py", include_str!("../python/Default/side_bar.py")),
     ("Default/sort.py", include_str!("../python/Default/sort.py")),
+    ("Default/symbol.py", include_str!("../python/Default/symbol.py")),
 ];
 
 /// How long the editor waits for a plugin: for answers it needs while someone
@@ -119,6 +124,10 @@ pub struct Host {
     commands: RefCell<HashMap<String, Plugin>>,
     events: RefCell<HashSet<String>>,
     loaded: RefCell<Vec<String>>,
+    /// Loading has ended, even if nothing could be loaded.
+    ready: Cell<bool>,
+    /// A plugin is changing a setting.
+    sets: Cell<bool>,
     /// Results of requests that ended while another one was waited for.
     done: RefCell<HashMap<i64, Value>>,
     next: Cell<i64>,
@@ -231,6 +240,8 @@ pub fn install(app: &mut App) -> Rc<Host> {
         commands: RefCell::default(),
         events: RefCell::default(),
         loaded: RefCell::default(),
+        ready: Cell::new(false),
+        sets: Cell::new(false),
         done: RefCell::default(),
         next: Cell::new(0),
         dialogs: Cell::new(0),
@@ -293,6 +304,8 @@ impl Host {
         let paths = &app.prefs.paths;
         // Package Control puts libraries there.
         std::fs::create_dir_all(paths.root.join("Lib/python314"))?;
+        // Plugins make folders of their own in there.
+        std::fs::create_dir_all(paths.local().join("Cache"))?;
         let mut command = Command::new(python);
         command
             .arg("-u")
@@ -389,6 +402,7 @@ impl Host {
         self.commands.borrow_mut().clear();
         self.events.borrow_mut().clear();
         self.loaded.borrow_mut().clear();
+        self.ready.set(false);
         self.done.borrow_mut().clear();
         self.dialogs.set(0);
         if let Some(mut p) = self.process.take() {
@@ -409,6 +423,10 @@ impl Host {
 
     pub fn is_running(&self) -> bool {
         self.process.borrow().is_some()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.get()
     }
 
     /// Modules that were loaded so far.
@@ -556,7 +574,9 @@ impl Host {
         }
         self.mark(name, args);
         let back: Rc<dyn Callbacks> = Rc::new(Link { host: self.me.clone(), process: self.number.get() });
+        self.sets.set(matches!(name, "view.set_setting" | "view.erase_setting"));
         let result = api::call(app, &back, name, args);
+        self.sets.set(false);
         if let Some((v, true)) = text
             && app.views.contains_key(&v)
             && let Some(Busy { text, .. }) = self.busy.borrow_mut().as_mut()
@@ -600,6 +620,7 @@ impl Host {
                     commands.iter().map(|(k, v)| (k.to_owned(), plugin(v))).collect();
                 *self.events.borrow_mut() = get(2).items().iter().filter_map(Value::to_text).collect();
                 *self.loaded.borrow_mut() = get(3).items().iter().filter_map(Value::to_text).collect();
+                self.ready.set(true);
                 app.plugins.wants_changes = self.events.borrow().contains("on_text_changed");
             }
             Some("completions") => {
@@ -708,6 +729,8 @@ impl PluginHost for Host {
         }
         let view = view_id(event.view());
         match event {
+            // Who changed them in Python has told the others there.
+            Event::SettingsChanged(_) if self.sets.get() => return,
             Event::SettingsChanged(_) => return self.note(&["settings_changed".into(), view]),
             Event::Modified(v) if app.plugins.wants_changes => {
                 let changes = app.buffer_mut(*v).take_changes();

@@ -11,6 +11,12 @@ import sublime
 application_commands, window_commands, text_commands = {}, {}, {}
 listeners, view_event_listener_classes, text_change_classes = [], [], []
 view_event_listeners, text_change_listeners = {}, {}
+# Lists of the same, which some plugins read or add to.
+application_command_classes, window_command_classes, text_command_classes = [], [], []
+all_command_classes = [application_command_classes, window_command_classes, text_command_classes]
+text_change_listener_callbacks = {
+    name + suffix for name in ("on_text_changed", "on_revert", "on_reload") for suffix in ("", "_async")
+}
 # What each module brought, to take it away before it is loaded again.
 modules = {}
 # Listeners by event. Plugins keep parts of this, so it always stays the same.
@@ -166,10 +172,12 @@ class TextChangeListener:
         return self.buffer is not None
 
 
+WORDS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[^A-Z]+|[A-Z]+(?:[0-9][^A-Z]*)?")
+
+
 def command_name(name, suffix):
-    name = re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
-    # Words in capitals stay together, as in `HTMLCommand`.
-    name = re.sub(r"(?<=_[a-z])_(?=[a-z](_|$))", "", "_" + name)[1:] if "__" in name else name
+    """`ToggleHTMLTagsCommand` is `toggle_html_tags`."""
+    name = "_".join("_".join(WORDS.findall(part)) for part in re.sub("_$", "", name).split("_")).lower()
     return name[: -len(suffix)] if name.endswith(suffix) else name
 
 
@@ -182,8 +190,10 @@ def unload_module(name):
     if hook:
         remex_host.guarded(hook)
     for commands in (application_commands, window_commands, text_commands):
-        for key in [k for k, c in commands.items() if c in classes]:
+        for key in [k for k, c in commands.items() if (c if isinstance(c, type) else type(c)) in classes]:
             del commands[key]
+    for known in all_command_classes:
+        known[:] = [c for c in known if c not in classes]
     for own in instances.values():
         for key in [k for k, c in own.items() if type(c) in classes]:
             del own[key]
@@ -214,7 +224,7 @@ def reload_plugin(name, tell=True):
     base = {Command, ApplicationCommand, WindowCommand, TextCommand, EventListener, ViewEventListener}
     base.add(TextChangeListener)
     for c in list(vars(module).values()):
-        if not isinstance(c, type) or c in base or c in classes:
+        if not isinstance(c, type) or c in base or c in classes or c.__module__.startswith("Default."):
             continue
         if c.__module__ != name and any(c in owned for m, owned in modules.values()):
             continue
@@ -223,6 +233,8 @@ def reload_plugin(name, tell=True):
         except Exception:
             remex_host.log(traceback.format_exc())
     modules[name] = (module, classes)
+    # Plugins find their own listeners and commands by this.
+    module.plugins = [x for x in (*listeners, *application_commands.values()) if type(x) in classes]
     loaded = getattr(module, "plugin_loaded", None)
     if loaded:
         remex_host.main_loop.put(loaded)
@@ -300,6 +312,13 @@ def tell():
         names.add("on_text_changed")
     # What belongs to a view goes with it.
     names.add("on_close")
+    for own, known in zip(all_command_classes, (application_commands, window_commands, text_commands)):
+        kinds = [c if isinstance(c, type) else type(c) for c in known.values()]
+        for c in own:
+            if c not in kinds:
+                register(c, set())
+                kinds.append(c)
+        own[:] = kinds
     commands = {}
     for kind, known in (("text", text_commands), ("window", window_commands), ("app", application_commands)):
         for name, c in known.items():

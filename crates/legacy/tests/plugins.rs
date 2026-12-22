@@ -665,3 +665,88 @@ fn installs() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Python 3.14.11");
     assert!(!folder.join("new").exists());
 }
+
+#[test]
+fn commands_have_the_names_that_sublime_text_gives_them() {
+    let code = "import Default, sublime_plugin\n\
+        class T(sublime_plugin.ApplicationCommand):\n    def run(self): print('ran', self.name())\n\
+        class FTPSyncCommand(T): pass\nclass ShowQRCodesCommand(T): pass\nclass XML2JSONCommand(T): pass\n\
+        class PEP8Check(T): pass\nclass Foo_BarCommand(T): pass\nclass _PlainCommand(T): pass\n\
+        class BuildCommand(Default.exec.ExecCommand): pass\n";
+    let Some(l) = with("names", code) else { return };
+    let mut names = l.host.commands();
+    names.sort();
+    names.retain(|n| n != "t");
+    assert_eq!(names, ["_plain", "build", "foo_bar", "ftp_sync", "pep8_check", "show_qr_codes", "xml2_json"]);
+}
+
+#[test]
+fn old_names_and_lists_are_there() {
+    let code = "import sublime, sublime_api, sublime_plugin\n\
+        def async(**options): return options\n\
+        class Await:\n    await = 1\n\
+        class HiddenCommand(sublime_plugin.WindowCommand):\n    def run(self): print('hidden ran')\n\
+        sublime_plugin.window_command_classes.append(HiddenCommand)\ndel HiddenCommand\n\
+        class LookCommand(sublime_plugin.TextCommand):\n    def run(self, edit):\n\
+        \x20       print('names', async(async=2), Await().await)\n\
+        \x20       print('size', sublime_api.view_size(self.view.id()), sublime_api.view_selection_size(self.view.id()))\n\
+        \x20       print('window', sublime_api.view_window(self.view.id()) == self.view.window().id())\n\
+        \x20       print('listed', [c.__name__ for c in sublime_plugin.window_command_classes])\n";
+    let Some(mut l) = with("older", code) else { return };
+    l.t.open("", "abc|");
+    l.run("look", "null");
+    l.run("hidden", "null");
+    for line in ["names {'async': 2} 1", "size 3 1", "window True", "listed ['HiddenCommand']", "hidden ran"]
+    {
+        l.until(line, |l| l.said(line));
+    }
+}
+
+#[test]
+fn modules_of_older_versions_are_there() {
+    let code = "import importlib.abc, re, sublime, sublime_plugin, sys, telnetlib, types\n\
+        from html.parser import HTMLParseError\nfrom Default import comment, symbol\n\
+        from Default.paragraph import *\nfrom Default.indentation import normed_indentation_pt\n\
+        class Old:\n    def find_module(self, name, path=None): return self if name == 'gone_long_ago' else None\n\
+        \x20   def load_module(self, name):\n        m = sys.modules[name] = types.ModuleType(name)\n        m.x = 7\n        return m\n\
+        sys.meta_path.append(Old())\nimport gone_long_ago\n\
+        class LookCommand(sublime_plugin.TextCommand):\n    def run(self, edit):\n\
+        \x20       v = self.view\n\
+        \x20       print('found', gone_long_ago.x, re.match('a', 'A', re.L | re.I) is not None, sublime.html.escape('<'))\n\
+        \x20       print('part', expand_to_paragraph(v, 4), expand_to_paragraph(v, 3), len(all_paragraphs_intersecting_selection(v, sublime.Region(0, v.size()))))\n\
+        \x20       print('more', symbol.symbol_at_point(v, 0), normed_indentation_pt(v, sublime.Region(8, 8)))\n\
+        \x20       v.run_command('wrap_lines')\n";
+    let Some(mut l) = with("modules", code) else { return };
+    l.t.open("", "aa\n\nbb\n  cc|\n");
+    l.run("look", "null");
+    for line in ["found 7 True &lt;", "part (4, 12) (3, 3) 2", "more ('aa', []) 1"] {
+        l.until(line, |l| l.said(line));
+    }
+}
+
+#[test]
+fn answers_that_loops_wait_for() {
+    let code = "import sublime, sublime_plugin\nR = sublime.Region\n\
+        class LookCommand(sublime_plugin.TextCommand):\n    def run(self, edit):\n\
+        \x20       v, s, heard = self.view, self.view.settings(), []\n\
+        \x20       print('empty', bool(R(3)), bool(v.find('zz', 0)), v.find('(', 0), v.find_all('('))\n\
+        \x20       print('before', v.line(-1), v.word(-1), v.full_line(R(-2, 1)), v.find_by_class(-1, True, 1))\n\
+        \x20       print('after', v.line(9), v.word(9), v.full_line(9), v.expand_by_class(9, 3))\n\
+        \x20       def on_change():\n            heard.append(s.get('x'))\n            s.set('x', 1)\n\
+        \x20       s.add_on_change('t', on_change)\n        s.set('x', 1)\n        s.set('x', 1)\n        s.erase('y')\n\
+        \x20       print('heard', heard)\n\
+        class Mine(sublime_plugin.EventListener): pass\n\
+        def plugin_loaded(): print('own', [type(p).__name__ for p in plugins])\n";
+    let Some(mut l) = with("loops", code) else { return };
+    l.t.open("", "ab\ncd|");
+    l.run("look", "null");
+    for line in [
+        "own ['Mine']",
+        "empty False False (-1, -1) []",
+        "before (-1, 1) (-1, -1) (-2, 3) 0",
+        "after (7, 9) (9, 9) (7, 9) (5, 5)",
+        "heard [1]",
+    ] {
+        l.until(line, |l| l.said(line));
+    }
+}

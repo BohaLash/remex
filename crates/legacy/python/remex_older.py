@@ -7,6 +7,7 @@ are still there when a plugin imports them, so that others cost nothing.
 import functools
 import importlib
 import importlib.abc
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -58,9 +59,75 @@ def install():
     # Old code is full of what is now a warning.
     warnings.simplefilter("ignore", SyntaxWarning)
     warnings.simplefilter("ignore", DeprecationWarning)
+    allow_async()
     sys.meta_path.insert(0, Finder())
+    sys.meta_path.append(OldFinder())
     for name in [n for n in patches if n in sys.modules]:
         patches.pop(name)(sys.modules[name])
+
+
+class OldFinder(importlib.abc.MetaPathFinder):
+    """Asks finders made for Python before 3.12, such as that of old copies of
+    `six` that packages bring."""
+
+    def find_spec(self, name, path=None, target=None):
+        for finder in sys.meta_path:
+            if not hasattr(finder, "find_spec") and hasattr(finder, "find_module"):
+                loader = finder.find_module(name, path)
+                if loader:
+                    return importlib.machinery.ModuleSpec(name, OldLoader(loader), is_package=True)
+        return None
+
+
+class OldLoader(importlib.abc.Loader):
+    def __init__(self, real):
+        self.real = real
+
+    def create_module(self, spec):
+        return self.real.load_module(spec.name)
+
+    def exec_module(self, module):
+        pass
+
+
+def allow_async():
+    """Until Python 3.7 `async` and `await` were names like others. Letters that
+    only look the same make them names again, and are the same to Python."""
+    loader = importlib.machinery.SourceFileLoader
+    real = loader.source_to_code
+
+    def source_to_code(self, data, *args, **options):
+        try:
+            return real(self, data, *args, **options)
+        except SyntaxError:
+            other = async_as_name(data)
+            if other is None:
+                raise
+        return real(self, other, *args, **options)
+
+    loader.source_to_code = source_to_code
+
+
+def async_as_name(data):
+    import io
+    import tokenize
+
+    try:
+        text = importlib.util.decode_source(data)
+        tokens = [t for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.string.strip()]
+    except (SyntaxError, UnicodeDecodeError, tokenize.TokenError):
+        return None
+    lines = text.splitlines(True)
+    after = {"async": ("def", "for", "with"), "await": ()}
+    pairs = list(zip(tokens, tokens[1:]))
+    if any(t.string == "async" and n.string == "def" for t, n in pairs):
+        after.pop("await")
+    names = [t for t, n in pairs if t.string in after and n.string not in after[t.string]]
+    for t in reversed([t for t in names if t.type == tokenize.NAME]):
+        row, column = t.start
+        line = lines[row - 1]
+        lines[row - 1] = line[:column] + "\uff41" + line[column + 1 :]
+    return "".join(lines) if names else None
 
 
 def add(module, **names):
@@ -127,6 +194,9 @@ def _(m):
     compile = m._compile
 
     def compile_older(pattern, flags):
+        if isinstance(pattern, str):
+            # It had no meaning for text, and is an error now.
+            flags = int(flags) & ~int(m.LOCALE)
         try:
             return compile(pattern, flags)
         except m.error as e:
@@ -186,6 +256,7 @@ def _(m):
     import html
 
     add(m.HTMLParser, unescape=staticmethod(html.unescape))
+    add(m, HTMLParseError=type("HTMLParseError", (Exception,), {}))
 
 
 @patch("inspect")

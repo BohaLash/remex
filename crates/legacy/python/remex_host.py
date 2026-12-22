@@ -304,7 +304,8 @@ class ArchiveLoader(importlib.abc.InspectLoader):
         return importlib.util.decode_source(self.get_data(self.get_filename()))
 
     def get_code(self, name):
-        return compile(self.get_data(self.get_filename()), self.get_filename(), "exec", dont_inherit=True)
+        path = self.get_filename()
+        return importlib.machinery.SourceFileLoader(name, path).source_to_code(self.get_data(path), path)
 
 
 def load_plugins(names):

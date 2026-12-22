@@ -735,6 +735,40 @@ impl SyntaxSet {
         self.cache.lock().unwrap().matchers.entry(key).or_insert(m).clone()
     }
 
+    /// What is wrong with a syntax: patterns that cannot be read, and contexts
+    /// that are not there. Parsing skips those, and tells about them only if it
+    /// gets to them.
+    pub fn problems(&self, path: &str) -> Vec<String> {
+        let Some(grammar) = self.grammar(path) else { return vec!["cannot be read".into()] };
+        let mut out = Vec::new();
+        let mut names: Vec<_> = grammar.contexts.keys().collect();
+        names.sort();
+        for name in names {
+            for p in &self.context(path, name).patterns {
+                let source = substitute(&p.source, p.only_pops(), &[]);
+                out.extend(p.compile(&source).err().map(|e| format!("{e} in {:?}", p.source)));
+                let targets = match &p.act {
+                    Act::Embed { target, escape, .. } => {
+                        let re = escape.as_ref().map(|e| (e, Regex::new(&substitute(e, true, &[]))));
+                        out.extend(re.and_then(|(e, r)| Some(format!("{} in {e:?}", r.err()?))));
+                        target
+                    }
+                    Act::Push(t) | Act::Set(t) | Act::Branch { targets: t, .. } => t,
+                    Act::None | Act::Fail(_) => continue,
+                };
+                for r in &targets.refs {
+                    let (path, name) = self.locate(r, &p.origin);
+                    if self.grammar(&path).is_some_and(|g| !g.contexts.contains_key(&name)) {
+                        out.push(format!("no context {name:?} in {path}"));
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// A context without any patterns.
     pub(crate) fn empty_context(&self) -> Arc<Context> {
         self.empty

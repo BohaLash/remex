@@ -1,9 +1,13 @@
 """The `sublime` module for plugins, on top of the API of the editor."""
 
 import copy as _copy
+import html  # noqa: F401  Some use these from here.
 import html as _html
+import io  # noqa: F401
+import json  # noqa: F401
 import json as _json
 import os as _os
+import sys  # noqa: F401
 import re as _re
 import threading as _threading
 
@@ -475,7 +479,9 @@ class Settings:
 
     def set(self, key, value):
         if self._name is None:
-            return _call("view.set_setting", self.settings_id, key, value)
+            if _call("view.set_setting", self.settings_id, key, value):
+                _notify(self.settings_id)
+            return
         values = self._all()
         # Lists and the like must not change when the plugin changes its own.
         value = _json.loads(_json.dumps(value, default=_host.plain))
@@ -486,7 +492,9 @@ class Settings:
 
     def erase(self, key):
         if self._name is None:
-            return _call("view.erase_setting", self.settings_id, key)
+            if _call("view.erase_setting", self.settings_id, key):
+                _notify(self.settings_id)
+            return
         if self._all().pop(key, None) is not None:
             _changes.setdefault(self._name, {})[key] = None
             _notify("file:" + self._name)
@@ -540,7 +548,7 @@ def save_settings(base_name):
 def _notify(key):
     for callbacks in list(_watchers.get(key, {}).values()):
         for f in list(callbacks):
-            _host.main_loop.put(f)
+            _host.guarded(f)
 
 
 def settings_changed(view):
@@ -583,9 +591,6 @@ class Region:
 
     def __len__(self):
         return self.size()
-
-    def __bool__(self):
-        return True
 
     def __eq__(self, other):
         return isinstance(other, Region) and self.a == other.a and self.b == other.b
@@ -939,7 +944,7 @@ class _Thing:
         return hash(self.id())
 
     def __bool__(self):
-        return self.is_valid()
+        return self.id() != 0
 
     def __repr__(self):
         return "%s(%r)" % (type(self).__name__, self.id())
@@ -1479,10 +1484,17 @@ class View(_Thing):
         return self._do("substr", x) or ""
 
     def find(self, pattern, start_pt, flags=0):
-        return self._region("find", pattern, start_pt, int(flags))
+        try:
+            return self._region("find", pattern, start_pt, int(flags))
+        except ValueError:
+            return Region(-1, -1)
 
     def find_all(self, pattern, flags=0, fmt=None, extractions=None, within=None):
-        found = self._do("find_all", pattern, int(flags), fmt if extractions is not None else None, within)
+        try:
+            found = self._do("find_all", pattern, int(flags), fmt if extractions is not None else None, within)
+        except ValueError:
+            # The pattern is not right.
+            return []
         if fmt is not None and extractions is not None:
             extractions.extend(found[1])
             found = found[0]

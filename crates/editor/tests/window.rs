@@ -1,0 +1,322 @@
+mod common;
+use common::{Test, app_in};
+use remex_config::{Value, json};
+use remex_editor::cmd_diff;
+use remex_editor::files::OpenFlags;
+use remex_editor::window::Focus;
+use remex_editor::{Effect, Region};
+
+#[test]
+fn files_are_saved_and_reloaded() {
+    let mut t = Test::new("save");
+    let path = t.file("a.py", "x = 1\r\ny = 2\r\n");
+    let v = t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    assert_eq!(t.app.text(v), "x = 1\ny = 2\n");
+    assert!(t.app.buffer(v).syntax().contains("Python"));
+    t.type_("z");
+    assert!(t.app.buffer(v).is_dirty());
+    t.keys("primary+s");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "zx = 1\r\ny = 2\r\n");
+    assert!(!t.app.buffer(v).is_dirty());
+    t.keys("primary+z");
+    assert!(t.app.buffer(v).is_dirty());
+    t.keys("primary+shift+z");
+    assert!(!t.app.buffer(v).is_dirty());
+    // Another program changes the file.
+    std::fs::write(&path, "new\n").unwrap();
+    t.app.check_file(v);
+    t.settle();
+    assert_eq!(t.app.text(v), "new\n");
+    assert!(!t.app.buffer(v).is_dirty());
+}
+
+#[test]
+fn modifications_can_be_reverted() {
+    let mut t = Test::new("diff");
+    let path = t.file("a.txt", "a\nb\nc\nd\n");
+    let v = t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    t.run("goto_line", r#"{"line": 3}"#);
+    t.type_("X");
+    assert_eq!(t.app.text(v), "a\nb\nXc\nd\n");
+    assert_eq!(cmd_diff::hunks(&t.app, v).len(), 1);
+    t.keys("primary+up ctrl+.");
+    assert_eq!(t.app.buffer(v).rope.byte_to_line(t.app.view(v).selection.first().b), 2);
+    t.run("revert_hunk", "");
+    assert_eq!(t.app.text(v), "a\nb\nc\nd\n");
+}
+
+#[test]
+fn finds_and_replaces() {
+    let mut t = Test::new("find");
+    let v = t.open("", "|one two one two\nOne\n");
+    t.keys("primary+f");
+    t.type_("one");
+    t.keys("enter");
+    assert_eq!(t.app.view(v).selection.to_vec(), [Region::new(8, 11)]);
+    t.keys("enter enter");
+    assert_eq!(t.app.view(v).selection.to_vec(), [Region::new(0, 3)], "wraps around");
+    t.keys("primary+alt+c alt+enter");
+    assert_eq!(t.app.view(v).selection.len(), 2);
+    assert_eq!(t.app.window(t.w).unwrap().panel, None);
+    t.run(
+        "show_panel",
+        r#"{"panel": "replace", "regex": true, "pattern": "(o)ne", "replace_pattern": "$1\\U$1x\\E"}"#,
+    );
+    t.keys("ctrl+alt+enter");
+    assert_eq!(t.app.text(v), "oOX two oOX two\nOne\n");
+    t.keys("primary+z");
+    assert_eq!(t.app.text(v), "one two one two\nOne\n");
+}
+
+#[test]
+fn incremental_find_returns_on_escape() {
+    let mut t = Test::new("incremental");
+    let v = t.open("", "a|b xy ab xy");
+    t.keys("primary+i");
+    t.type_("xy");
+    assert_eq!(t.app.view(v).selection.to_vec(), [Region::new(3, 5)]);
+    t.keys("escape");
+    t.expect("a|b xy ab xy");
+}
+
+#[test]
+fn goto_anything() {
+    let mut t = Test::new("goto");
+    t.file("p/src/main.rs", "fn main() {}\n\nstruct Point;\n");
+    t.file("p/src/lib.rs", "pub fn other() {}\n");
+    t.file("p/target/main.o", "x");
+    t.file("p/.gitignore", "target/\n");
+    let dir = t.home.join("p");
+    t.app.add_folder(t.w, &dir);
+    let w = t.w;
+    assert!(t.until(|a| a.index.project_files.contains_key(&w)));
+    t.keys("primary+p");
+    t.type_("main@poi");
+    t.keys("enter");
+    assert!(t.app.window(t.w).unwrap().overlay.is_none());
+    t.expect("fn main() {}\n\nstruct «Point»;\n");
+    t.keys("primary+p");
+    t.type_("lib:1");
+    t.keys("escape");
+    t.expect("fn main() {}\n\nstruct «Point»;\n");
+    // The index knows both files.
+    assert!(t.until(|a| a.index.running == 0 && a.index.len() >= 2));
+    assert_eq!(t.app.index.find("other", true).len(), 1);
+    t.run("goto_definition", r#"{"symbol": "other"}"#);
+    t.expect("pub fn |other() {}\n");
+    t.run("jump_back", "");
+    t.expect("fn main() {}\n\nstruct «Point»;\n".replace(['«', '»'], "").replace("Point", "Point|").as_str());
+}
+
+#[test]
+fn command_palette_runs_commands() {
+    let mut t = Test::new("palette");
+    t.open("", "«ab»");
+    t.keys("primary+shift+p");
+    t.type_("convupper");
+    t.keys("enter");
+    t.expect("«AB»");
+    t.keys("primary+shift+p");
+    t.type_("syntax: rust");
+    t.keys("enter");
+    let v = t.app.focused_view().unwrap();
+    assert!(t.app.buffer(v).syntax().ends_with("Rust.sublime-syntax"));
+}
+
+#[test]
+fn searches_files() {
+    let mut t = Test::new("infiles");
+    t.file("p/a.txt", "one\ntwo\nthree\nfour\nfive two\n");
+    t.file("p/b/c.txt", "nothing\n");
+    let dir = t.home.join("p");
+    t.app.add_folder(t.w, &dir);
+    t.keys("primary+shift+f");
+    t.type_("two");
+    t.keys("enter");
+    let done = |a: &mut remex_editor::App| {
+        let v = a.focused_view().unwrap();
+        a.text(v).contains("2 matches")
+    };
+    assert!(t.until(done));
+    let v = t.app.focused_view().unwrap();
+    let text = t.app.text(v);
+    assert!(text.contains("a.txt:\n"), "{text}");
+    assert!(text.contains("    2: two\n"), "{text}");
+    assert!(text.contains("    5: five two\n"), "{text}");
+    t.keys("f4");
+    t.expect("one\n|two\nthree\nfour\nfive two\n");
+    t.keys("f4");
+    t.expect("one\ntwo\nthree\nfour\n|five two\n");
+}
+
+#[test]
+fn panes_and_tabs() {
+    let mut t = Test::new("panes");
+    let a = t.open("", "a");
+    let b = t.open("", "b");
+    let c = t.open("", "c");
+    t.keys("primary+k primary+up");
+    let win = |t: &Test| t.app.window(t.w).unwrap().groups.iter().map(|g| g.tabs.clone()).collect::<Vec<_>>();
+    assert_eq!(win(&t), [vec![a, b], vec![c]]);
+    t.keys("ctrl+1 ctrl+tab");
+    t.keys("ctrl+1");
+    assert_eq!(t.app.window(t.w).unwrap().active_group, 0);
+    t.run("move_to_group", r#"{"group": 1}"#);
+    assert_eq!(win(&t).iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
+    t.keys("primary+k primary+down");
+    assert_eq!(win(&t).len(), 1);
+    assert_eq!(win(&t)[0].len(), 3);
+    t.app.activate(t.w, a);
+    t.app.buffer_mut(a).mark_saved();
+    t.keys("primary+w");
+    assert!(!win(&t)[0].contains(&a));
+}
+
+#[test]
+fn asks_before_closing_unsaved_tabs() {
+    let mut t = Test::new("ask");
+    let v = t.open("", "|");
+    t.type_("x");
+    t.keys("primary+w");
+    let ask = t.app.effects.iter().position(|e| matches!(e, Effect::Ask(..))).expect("asks");
+    let Effect::Ask(_, buttons, done) = t.app.effects.remove(ask) else { unreachable!() };
+    assert_eq!(buttons.len(), 3);
+    assert!(t.app.views.contains_key(&v));
+    done(&mut t.app, 1);
+    assert_eq!(t.app.views.contains_key(&v), buttons[1] == "Cancel");
+}
+
+#[test]
+fn sessions_come_back() {
+    let mut t = Test::new("session");
+    let path = t.file("p/a.txt", "one\ntwo\n");
+    let dir = t.home.join("p");
+    t.app.add_folder(t.w, &dir);
+    let v = t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    t.app.select(v, vec![Region::new(4, 7)]);
+    t.open("Rust", "fn unsaved() {}|");
+    t.type_("\n");
+    t.app.save_session().unwrap();
+    let mut other = app_in(&t.home);
+    assert!(other.restore_session());
+    let w = &other.windows[0];
+    assert_eq!(w.side_bar.folders[0].path, dir);
+    let tabs: Vec<_> = w.tabs().collect();
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(other.view(tabs[0]).selection.to_vec(), [Region::new(4, 7)]);
+    assert!(!other.buffer(tabs[0]).is_dirty());
+    assert_eq!(other.text(tabs[1]), "fn unsaved() {}\n");
+    assert!(other.buffer(tabs[1]).is_dirty());
+    assert!(other.buffer(tabs[1]).syntax().contains("Rust"));
+    assert_eq!(other.window(other.windows[0].id).unwrap().active_view(), Some(tabs[1]));
+}
+
+#[cfg(unix)]
+#[test]
+fn builds_show_results() {
+    let mut t = Test::new("build");
+    let path = t.file("a.txt", "one\ntwo\n");
+    t.app.open_file(t.w, &path, OpenFlags::default());
+    let args = r#"{"shell_cmd": "echo \"$FILE:2:2: bad\"; exit 3", "env": {"FILE": "a.txt"},
+        "file_regex": "^(.*?):(\\d+):(\\d+): (.*)", "working_dir": "DIR"}"#;
+    let args = args.replace("DIR", t.home.to_str().unwrap());
+    t.run("exec", &args);
+    let w = t.w;
+    let panel = |a: &mut remex_editor::App| a.widget_text(w, "output.exec");
+    assert!(t.until(|a| panel(a).contains("Finished")), "{}", panel(&mut t.app));
+    assert!(panel(&mut t.app).contains("exit code 3"));
+    t.keys("f4");
+    t.expect("one\nt|wo\n");
+}
+
+#[test]
+fn huge_files_stay_on_disk() {
+    let mut t = Test::new("huge");
+    let line = "0123456789 abcdefghij klmnopqrst\n";
+    let path = t.file("big.log", &line.repeat(100_000));
+    t.file("Packages/User/Preferences.sublime-settings", r#"{"huge_file_size": 1000000}"#);
+    t.app.reload_packages();
+    let v = t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    t.app.view_mut(v).size = (800.0, 600.0);
+    assert!(t.app.buffer(v).huge.is_some());
+    assert!(t.until(|a| a.buffer(v).rope.line_count() == 100_001));
+    t.keys("primary+down");
+    t.type_("end");
+    t.app.go_to(v, 50_000, 1);
+    t.type_("mid ");
+    t.keys("primary+s");
+    assert!(t.until(|a| !a.buffer(v).is_dirty()));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.len(), line.len() * 100_000 + 7);
+    assert!(text.ends_with("\nend"));
+    assert!(text.lines().nth(49_999).unwrap().starts_with("mid 0123"));
+    t.keys("primary+z primary+z");
+    assert_eq!(t.app.buffer(v).rope.len(), line.len() * 100_000);
+}
+
+#[test]
+fn settings_apply_in_layers() {
+    let mut t = Test::new("settings");
+    t.file("Packages/User/Preferences.sublime-settings", "{\n\t// Mine\n\t\"tab_size\": 3,\n}\n");
+    t.file("Packages/User/Rust.sublime-settings", r#"{"tab_size": 5}"#);
+    t.app.reload_packages();
+    t.settle();
+    let a = t.open("", "");
+    let b = t.open("Rust", "");
+    assert_eq!(t.app.view(a).options.tab_size, 3);
+    assert_eq!(t.app.view(b).options.tab_size, 5);
+    t.run("increase_font_size", "");
+    let file = std::fs::read_to_string(t.home.join("Packages/User/Preferences.sublime-settings")).unwrap();
+    assert!(file.contains("// Mine") && file.contains("\"font_size\": 13"), "{file}");
+    assert_eq!(t.app.view(a).settings.float("font_size", 0.0), 13.0);
+}
+
+#[test]
+fn side_bar_follows_keys() {
+    let mut t = Test::new("sidebar");
+    t.file("p/a.txt", "A\n");
+    t.file("p/b.txt", "B\n");
+    let dir = t.home.join("p");
+    t.app.add_folder(t.w, &dir);
+    t.keys("ctrl+0 down");
+    assert_eq!(t.app.window(t.w).unwrap().focus, Focus::SideBar);
+    let v = t.app.window(t.w).unwrap().active_view().unwrap();
+    assert_eq!(t.app.text(v), "A\n");
+    t.keys("down");
+    let v = t.app.window(t.w).unwrap().active_view().unwrap();
+    assert_eq!(t.app.text(v), "B\n");
+    assert_eq!(t.app.window(t.w).unwrap().tabs().count(), 1, "previews replace each other");
+    t.keys("enter");
+    assert_eq!(t.app.window(t.w).unwrap().focus, Focus::Tabs);
+}
+
+/// Every command in the bundled menus, keys and palette exists.
+#[test]
+fn bundled_commands_exist() {
+    let t = Test::new("commands");
+    let source: String = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))
+        .unwrap()
+        .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect();
+    fn visit(v: &Value, missing: &mut Vec<String>, source: &str) {
+        if let Some(c) = v.str("command")
+            && !c.starts_with('$')
+            && !source.contains(&format!("\"{c}\""))
+        {
+            missing.push(c.to_owned());
+        }
+        v.items().iter().chain(v.get("children")).for_each(|v| visit(v, missing, source));
+    }
+    let mut missing = Vec::new();
+    for ext in ["sublime-menu", "sublime-keymap", "sublime-commands", "sublime-macro"] {
+        for f in
+            t.app.prefs.packages.with_extension(ext).iter().filter(|f| f.starts_with("Packages/Default/"))
+        {
+            let text = t.app.prefs.packages.read_text(f).unwrap();
+            visit(&json::parse(&text).unwrap_or_else(|e| panic!("{f}: {e}")), &mut missing, &source);
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert_eq!(missing, Vec::<String>::new());
+}

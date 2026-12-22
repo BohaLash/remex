@@ -1,0 +1,15 @@
+[package]
+name = "remex-editor"
+description = "Editor model: buffers, views, windows and commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+memchr.workspace = true
+remex-config.workspace = true
+remex-regex.workspace = true
+remex-syntax.workspace = true
+remex-text.workspace = true
+remex-theme.workspace = true

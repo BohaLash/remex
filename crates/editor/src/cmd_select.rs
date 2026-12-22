@@ -1,0 +1,339 @@
+//! Commands that grow the selection by meaning: brackets, tags, scopes.
+
+use crate::app::App;
+use crate::motion as m;
+use crate::region::Region;
+use crate::view::ViewId;
+use remex_syntax::{Selector, scope_names};
+use remex_text::Rope;
+use std::ops::Range;
+
+/// How far to look for a bracket.
+const REACH: usize = 1 << 20;
+
+fn is_code(app: &mut App, v: ViewId, at: usize) -> bool {
+    let scopes = app.buffer_mut(v).scope_at(at);
+    !scope_names(scopes).iter().any(|s| s.starts_with("string.") || s.starts_with("comment."))
+}
+
+/// Closest pair of brackets around `range`, which may touch them.
+pub fn brackets_around(app: &mut App, v: ViewId, range: Range<usize>) -> Option<(usize, usize)> {
+    let rope = app.rope(v);
+    let code = is_code(app, v, range.start);
+    let from = range.start.saturating_sub(REACH);
+    let mut stack = Vec::new();
+    let mut open = None;
+    let before = rope.bytes(from..range.start);
+    for i in (0..before.len()).rev() {
+        let b = before[i];
+        if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}') || is_code(app, v, from + i) != code {
+            continue;
+        }
+        match b {
+            b')' => stack.push(b'('),
+            b']' => stack.push(b'['),
+            b'}' => stack.push(b'{'),
+            _ => match stack.last() {
+                Some(s) if *s == b => drop(stack.pop()),
+                Some(_) => {}
+                None => {
+                    open = Some((from + i, b));
+                    break;
+                }
+            },
+        }
+    }
+    let (open, kind) = open?;
+    let close = matching(app, v, &rope, open, kind)?;
+    (close >= range.end).then_some((open, close))
+}
+
+/// Position of the bracket that closes the one at `open`.
+fn matching(app: &mut App, v: ViewId, rope: &Rope, open: usize, kind: u8) -> Option<usize> {
+    let code = is_code(app, v, open);
+    let want = match kind {
+        b'(' => b')',
+        b'[' => b']',
+        _ => b'}',
+    };
+    let after = rope.bytes(open + 1..(open + REACH).min(rope.len()));
+    let mut depth = 0;
+    for (i, b) in after.iter().enumerate() {
+        if (*b == kind || *b == want) && is_code(app, v, open + 1 + i) == code {
+            if *b == kind {
+                depth += 1;
+            } else if depth == 0 {
+                return Some(open + 1 + i);
+            } else {
+                depth -= 1;
+            }
+        }
+    }
+    None
+}
+
+/// The pair with a bracket right next to a cursor, or else around it.
+pub fn pair_at(app: &mut App, v: ViewId, at: usize) -> Option<(usize, usize)> {
+    let rope = app.rope(v);
+    for p in [Some(at), at.checked_sub(1)].into_iter().flatten() {
+        match rope.byte_at(p) {
+            Some(b @ (b'(' | b'[' | b'{')) => {
+                if let Some(close) = matching(app, v, &rope, p, b) {
+                    return Some((p, close));
+                }
+            }
+            Some(b')' | b']' | b'}') => {
+                if let Some(pair) = brackets_around(app, v, p..p)
+                    && pair.1 == p
+                {
+                    return Some(pair);
+                }
+            }
+            _ => {}
+        }
+    }
+    brackets_around(app, v, at..at)
+}
+
+pub fn to_bracket(app: &mut App, v: ViewId, extend: bool) {
+    let mut out = Vec::new();
+    for r in app.view(v).selection.clone().iter() {
+        // Stays inside of the brackets if it was inside before.
+        let to = match pair_at(app, v, r.b) {
+            Some((open, close)) if r.b == close => open + 1,
+            Some((open, close)) if r.b == close + 1 => open,
+            Some((open, close)) if r.b == open => close + 1,
+            Some((_, close)) => close,
+            None => r.b,
+        };
+        out.push(Region::new(if extend { r.a } else { to }, to));
+    }
+    app.select(v, out);
+}
+
+pub fn expand(app: &mut App, v: ViewId, to: &str) {
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let mut out = Vec::new();
+    for r in s.iter() {
+        out.push(match to {
+            // The line break is included, so repeating takes one more line.
+            "line" => Region::new(rope.line_start(r.begin()), (rope.line_end(r.end()) + 1).min(rope.len())),
+            "line_prev" => {
+                let start = rope.line_start(r.begin());
+                let start = if r.is_empty() { start } else { rope.line_start(start.saturating_sub(1)) };
+                Region::new(
+                    (rope.line_end(r.end().max(1) - usize::from(!r.is_empty())) + 1).min(rope.len()),
+                    start,
+                )
+            }
+            "word" => {
+                let w = m::word_at(&rope, r.b, &app.view(v).options);
+                r.cover(&Region::new(w.start, w.end))
+            }
+            "brackets" => brackets(app, v, r),
+            "scope" => scope(app, v, r).unwrap_or(*r),
+            "indentation" => indentation(app, v, &rope, r),
+            "tag" => tag(&rope, r).unwrap_or(*r),
+            _ => smart(app, v, &rope, r),
+        });
+    }
+    app.select(v, out);
+}
+
+/// Inside of the brackets first, then including them.
+fn brackets(app: &mut App, v: ViewId, r: &Region) -> Region {
+    match brackets_around(app, v, r.range()) {
+        Some((open, close)) if r.begin() == open + 1 && r.end() == close => Region::new(open, close + 1),
+        Some((open, close)) => Region::new(open + 1, close),
+        None => *r,
+    }
+}
+
+/// The largest range around the region whose scopes share a prefix with it,
+/// one scope shorter each time.
+fn scope(app: &mut App, v: ViewId, r: &Region) -> Option<Region> {
+    let b = app.buffer_mut(v);
+    let len = b.rope.len();
+    let names = scope_names(b.scope_at(r.begin()));
+    for depth in (1..=names.len()).rev() {
+        let want = &names[..depth];
+        let same = |b: &mut crate::buffer::Buffer, at: usize| scope_names(b.scope_at(at)).starts_with(want);
+        let (mut start, mut end) = (r.begin(), r.end().max(r.begin() + usize::from(r.is_empty())).min(len));
+        while start > 0 && r.begin() - start < 100_000 && same(b, start - 1) {
+            start = b.rope.prev_char(start);
+        }
+        while end < len && end - r.end() < 100_000 && same(b, end) {
+            end = b.rope.next_char(end);
+        }
+        if start < r.begin() || end > r.end() {
+            return Some(Region::new(start, end));
+        }
+    }
+    None
+}
+
+fn indentation(app: &App, v: ViewId, rope: &Rope, r: &Region) -> Region {
+    let tab = app.view(v).options.tab_size;
+    let columns = |start: usize| {
+        let text = rope.text(start..rope.line_end(start).min(start + 4096));
+        (!text.trim().is_empty()).then(|| m::indent_columns(&text, tab))
+    };
+    let first = rope.line_start(r.begin());
+    let level = columns(first).unwrap_or(0);
+    let grow = |level: usize| {
+        let (mut start, mut end) = (first, rope.line_end(r.end()));
+        while start > 0 && columns(rope.line_start(start - 1)).is_none_or(|c| c >= level) {
+            start = rope.line_start(start - 1);
+        }
+        while end < rope.len() && columns(end + 1).is_none_or(|c| c >= level) {
+            end = rope.line_end(end + 1);
+        }
+        Region::new(start, (end + 1).min(rope.len()))
+    };
+    let out = grow(level);
+    if out.range() == r.range() && level > 0 { grow(level.saturating_sub(tab)) } else { out }
+}
+
+/// Word, then quotes or brackets, then the lines, then everything.
+fn smart(app: &mut App, v: ViewId, rope: &Rope, r: &Region) -> Region {
+    let mut options: Vec<Range<usize>> = Vec::new();
+    let w = m::word_at(rope, r.b, &app.view(v).options);
+    if rope.char_at(w.start).is_some_and(|c| m::is_word_char(c, &app.view(v).options)) {
+        options.push(w);
+    }
+    if let Some((open, close)) = brackets_around(app, v, r.range()) {
+        options.extend([open + 1..close, open..close + 1]);
+    }
+    let string = Selector::new("string");
+    let b = app.buffer_mut(v);
+    let probe = r.begin().min(rope.len().saturating_sub(1));
+    if string.matches(b.scope_at(probe)) {
+        let (mut start, mut end) = (probe, probe);
+        while start > 0 && probe - start < 10_000 && string.matches(b.scope_at(start - 1)) {
+            start = rope.prev_char(start);
+        }
+        while end < rope.len() && end - probe < 10_000 && string.matches(b.scope_at(end)) {
+            end = rope.next_char(end);
+        }
+        let quote = |at: usize| matches!(rope.byte_at(at), Some(b'"' | b'\'' | b'`'));
+        if quote(start) && end > start + 1 && quote(end - 1) {
+            options.push(start + 1..end - 1);
+        }
+        options.push(start..end);
+    }
+    let line = rope.line_start(r.begin());
+    options.push(m::first_non_blank(rope, line)..rope.line_end(r.end()));
+    options.push(line..(rope.line_end(r.end()) + 1).min(rope.len()));
+    let p = (m::paragraph(rope, r.begin()), m::paragraph(rope, r.end()));
+    options.push(p.0.start..p.1.end);
+    options.push(0..rope.len());
+    let grows = |o: &Range<usize>| o.start <= r.begin() && o.end >= r.end() && o.len() > r.len();
+    options.into_iter().filter(grows).min_by_key(Range::len).map_or(*r, |o| Region::new(o.start, o.end))
+}
+
+#[derive(Debug, PartialEq)]
+struct Tag {
+    range: Range<usize>,
+    name: String,
+    closing: bool,
+    alone: bool,
+}
+
+const VOID: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track",
+    "wbr",
+];
+
+/// All tags in a piece of markup. `base` is added to their positions.
+fn tags(text: &str, base: usize) -> Vec<Tag> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(at) = memchr::memchr(b'<', &b[i..]).map(|n| n + i) {
+        if b[at..].starts_with(b"<!--") {
+            i = text[at..].find("-->").map_or(b.len(), |n| at + n + 3);
+            continue;
+        }
+        let closing = b.get(at + 1) == Some(&b'/');
+        let start = at + 1 + usize::from(closing);
+        let len = b[start..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'-' | b'_' | b'.'))
+            .count();
+        if len == 0 {
+            i = at + 1;
+            continue;
+        }
+        let (mut j, mut quote) = (start + len, 0);
+        while j < b.len() && (quote != 0 || b[j] != b'>') {
+            match b[j] {
+                q @ (b'"' | b'\'') if quote == 0 => quote = q,
+                q if q == quote => quote = 0,
+                _ => {}
+            }
+            j += 1;
+        }
+        if j >= b.len() {
+            break;
+        }
+        let name = text[start..start + len].to_owned();
+        let alone = b[j - 1] == b'/' || VOID.contains(&name.to_ascii_lowercase().as_str());
+        out.push(Tag { range: base + at..base + j + 1, name, closing, alone });
+        i = j + 1;
+    }
+    out
+}
+
+fn around(rope: &Rope, at: Range<usize>) -> (String, usize) {
+    let start = rope.floor_char(at.start.saturating_sub(REACH));
+    (rope.text_lossless(start..rope.floor_char((at.end + REACH).min(rope.len()))), start)
+}
+
+fn tag(rope: &Rope, r: &Region) -> Option<Region> {
+    let (text, base) = around(rope, r.range());
+    let mut open: Vec<Tag> = Vec::new();
+    for t in tags(&text, base) {
+        if t.alone {
+            continue;
+        }
+        if !t.closing {
+            open.push(t);
+            continue;
+        }
+        let Some(i) = open.iter().rposition(|o| o.name.eq_ignore_ascii_case(&t.name)) else { continue };
+        let o = open.swap_remove(i);
+        open.truncate(i);
+        for range in [o.range.end..t.range.start, o.range.start..t.range.end] {
+            if range.start <= r.begin() && range.end >= r.end() && range.len() > r.len() {
+                return Some(Region::new(range.start, range.end));
+            }
+        }
+    }
+    None
+}
+
+/// Closes the innermost open tag before each cursor.
+/// Inserts the end tag that is missing here. With `slash`, a `<` is there
+/// already and the user typed the slash.
+pub fn close_tag(app: &mut App, v: ViewId, slash: bool) {
+    let rope = app.rope(v);
+    crate::cmd_text::replace_selection(app, v, |_, r| {
+        let start = rope.floor_char(r.begin().saturating_sub(REACH));
+        let mut open: Vec<String> = Vec::new();
+        let end = if slash { r.begin().saturating_sub(1) } else { r.begin() };
+        for t in tags(&rope.text_lossless(start..end.max(start)), start).into_iter().filter(|t| !t.alone) {
+            if !t.closing {
+                open.push(t.name);
+            } else if let Some(i) = open.iter().rposition(|o| *o == t.name) {
+                open.truncate(i);
+            }
+        }
+        match open.last() {
+            Some(name) if slash => format!("/{name}>").into_bytes(),
+            Some(name) => format!("</{name}>").into_bytes(),
+            None if slash => b"/".to_vec(),
+            None => vec![],
+        }
+    });
+}

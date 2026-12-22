@@ -1,0 +1,715 @@
+//! The whole state of the editor and access to it.
+
+use crate::buffer::{Batch, Buffer, BufferId};
+use crate::highlight::Highlighter;
+use crate::keymap::{Condition, Key};
+use crate::layout::Measure;
+use crate::metadata::Metadata;
+use crate::plugin::{Event, Plugins};
+use crate::prefs::Prefs;
+use crate::region::{Region, Selection};
+use crate::view::{View, ViewId};
+use crate::window::{Focus, Window, WindowId};
+use remex_config::{Map, Settings, Value};
+use remex_text::Rope;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+pub type Task = Box<dyn FnOnce(&mut App) + Send>;
+pub type PathsDone = Box<dyn FnOnce(&mut App, Vec<PathBuf>)>;
+pub type ChoiceDone = Box<dyn FnOnce(&mut App, usize)>;
+
+/// What the editor needs from the system right away.
+pub trait Platform {
+    /// Font metrics for the font named in the settings.
+    fn measure(&self, settings: &Settings) -> Rc<dyn Measure>;
+    fn clipboard(&self) -> Option<String>;
+    fn set_clipboard(&self, text: &str);
+    /// Wakes the main thread to run tasks.
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync>;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileDialog {
+    Open { folders: bool, files: bool, multiple: bool, directory: Option<PathBuf> },
+    Save { directory: Option<PathBuf>, name: String },
+}
+
+/// Requests that the platform handles once the current event is done.
+pub enum Effect {
+    OpenWindow(WindowId),
+    CloseWindow(WindowId),
+    BringToFront(WindowId),
+    Dialog(WindowId, FileDialog, PathsDone),
+    /// Text, buttons, and what to do with the index of the one chosen. The
+    /// last button is the one for escape.
+    Ask(String, Vec<String>, ChoiceDone),
+    OpenUrl(String),
+    Reveal(PathBuf),
+    Trash(PathBuf),
+    ContextMenu(WindowId, String),
+    FullScreen(WindowId),
+    MenuChanged,
+    ThemeChanged,
+    Quit,
+}
+
+/// Lets other threads run code on the main thread.
+#[derive(Clone)]
+pub struct Handle {
+    tx: Sender<Task>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Handle {
+    pub fn post(&self, task: impl FnOnce(&mut App) + Send + 'static) {
+        if self.tx.send(Box::new(task)).is_ok() {
+            (self.wake)();
+        }
+    }
+}
+
+struct Timer {
+    due: Instant,
+    task: Box<dyn FnOnce(&mut App)>,
+}
+
+/// Find options shared by all windows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindState {
+    pub pattern: String,
+    pub replacement: String,
+    pub regex: bool,
+    pub case: bool,
+    pub word: bool,
+    pub wrap: bool,
+    pub in_selection: bool,
+    pub highlight: bool,
+    pub preserve_case: bool,
+    pub reverse: bool,
+}
+
+/// A small window of a plugin next to some text.
+pub struct Popup {
+    pub view: ViewId,
+    pub at: usize,
+    pub html: String,
+    pub max_width: f32,
+    pub max_height: f32,
+    pub on_navigate: Option<Rc<dyn Fn(&mut App, &str)>>,
+    pub on_hide: Option<Rc<dyn Fn(&mut App)>>,
+}
+
+#[derive(Default)]
+pub struct Macro {
+    pub recording: bool,
+    pub steps: Vec<(String, Value)>,
+}
+
+pub struct App {
+    pub prefs: Prefs,
+    pub platform: Box<dyn Platform>,
+    pub buffers: HashMap<BufferId, Buffer>,
+    pub views: HashMap<ViewId, View>,
+    pub windows: Vec<Window>,
+    pub active_window: Option<WindowId>,
+    pub effects: Vec<Effect>,
+    pub plugins: Plugins,
+    pub find: FindState,
+    pub histories: HashMap<String, Vec<String>>,
+    pub clipboard_history: Vec<String>,
+    /// Text copied without a selection is pasted as whole lines.
+    pub line_clipboard: Option<String>,
+    pub macros: Macro,
+    pub completions: crate::complete::Completions,
+    pub popup: Option<Popup>,
+    pub index: crate::symbols::Index,
+    pub build: crate::exec::BuildState,
+    pub recent_files: Vec<PathBuf>,
+    pub recent_projects: Vec<PathBuf>,
+    pub console: Vec<String>,
+    /// Keys typed so far of a longer binding.
+    pub pending_keys: Vec<Key>,
+    /// Something visible changed.
+    pub redraw: bool,
+    /// Time since the caret last moved, for blinking.
+    pub caret_moved: Instant,
+    /// Nesting of commands, to stop endless recursion.
+    pub(crate) depth: usize,
+    handle: Handle,
+    tasks: Receiver<Task>,
+    timers: Vec<Timer>,
+    parsing: HashSet<BufferId>,
+    next_id: u64,
+}
+
+impl App {
+    pub fn new(prefs: Prefs, platform: Box<dyn Platform>) -> App {
+        let (tx, tasks) = channel();
+        let handle = Handle { tx, wake: platform.waker() };
+        App {
+            prefs,
+            platform,
+            buffers: HashMap::new(),
+            views: HashMap::new(),
+            windows: vec![],
+            active_window: None,
+            effects: vec![],
+            plugins: Plugins::default(),
+            find: FindState {
+                pattern: String::new(),
+                replacement: String::new(),
+                regex: false,
+                case: false,
+                word: false,
+                wrap: true,
+                in_selection: false,
+                highlight: true,
+                preserve_case: false,
+                reverse: false,
+            },
+            histories: HashMap::new(),
+            clipboard_history: vec![],
+            line_clipboard: None,
+            macros: Macro::default(),
+            completions: Default::default(),
+            popup: None,
+            index: Default::default(),
+            build: Default::default(),
+            recent_files: vec![],
+            recent_projects: vec![],
+            console: vec![],
+            pending_keys: vec![],
+            redraw: true,
+            caret_moved: Instant::now(),
+            depth: 0,
+            handle,
+            tasks,
+            timers: vec![],
+            parsing: HashSet::new(),
+            next_id: 1,
+        }
+    }
+
+    pub fn handle(&self) -> Handle {
+        self.handle.clone()
+    }
+
+    pub fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Runs `task` on the main thread after a while.
+    pub fn after(&mut self, delay: Duration, task: impl FnOnce(&mut App) + 'static) {
+        self.timers.push(Timer { due: Instant::now() + delay, task: Box::new(task) });
+        (self.handle.wake)();
+    }
+
+    /// When the next timer is due.
+    pub fn next_timer(&self) -> Option<Instant> {
+        self.timers.iter().map(|t| t.due).min()
+    }
+
+    /// Runs what other threads and timers have to do.
+    pub fn run_tasks(&mut self) {
+        while let Ok(task) = self.tasks.try_recv() {
+            task(self);
+        }
+        let now = Instant::now();
+        while let Some(i) = self.timers.iter().position(|t| t.due <= now) {
+            let t = self.timers.swap_remove(i);
+            (t.task)(self);
+        }
+        self.parse_in_background();
+    }
+
+    /// Waits for a task from another thread. For tests and scripts.
+    pub fn wait(&mut self, timeout: Duration) -> bool {
+        let got = self.tasks.recv_timeout(timeout);
+        let some = got.is_ok();
+        if let Ok(task) = got {
+            task(self);
+        }
+        self.run_tasks();
+        some
+    }
+
+    pub fn log(&mut self, text: impl Into<String>) {
+        self.console.push(text.into());
+        if self.console.len() > 5000 {
+            self.console.drain(..1000);
+        }
+        crate::cmd_window::console_changed(self);
+    }
+
+    // Lookup
+
+    pub fn view(&self, id: ViewId) -> &View {
+        &self.views[&id]
+    }
+
+    pub fn view_mut(&mut self, id: ViewId) -> &mut View {
+        self.views.get_mut(&id).expect("view exists")
+    }
+
+    pub fn buffer(&self, view: ViewId) -> &Buffer {
+        &self.buffers[&self.views[&view].buffer]
+    }
+
+    pub fn buffer_mut(&mut self, view: ViewId) -> &mut Buffer {
+        self.buffers.get_mut(&self.views[&view].buffer).expect("buffers outlive their views")
+    }
+
+    pub fn both(&mut self, view: ViewId) -> (&mut View, &mut Buffer) {
+        let v = self.views.get_mut(&view).expect("view exists");
+        let b = self.buffers.get_mut(&v.buffer).expect("buffers outlive their views");
+        (v, b)
+    }
+
+    pub fn rope(&self, view: ViewId) -> Rope {
+        self.buffer(view).rope.clone()
+    }
+
+    pub fn window(&self, id: WindowId) -> Option<&Window> {
+        self.windows.iter().find(|w| w.id == id)
+    }
+
+    pub fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|w| w.id == id)
+    }
+
+    /// Window that contains a view as a tab, an input or an output.
+    pub fn window_of(&self, view: ViewId) -> Option<WindowId> {
+        let has = |w: &&Window| {
+            w.group_of(view).is_some()
+                || w.widgets.values().any(|v| *v == view)
+                || w.overlay.as_ref().is_some_and(|o| o.input == view)
+        };
+        self.windows.iter().find(has).map(|w| w.id)
+    }
+
+    pub fn focused_view(&self) -> Option<ViewId> {
+        self.window(self.active_window?)?.focused_view()
+    }
+
+    // Windows and views
+
+    pub fn new_window(&mut self) -> WindowId {
+        let id = WindowId(self.next_id());
+        let mut w = Window::new(id);
+        if let Some(old) = self.active_window.and_then(|w| self.window(w)) {
+            w.minimap_visible = old.minimap_visible;
+            w.status_bar_visible = old.status_bar_visible;
+            w.side_bar_width = old.side_bar_width;
+        }
+        self.windows.push(w);
+        self.active_window = Some(id);
+        self.effects.push(Effect::OpenWindow(id));
+        self.redraw = true;
+        self.emit(Event::NewWindow(id));
+        id
+    }
+
+    /// Creates a buffer with a view that is not part of a window yet.
+    pub fn new_view(&mut self, syntax: Option<&str>, element: Option<&str>) -> ViewId {
+        let id = BufferId(self.next_id());
+        let syntax = syntax.unwrap_or(PLAIN_TEXT);
+        let h =
+            Highlighter::new(self.prefs.syntaxes.clone(), self.prefs.metadata.clone(), syntax, &Rope::new());
+        self.buffers.insert(id, Buffer::new(id, h));
+        self.view_for(id, element)
+    }
+
+    /// Adds a view to an existing buffer.
+    pub fn view_for(&mut self, buffer: BufferId, element: Option<&str>) -> ViewId {
+        let id = ViewId(self.next_id());
+        let layers = self.layers(buffer, element);
+        let settings = Settings::new(layers);
+        let measure = self.platform.measure(&settings);
+        let mut view = View::new(id, buffer, settings, measure);
+        view.element = element.map(str::to_owned);
+        self.views.insert(id, view);
+        self.syntax_changed(id);
+        id
+    }
+
+    /// Settings layers for views of a buffer, weakest first.
+    fn layers(&self, buffer: BufferId, element: Option<&str>) -> Vec<Arc<Map>> {
+        let mut layers = self.prefs.global_layers();
+        let b = &self.buffers[&buffer];
+        if let Some(name) = element {
+            layers.push(self.prefs.settings_file("Widget.sublime-settings"));
+            if name.starts_with("console") {
+                layers.push(self.prefs.settings_file("Console.sublime-settings"));
+            }
+        }
+        if element.is_none() {
+            let project = self.windows.iter().find(|w| w.tabs().any(|v| self.views[&v].buffer == buffer));
+            let project = project.and_then(|w| w.project.get("settings")).and_then(Value::as_object);
+            layers.extend(project.map(|m| Arc::new(m.clone())));
+        }
+        layers.push(self.prefs.syntax_settings(b.syntax()));
+        layers.push(b.settings.clone());
+        layers
+    }
+
+    /// Computes the settings of a view anew.
+    pub fn refresh_settings(&mut self, view: ViewId) {
+        let v = self.view(view);
+        let layers = self.layers(v.buffer, v.element.as_deref());
+        let v = self.view_mut(view);
+        let font = |s: &Settings| {
+            ["font_face", "font_size", "font_options", "line_padding_top", "line_padding_bottom"]
+                .map(|k| s.get(k).cloned())
+        };
+        let before = font(&v.settings);
+        v.settings.set_layers(layers);
+        let measure =
+            (font(&v.settings) != before).then(|| self.platform.measure(&self.views[&view].settings));
+        let (v, b) = self.both(view);
+        if measure.is_some() {
+            v.relayout(&b.rope, measure);
+        }
+        v.settings_changed(&b.rope);
+        self.redraw = true;
+    }
+
+    /// To be called after a setting of the view itself was changed.
+    pub fn view_setting_changed(&mut self, view: ViewId, key: &str) {
+        if key.starts_with("font") || key.starts_with("line_padding") {
+            let measure = self.platform.measure(&self.view(view).settings);
+            let (v, b) = self.both(view);
+            v.relayout(&b.rope, Some(measure));
+        }
+        let (v, b) = self.both(view);
+        v.settings_changed(&b.rope);
+        self.redraw = true;
+    }
+
+    /// Settings files changed on disk.
+    pub fn reload_settings(&mut self) {
+        self.prefs.forget_settings();
+        for v in self.views.keys().copied().collect::<Vec<_>>() {
+            self.refresh_settings(v);
+        }
+        self.effects.push(Effect::ThemeChanged);
+    }
+
+    pub fn set_syntax(&mut self, view: ViewId, path: &str) {
+        let Some(path) = self.prefs.syntaxes.by_path(path).map(|s| s.path.clone()) else { return };
+        let (set, meta) = (self.prefs.syntaxes.clone(), self.prefs.metadata.clone());
+        let b = self.buffer_mut(view);
+        if b.syntax() == path {
+            return;
+        }
+        b.set_syntax(set, meta, &path);
+        let buffer = b.id;
+        for v in self.views_of(buffer) {
+            self.syntax_changed(v);
+            self.refresh_settings(v);
+        }
+        self.parsing.remove(&buffer);
+        self.redraw = true;
+    }
+
+    fn syntax_changed(&mut self, view: ViewId) {
+        let syntax = self.buffer(view).syntax().to_owned();
+        let scope = self.prefs.syntaxes.by_path(&syntax).map_or("text", |s| &s.scope).to_owned();
+        let (v, b) = self.both(view);
+        v.prose = scope.starts_with("text.") && !scope.contains("html") && !scope.contains("xml")
+            || scope == "text";
+        v.settings.set("syntax", syntax.into());
+        v.settings_changed(&b.rope);
+    }
+
+    pub fn views_of(&self, buffer: BufferId) -> Vec<ViewId> {
+        let mut out: Vec<ViewId> = self.views.values().filter(|v| v.buffer == buffer).map(|v| v.id).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The input or output of a window with this name, created when missing.
+    pub fn widget(&mut self, window: WindowId, name: &str) -> ViewId {
+        if let Some(v) = self.window(window).and_then(|w| w.widgets.get(name)) {
+            return *v;
+        }
+        let v = self.new_view(None, Some(name));
+        self.buffer_mut(v).scratch = true;
+        if let Some(w) = self.window_mut(window) {
+            w.widgets.insert(name.to_owned(), v);
+        }
+        v
+    }
+
+    /// Metadata was read in the background.
+    pub fn set_metadata(&mut self, meta: Arc<Metadata>) {
+        self.prefs.metadata = meta.clone();
+        for b in self.buffers.values_mut() {
+            b.highlighter.set_metadata(meta.clone(), &b.rope);
+        }
+        self.parsing.clear();
+        self.redraw = true;
+    }
+
+    // Text
+
+    /// Replaces ranges, given in ascending order, in the buffer of a view.
+    /// All views of the buffer follow.
+    pub fn edit(&mut self, view: ViewId, changes: &[(Range<usize>, Vec<u8>)]) -> Batch {
+        let b = self.buffer_mut(view);
+        if b.read_only || changes.is_empty() {
+            return Batch::default();
+        }
+        let batch = b.apply(changes);
+        self.follow(view, std::slice::from_ref(&batch));
+        batch
+    }
+
+    fn follow(&mut self, view: ViewId, batches: &[Batch]) {
+        let buffer = self.views[&view].buffer;
+        let rope = self.buffers[&buffer].rope.clone();
+        for v in self.views.values_mut().filter(|v| v.buffer == buffer) {
+            for batch in batches {
+                if v.id == view {
+                    v.selection = v.selection.map(|r| batch.map_region(r));
+                }
+                v.edited(&rope, batch, v.id == view);
+            }
+        }
+        self.redraw = true;
+        self.caret_moved = Instant::now();
+    }
+
+    pub fn select(&mut self, view: ViewId, regions: Vec<Region>) {
+        self.set_selection(view, Selection::new(regions));
+    }
+
+    pub fn set_selection(&mut self, view: ViewId, selection: Selection) {
+        let (v, b) = self.both(view);
+        let len = b.rope.len();
+        v.selection = selection.map(|r| Region { a: r.a.min(len), b: r.b.min(len), x: r.x });
+        v.reveal_selection(&b.rope);
+        self.redraw = true;
+        self.caret_moved = Instant::now();
+    }
+
+    pub fn undo(&mut self, view: ViewId, redo: bool) -> bool {
+        let b = self.buffer_mut(view);
+        let Some((batches, selection)) = (if redo { b.redo() } else { b.undo() }) else { return false };
+        self.follow(view, &batches);
+        self.set_selection(view, selection);
+        self.show_selection(view);
+        true
+    }
+
+    /// Scrolls to the last cursor.
+    pub fn show_selection(&mut self, view: ViewId) {
+        let (v, b) = self.both(view);
+        let at = v.selection.last().b;
+        v.show(&b.rope, at, false);
+        self.redraw = true;
+    }
+
+    /// Replaces the whole text of an input or output.
+    pub fn set_text(&mut self, view: ViewId, text: &str) {
+        let b = self.buffer_mut(view);
+        let (len, read_only) = (b.rope.len(), std::mem::take(&mut b.read_only));
+        self.edit(view, &[(0..len, text.as_bytes().to_vec())]);
+        self.buffer_mut(view).read_only = read_only;
+        self.set_selection(view, Selection::single(Region::caret(text.len())));
+    }
+
+    pub fn text(&self, view: ViewId) -> String {
+        let rope = &self.buffer(view).rope;
+        rope.text(0..rope.len())
+    }
+
+    /// Text of a widget, or nothing if it was never shown.
+    pub fn widget_text(&self, window: WindowId, name: &str) -> String {
+        let view = self.window(window).and_then(|w| w.widgets.get(name));
+        view.map_or_else(String::new, |v| self.text(*v))
+    }
+
+    // Highlighting
+
+    /// Brings the visible lines of a view up to date if that is quick.
+    pub fn highlight_visible(&mut self, view: ViewId, budget: Duration) {
+        let (v, b) = self.both(view);
+        let last = v.visible_range(&b.rope).end;
+        b.highlighter.advance(&b.rope, b.rope.byte_to_line(last), budget);
+    }
+
+    /// Continues parsing on other threads, one per buffer.
+    pub fn parse_in_background(&mut self) {
+        for b in self.buffers.values_mut() {
+            if self.parsing.contains(&b.id) {
+                continue;
+            }
+            let Some(job) = b.highlighter.job(&b.rope) else { continue };
+            let (id, handle) = (b.id, self.handle.clone());
+            self.parsing.insert(id);
+            std::thread::spawn(move || {
+                let result = job.run(Duration::from_millis(60));
+                handle.post(move |app| {
+                    app.parsing.remove(&id);
+                    if let Some(b) = app.buffers.get_mut(&id)
+                        && b.highlighter.apply(result)
+                    {
+                        app.redraw = true;
+                    }
+                });
+            });
+        }
+    }
+
+    // Commands
+
+    /// Runs a command wherever it applies: on the focused view, the window or
+    /// the application.
+    pub fn run(&mut self, name: &str, args: &Value) -> bool {
+        let window = self.active_window;
+        let view = self.focused_view();
+        self.run_in(window, view, name, args)
+    }
+
+    pub fn run_in(
+        &mut self,
+        window: Option<WindowId>,
+        view: Option<ViewId>,
+        name: &str,
+        args: &Value,
+    ) -> bool {
+        if self.depth > 24 {
+            self.log(format!("command {name} is nested too deeply"));
+            return false;
+        }
+        self.depth += 1;
+        let (mut name, mut args) = (name.to_owned(), args.clone());
+        if let Some((n, a)) = self.plugins_rewrite(view, &name, &args) {
+            (name, args) = (n, a);
+        }
+        if self.macros.recording && self.depth == 1 && !name.contains("macro") {
+            self.macros.steps.push((name.clone(), args.clone()));
+        }
+        let done = self.dispatch(window, view, &name, &args);
+        if !done {
+            self.log(format!("unknown command: {name}"));
+        }
+        self.redraw = true;
+        self.depth -= 1;
+        done
+    }
+
+    fn dispatch(&mut self, window: Option<WindowId>, view: Option<ViewId>, name: &str, args: &Value) -> bool {
+        if let Some(view) = view.filter(|v| self.views.contains_key(v)) {
+            // Tabs get commands that inputs cannot handle.
+            if self.run_text(view, name, args) {
+                return true;
+            }
+        }
+        if let Some(w) = window.filter(|w| self.window(*w).is_some())
+            && crate::cmd_window::run(self, w, view, name, args)
+        {
+            return true;
+        }
+        crate::cmd_app::run(self, name, args) || self.plugins_run(window, view, name, args)
+    }
+
+    /// Runs a text command as one undo step.
+    pub fn run_text(&mut self, view: ViewId, name: &str, args: &Value) -> bool {
+        let v = self.view(view);
+        let before = v.selection.clone();
+        let (count, buffer) = (self.buffer(view).change_count, v.buffer);
+        self.buffer_mut(view).begin(name, args, &before);
+        let done = crate::cmd_text::run(self, view, name, args) || self.plugins_run_text(view, name, args);
+        let Some(v) = self.views.get(&view) else {
+            if let Some(b) = self.buffers.get_mut(&buffer) {
+                b.end(&before);
+            }
+            return done;
+        };
+        let after = v.selection.clone();
+        self.buffer_mut(view).end(&after);
+        if !done {
+            return false;
+        }
+        let modified = self.buffer(view).change_count != count;
+        if modified {
+            self.modified(view);
+        }
+        let moved = after != before;
+        if moved {
+            if !name.starts_with("soft_") {
+                let v = self.view_mut(view);
+                v.soft_undo.push(before);
+                v.soft_redo.clear();
+                if v.soft_undo.len() > 200 {
+                    v.soft_undo.remove(0);
+                }
+            }
+            self.emit(Event::SelectionModified(view));
+        }
+        if modified || moved {
+            crate::complete::after_command(self, view, name, modified);
+            crate::quick::input_changed(self, view, modified);
+            crate::cmd_find::input_changed(self, view, modified);
+        }
+        true
+    }
+
+    fn modified(&mut self, view: ViewId) {
+        // Editing a preview keeps it.
+        if let Some(w) = self.window_of(view).and_then(|w| self.window_mut(w))
+            && let Some(g) = w.groups.iter_mut().find(|g| g.transient == Some(view))
+        {
+            g.transient = None;
+            g.tabs.push(view);
+        }
+        self.emit(Event::Modified(view));
+    }
+
+    /// Checks one condition of a key binding.
+    pub fn hide_popup(&mut self) {
+        if let Some(p) = self.popup.take() {
+            if let Some(f) = p.on_hide {
+                f(self);
+            }
+            self.redraw = true;
+        }
+    }
+
+    pub fn check(&mut self, c: &Condition) -> bool {
+        crate::context::check(self, c)
+    }
+
+    /// Focus moves to the text again.
+    pub fn focus_tabs(&mut self, window: WindowId) {
+        if let Some(w) = self.window_mut(window) {
+            w.focus = Focus::Tabs;
+        }
+        self.redraw = true;
+    }
+
+    pub fn status(&mut self, window: Option<WindowId>, text: &str) {
+        if let Some(w) = window.or(self.active_window).and_then(|w| self.window_mut(w)) {
+            w.show_message(text);
+        }
+        self.redraw = true;
+    }
+
+    /// The view shown for a file, in any window.
+    pub fn view_of_file(&self, path: &Path) -> Option<ViewId> {
+        let shown = |v: &&View| !v.is_widget() && self.buffers[&v.buffer].file.as_deref() == Some(path);
+        let mut found: Vec<ViewId> = self.views.values().filter(shown).map(|v| v.id).collect();
+        found.sort_unstable();
+        found.first().copied()
+    }
+}
+
+pub const PLAIN_TEXT: &str = "Packages/Text/Plain text.tmLanguage";

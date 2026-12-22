@@ -37,6 +37,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "remex-editor"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "memchr",
+ "remex-config",
+ "remex-regex",
+ "remex-syntax",
+ "remex-text",
+ "remex-theme",
+]
+
+[[package]]
 name = "remex-regex"
 version = "0.1.0"
 

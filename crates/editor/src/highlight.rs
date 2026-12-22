@@ -1,0 +1,460 @@
+//! Incremental syntax highlighting.
+//!
+//! Lines are grouped in chunks that remember the parser state at their start.
+//! An edit makes one chunk dirty; parsing goes on until the state at a chunk
+//! border is what it was before. Spans are kept for recently used chunks only
+//! and recreated on demand, so the cost per line is a few bytes.
+
+use crate::metadata::{Metadata, SymbolKind};
+use remex_syntax::{Parser, ScopeStack, Span, State, SyntaxSet};
+use remex_text::Rope;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const CHUNK: usize = 64;
+/// Chunks whose spans are kept.
+const KEEP: usize = 96;
+/// Longer lines are not highlighted.
+const MAX_LINE: usize = 64 * 1024;
+/// Buffers above this size are highlighted from the visible part only.
+pub const MAX_PARSED: usize = 128 << 20;
+
+pub type LineSpans = Rc<Vec<Box<[Span]>>>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symbol {
+    /// Relative to the chunk while stored, absolute when returned.
+    pub line: usize,
+    /// Byte offsets in the line.
+    pub start: usize,
+    pub end: usize,
+    pub name: String,
+    pub scope: ScopeStack,
+    pub kind: SymbolKind,
+}
+
+struct Chunk {
+    lines: usize,
+    /// `None` until everything before was parsed once.
+    start: Option<State>,
+    dirty: bool,
+    symbols: Vec<Symbol>,
+    spans: Option<LineSpans>,
+    used: u64,
+}
+
+impl Chunk {
+    fn new(lines: usize, start: Option<State>) -> Chunk {
+        Chunk { lines, start, dirty: true, symbols: vec![], spans: None, used: 0 }
+    }
+}
+
+fn split_lines(lines: usize) -> impl Iterator<Item = Chunk> {
+    let count = (lines / CHUNK).max(1);
+    (0..count).map(move |i| Chunk::new(if i + 1 < count { CHUNK } else { lines - CHUNK * (count - 1) }, None))
+}
+
+pub struct Highlighter {
+    set: Arc<SyntaxSet>,
+    meta: Arc<Metadata>,
+    pub syntax: String,
+    parser: Parser,
+    chunks: Vec<Chunk>,
+    /// Every chunk below this one is clean.
+    frontier: usize,
+    /// A chunk and its first line, where the last search ended.
+    cursor: (usize, usize),
+    clock: u64,
+    version: u64,
+    finder: SymbolFinder,
+}
+
+/// Work for another thread: parse chunks in order until states converge.
+pub struct Job {
+    set: Arc<SyntaxSet>,
+    meta: Arc<Metadata>,
+    rope: Rope,
+    version: u64,
+    chunk: usize,
+    first_line: usize,
+    start: State,
+    /// Size of each following chunk, and the state it can stop at.
+    chunks: Vec<(usize, Option<State>)>,
+}
+
+pub struct JobResult {
+    version: u64,
+    chunk: usize,
+    done: Vec<Parsed>,
+}
+
+struct Parsed {
+    end: State,
+    /// The start state, when a failed branch changed it.
+    start: Option<State>,
+    symbols: Vec<Symbol>,
+}
+
+/// Reads a line with its line break, or nothing past the end.
+fn read_line(rope: &Rope, line: usize, next: &mut Option<(usize, usize)>) -> Option<Vec<u8>> {
+    if line >= rope.line_count() {
+        return None;
+    }
+    // Lines are mostly read in order, which saves looking up their start.
+    let start = match *next {
+        Some((n, at)) if n == line => at,
+        _ => rope.line_to_byte(line),
+    };
+    if start == rope.len() {
+        return None;
+    }
+    let end = (rope.line_end(start) + 1).min(rope.len());
+    *next = Some((line + 1, end));
+    if end - start > MAX_LINE {
+        return Some(b"\n".to_vec());
+    }
+    Some(rope.bytes(start..end))
+}
+
+#[derive(Default)]
+struct SymbolFinder(HashMap<ScopeStack, Option<(usize, SymbolKind)>>);
+
+impl SymbolFinder {
+    fn collect(&mut self, meta: &Metadata, line: usize, spans: &[Span], out: &mut Vec<Symbol>) {
+        let mut at = 0;
+        let mut open: Option<(usize, Symbol)> = None;
+        for s in spans {
+            let end = s.end as usize;
+            let rule = *self.0.entry(s.scopes).or_insert_with(|| meta.symbol_rule(s.scopes));
+            match (&mut open, rule) {
+                (Some((r, sym)), Some((rule, _))) if *r == rule => sym.end = end,
+                (open, rule) => {
+                    out.extend(open.take().map(|o| o.1));
+                    *open = rule.map(|(r, kind)| {
+                        (r, Symbol { line, start: at, end, name: String::new(), scope: s.scopes, kind })
+                    });
+                }
+            }
+            at = end;
+        }
+        out.extend(open.map(|o| o.1));
+    }
+}
+
+fn parse_chunk(
+    parser: &mut Parser,
+    finder: &mut SymbolFinder,
+    meta: &Metadata,
+    rope: &Rope,
+    first: usize,
+    lines: usize,
+    start: State,
+    settle: bool,
+) -> (Vec<Box<[Span]>>, Parsed) {
+    let mut spans: Vec<Box<[Span]>> = vec![Box::default(); lines];
+    let mut end = start.clone();
+    let mut new_start = None;
+    let mut next = None;
+    parser.run(start, first, &mut |i| read_line(rope, i, &mut next), &mut |i, s, state| {
+        if i < first {
+            // Lines before were parsed again because a branch failed.
+            if i + 1 == first {
+                new_start = Some(state.clone());
+            }
+            return true;
+        }
+        if i - first < lines {
+            spans[i - first] = s.into();
+        }
+        if i - first + 1 == lines {
+            end = state.clone();
+        }
+        i - first + 1 < lines || (settle && state.is_tentative())
+    });
+    let mut symbols = Vec::new();
+    if !settle {
+        let mut next = None;
+        for (i, s) in spans.iter().enumerate().filter(|(_, s)| s.len() > 1) {
+            let from = symbols.len();
+            finder.collect(meta, i, s, &mut symbols);
+            if symbols.len() > from {
+                let text = read_line(rope, first + i, &mut next).unwrap_or_default();
+                for sym in &mut symbols[from..] {
+                    let name =
+                        String::from_utf8_lossy(&text[sym.start.min(text.len())..sym.end.min(text.len())]);
+                    sym.name = name.trim().to_owned();
+                }
+            }
+        }
+        symbols.retain(|s| !s.name.is_empty());
+    }
+    (spans, Parsed { end, start: new_start, symbols })
+}
+
+impl Job {
+    pub fn run(self, budget: Duration) -> JobResult {
+        let begin = Instant::now();
+        let mut parser = Parser::new(self.set.clone());
+        let mut finder = SymbolFinder::default();
+        let (mut line, mut state, mut done) = (self.first_line, self.start, Vec::new());
+        for (i, (lines, stop)) in self.chunks.iter().enumerate() {
+            if i > 0 && (stop.as_ref() == Some(&state) || begin.elapsed() > budget) {
+                break;
+            }
+            let (_, parsed) =
+                parse_chunk(&mut parser, &mut finder, &self.meta, &self.rope, line, *lines, state, false);
+            state = parsed.end.clone();
+            line += lines;
+            done.push(parsed);
+        }
+        JobResult { version: self.version, chunk: self.chunk, done }
+    }
+}
+
+impl Highlighter {
+    pub fn new(set: Arc<SyntaxSet>, meta: Arc<Metadata>, syntax: &str, rope: &Rope) -> Highlighter {
+        let parser = Parser::new(set.clone());
+        let mut h = Highlighter {
+            set,
+            meta,
+            syntax: syntax.to_owned(),
+            parser,
+            chunks: vec![],
+            frontier: 0,
+            cursor: (0, 0),
+            clock: 0,
+            version: 0,
+            finder: SymbolFinder::default(),
+        };
+        h.reset(rope);
+        h
+    }
+
+    /// Forgets everything, for example after the text was loaded.
+    pub fn reset(&mut self, rope: &Rope) {
+        self.version += 1;
+        self.cursor = (0, 0);
+        self.frontier = 0;
+        self.chunks = if rope.len() > MAX_PARSED { vec![] } else { split_lines(rope.line_count()).collect() };
+        if let Some(c) = self.chunks.first_mut() {
+            c.start = Some(self.parser.start(&self.syntax));
+        }
+    }
+
+    pub fn set_metadata(&mut self, meta: Arc<Metadata>, rope: &Rope) {
+        self.meta = meta;
+        self.finder = SymbolFinder::default();
+        self.reset(rope);
+    }
+
+    fn is_huge(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Index and first line of the chunk with `line`.
+    fn locate(&mut self, line: usize) -> (usize, usize) {
+        let (mut i, mut first) = self.cursor;
+        while line < first {
+            i -= 1;
+            first -= self.chunks[i].lines;
+        }
+        while i + 1 < self.chunks.len() && line >= first + self.chunks[i].lines {
+            first += self.chunks[i].lines;
+            i += 1;
+        }
+        self.cursor = (i, first);
+        (i, first)
+    }
+
+    /// Follows an edit that replaced `removed` line breaks after the start of
+    /// `line` by `added` others.
+    pub fn edited(&mut self, line: usize, removed: usize, added: usize) {
+        if self.is_huge() {
+            return;
+        }
+        self.version += 1;
+        let (from, first) = self.locate(line);
+        let (mut to, mut total) = (from, self.chunks[from].lines);
+        while first + total <= line + removed && to + 1 < self.chunks.len() {
+            to += 1;
+            total += self.chunks[to].lines;
+        }
+        let total = (total + added).saturating_sub(removed).max(1);
+        let start = self.chunks[from].start.take();
+        if total <= CHUNK * 2 && from == to {
+            let c = &mut self.chunks[from];
+            (c.lines, c.dirty, c.start, c.spans) = (total, true, start, None);
+        } else {
+            self.chunks.splice(from..=to, split_lines(total));
+            self.chunks[from].start = start;
+        }
+        self.frontier = self.frontier.min(from);
+    }
+
+    fn next_dirty(&mut self) -> Option<usize> {
+        while self.frontier < self.chunks.len() && !self.chunks[self.frontier].dirty {
+            self.frontier += 1;
+        }
+        (self.frontier < self.chunks.len()).then_some(self.frontier)
+    }
+
+    pub fn is_done(&mut self) -> bool {
+        self.next_dirty().is_none()
+    }
+
+    /// Stores the state after chunk `i`, which may make the next one dirty.
+    fn finish(&mut self, i: usize, parsed: Parsed) {
+        if let Some(s) = parsed.start {
+            self.chunks[i].start = Some(s);
+            // The end of the chunk before looks different now.
+            if i > 0 {
+                self.chunks[i - 1].spans = None;
+            }
+        }
+        self.chunks[i].dirty = false;
+        self.chunks[i].symbols = parsed.symbols;
+        if let Some(next) = self.chunks.get_mut(i + 1)
+            && next.start.as_ref() != Some(&parsed.end)
+        {
+            next.start = Some(parsed.end);
+            next.dirty = true;
+            next.spans = None;
+        }
+    }
+
+    /// Parses until `line` is up to date or the time is over. Returns whether
+    /// it is up to date.
+    pub fn advance(&mut self, rope: &Rope, line: usize, budget: Duration) -> bool {
+        if self.is_huge() {
+            return true;
+        }
+        let begin = Instant::now();
+        let target = self.locate(line.min(rope.line_count() - 1)).0;
+        while let Some(i) = self.next_dirty().filter(|i| *i <= target) {
+            if begin.elapsed() > budget {
+                return false;
+            }
+            let first = self.first_line(i);
+            let start = self.chunks[i].start.clone().expect("chunks before are clean");
+            let lines = self.chunks[i].lines;
+            let (spans, parsed) =
+                parse_chunk(&mut self.parser, &mut self.finder, &self.meta, rope, first, lines, start, false);
+            let settled = !parsed.end.is_tentative();
+            self.finish(i, parsed);
+            if settled {
+                self.keep(i, Rc::new(spans));
+            }
+        }
+        true
+    }
+
+    fn first_line(&mut self, chunk: usize) -> usize {
+        let (mut i, mut first) = self.cursor;
+        while i > chunk {
+            i -= 1;
+            first -= self.chunks[i].lines;
+        }
+        while i < chunk {
+            first += self.chunks[i].lines;
+            i += 1;
+        }
+        self.cursor = (i, first);
+        first
+    }
+
+    fn keep(&mut self, i: usize, spans: LineSpans) {
+        self.clock += 1;
+        self.chunks[i].used = self.clock;
+        self.chunks[i].spans = Some(spans);
+        if self.clock.is_multiple_of(KEEP as u64) {
+            let old = self.clock.saturating_sub(KEEP as u64);
+            self.chunks.iter_mut().filter(|c| c.used <= old).for_each(|c| c.spans = None);
+        }
+    }
+
+    /// Takes work for the parts that are not up to date.
+    pub fn job(&mut self, rope: &Rope) -> Option<Job> {
+        let i = self.next_dirty()?;
+        let start = self.chunks[i].start.clone()?;
+        let first_line = self.first_line(i);
+        let chunks = self.chunks[i..].iter().take(512);
+        let chunks = chunks.map(|c| (c.lines, c.start.clone().filter(|_| !c.dirty))).collect();
+        let (set, meta) = (self.set.clone(), self.meta.clone());
+        Some(Job {
+            set,
+            meta,
+            rope: rope.clone(),
+            version: self.version,
+            chunk: i,
+            first_line,
+            start,
+            chunks,
+        })
+    }
+
+    /// Returns whether the result was still of use.
+    pub fn apply(&mut self, result: JobResult) -> bool {
+        if result.version != self.version {
+            return false;
+        }
+        for (i, parsed) in result.done.into_iter().enumerate() {
+            let i = result.chunk + i;
+            // `finish` compares with the state the chunk had before.
+            self.finish(i, parsed);
+        }
+        true
+    }
+
+    /// Spans of a line, or `None` if it was not parsed yet. A span ends at a
+    /// byte offset of the line; no spans mean the scope of the whole file.
+    pub fn spans(&mut self, rope: &Rope, line: usize) -> Option<(LineSpans, usize)> {
+        if self.is_huge() {
+            return self.local_spans(rope, line);
+        }
+        let (i, first) = self.locate(line);
+        let c = &self.chunks[i];
+        if c.dirty || i > self.frontier {
+            // Old spans beat none while typing.
+            return c.spans.clone().map(|s| (s, line - first)).filter(|(s, at)| *at < s.len());
+        }
+        if let Some(s) = c.spans.clone() {
+            self.clock += 1;
+            self.chunks[i].used = self.clock;
+            return Some((s, line - first));
+        }
+        let start = c.start.clone()?;
+        let lines = c.lines;
+        let (spans, _) =
+            parse_chunk(&mut self.parser, &mut self.finder, &self.meta, rope, first, lines, start, true);
+        let spans = Rc::new(spans);
+        self.keep(i, spans.clone());
+        Some((spans, line - first))
+    }
+
+    /// In huge files parsing starts anew at every chunk.
+    fn local_spans(&mut self, rope: &Rope, line: usize) -> Option<(LineSpans, usize)> {
+        let first = line / CHUNK * CHUNK;
+        let start = self.parser.start(&self.syntax);
+        let (spans, _) =
+            parse_chunk(&mut self.parser, &mut self.finder, &self.meta, rope, first, CHUNK, start, true);
+        Some((Rc::new(spans), line - first))
+    }
+
+    pub fn root_scope(&self) -> ScopeStack {
+        let scope = self.set.by_path(&self.syntax).map_or("text.plain", |s| &s.scope);
+        ScopeStack::parse(scope)
+    }
+
+    /// Symbols of all parsed chunks.
+    pub fn symbols(&self) -> Vec<Symbol> {
+        let mut first = 0;
+        let mut out = Vec::new();
+        for c in &self.chunks {
+            out.extend(c.symbols.iter().map(|s| Symbol { line: s.line + first, ..s.clone() }));
+            first += c.lines;
+        }
+        out
+    }
+}

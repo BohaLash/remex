@@ -1,0 +1,730 @@
+//! Opening, saving and closing files.
+
+use crate::app::{App, Effect, FileDialog};
+use crate::buffer::Huge;
+use crate::plugin::Event;
+use crate::region::{Region, Selection};
+use crate::sidebar::{Filters, Folder};
+use crate::view::ViewId;
+use crate::window::WindowId;
+use remex_config::{Map, Value};
+use remex_text::source::Stamp;
+use remex_text::{Encoding, FileSource, LineEnding, Rope, encoding, save, search};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+/// Files from this size on stay on disk while they are edited.
+const HUGE: u64 = 128 << 20;
+/// Files up to this size are read without a detour through another thread.
+const QUICK: u64 = 8 << 20;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OpenFlags {
+    /// Show as a preview tab.
+    pub transient: bool,
+    /// Leave the focus where it is.
+    pub keep_focus: bool,
+    /// Open a second view even if the file is shown already.
+    pub new_view: bool,
+    /// Line and column to go to, both starting at 1.
+    pub at: Option<(usize, usize)>,
+    pub side_by_side: bool,
+}
+
+/// Splits `file:12:3` into its parts.
+pub fn parse_position(text: &str) -> (&str, Option<(usize, usize)>) {
+    let mut parts = text.rsplitn(3, ':');
+    let (last, middle, first) = (parts.next(), parts.next(), parts.next());
+    let num = |s: Option<&str>| s.and_then(|s| s.parse::<usize>().ok());
+    match (num(last), num(middle), first) {
+        (Some(col), Some(line), Some(f)) if !f.is_empty() => (f, Some((line, col))),
+        (Some(line), _, _) if middle.is_some_and(|m| !m.is_empty()) => {
+            (&text[..text.rfind(':').unwrap_or(text.len())], Some((line, 1)))
+        }
+        _ => (text, None),
+    }
+}
+
+struct Loaded {
+    rope: Rope,
+    encoding: Encoding,
+    ending: Option<LineEnding>,
+    stamp: Option<Stamp>,
+    huge: Option<Arc<FileSource>>,
+}
+
+fn load(path: &Path, fallback: Encoding, force: Option<Encoding>, huge_from: u64) -> std::io::Result<Loaded> {
+    let meta = std::fs::metadata(path)?;
+    if meta.is_dir() {
+        return Err(std::io::Error::other("is a folder"));
+    }
+    let stamp = Some(Stamp::of(&meta));
+    if meta.len() >= huge_from && force.is_none() {
+        let source = FileSource::open(path)?;
+        let mut head = vec![0; source.len().min(64 * 1024)];
+        source.read_uncached(0, &mut head);
+        let ending = LineEnding::detect(&head);
+        let rope = Rope::from_file(source.clone());
+        return Ok(Loaded { rope, encoding: Encoding::Utf8, ending, stamp, huge: Some(source) });
+    }
+    let bytes = std::fs::read(path)?;
+    let encoding = force.unwrap_or_else(|| Encoding::detect(&bytes, fallback));
+    let text = encoding.decode(bytes);
+    let ending = LineEnding::detect(&text);
+    let text = if ending == Some(LineEnding::Unix) && memchr::memchr(b'\r', &text).is_none() {
+        text
+    } else {
+        encoding::normalize_newlines(text)
+    };
+    Ok(Loaded { rope: Rope::from_vec(text), encoding, ending, stamp, huge: None })
+}
+
+impl App {
+    /// Opens a file or activates the tab it is shown in.
+    pub fn open_file(&mut self, window: WindowId, path: &Path, flags: OpenFlags) -> Option<ViewId> {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let existing = self.view_of_file(&path);
+        let view = match existing {
+            Some(v) if !flags.new_view => {
+                if self.window_of(v) != Some(window) && self.window_of(v).is_some() {
+                    let buffer = self.view(v).buffer;
+                    let v = self.view_for(buffer, None);
+                    self.add_tab(window, v, flags);
+                    v
+                } else {
+                    self.promote(window, v, flags);
+                    v
+                }
+            }
+            Some(v) => {
+                let v = self.view_for(self.view(v).buffer, None);
+                self.add_tab(window, v, flags);
+                v
+            }
+            None => {
+                let v = self.new_view(None, None);
+                self.buffer_mut(v).file = Some(path.clone());
+                self.add_tab(window, v, flags);
+                self.load_file(v, None);
+                if !flags.transient {
+                    self.remember_file(&path);
+                }
+                v
+            }
+        };
+        if let Some((line, col)) = flags.at {
+            self.go_to(view, line, col);
+        }
+        self.redraw = true;
+        Some(view)
+    }
+
+    /// Shows a tab that exists already; a preview may become a real tab.
+    fn promote(&mut self, window: WindowId, view: ViewId, flags: OpenFlags) {
+        let Some(w) = self.window_mut(window) else { return };
+        if let Some(g) = w.groups.iter_mut().find(|g| g.transient == Some(view))
+            && !flags.transient
+        {
+            g.transient = None;
+            g.tabs.push(view);
+        }
+        if flags.keep_focus {
+            if let Some(i) = w.group_of(view) {
+                w.groups[i].active = Some(view);
+                w.groups[i].selected = vec![view];
+            }
+        } else {
+            self.activate(window, view);
+        }
+    }
+
+    pub fn add_tab(&mut self, window: WindowId, view: ViewId, flags: OpenFlags) {
+        let mut replaced = None;
+        let Some(w) = self.window_mut(window) else { return };
+        let g = w.active_group;
+        let group = &mut w.groups[g];
+        if flags.transient {
+            replaced = group.transient.replace(view);
+        } else {
+            let at = group
+                .active
+                .and_then(|a| group.tabs.iter().position(|v| *v == a))
+                .map_or(group.tabs.len(), |i| i + 1);
+            group.tabs.insert(at, view);
+        }
+        let before = group.active;
+        group.active = Some(view);
+        if flags.side_by_side && before.is_some_and(|b| group.selected.contains(&b)) && !flags.transient {
+            group.selected.push(view);
+        } else {
+            group.selected = vec![view];
+        }
+        if let Some(old) = replaced {
+            w.stack.retain(|v| *v != old);
+            self.drop_view(old);
+        }
+        self.refresh_settings(view);
+        if !flags.keep_focus {
+            self.activate(window, view);
+        }
+    }
+
+    /// Moves the focus to a tab.
+    pub fn activate(&mut self, window: WindowId, view: ViewId) {
+        let before = self.window(window).and_then(|w| w.active_view());
+        if let Some(w) = self.window_mut(window) {
+            w.focus_view(view);
+        }
+        if before != Some(view) {
+            if let Some(b) = before.filter(|b| self.views.contains_key(b)) {
+                self.emit(Event::Deactivated(b));
+            }
+            self.emit(Event::Activated(view));
+            self.check_file(view);
+        }
+        self.redraw = true;
+    }
+
+    pub fn new_file(&mut self, window: WindowId) -> ViewId {
+        let v = self.new_view(None, None);
+        self.add_tab(window, v, OpenFlags::default());
+        self.emit(Event::New(v));
+        v
+    }
+
+    fn remember_file(&mut self, path: &Path) {
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_owned());
+        self.recent_files.truncate(50);
+        self.effects.push(Effect::MenuChanged);
+    }
+
+    fn setting_encoding(&self, view: ViewId, key: &str) -> Option<Encoding> {
+        self.view(view).settings.str(key).and_then(Encoding::from_name)
+    }
+
+    /// Reads the file of a view, in the background if it is large.
+    pub fn load_file(&mut self, view: ViewId, force: Option<Encoding>) {
+        let Some(path) = self.buffer(view).file.clone() else { return };
+        let fallback = self.setting_encoding(view, "fallback_encoding").unwrap_or(Encoding::Windows1252);
+        let huge_from = self.view(view).settings.int("huge_file_size", HUGE as i64).max(1 << 20) as u64;
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        if size > QUICK && size < huge_from {
+            let handle = self.handle();
+            self.buffer_mut(view).read_only = true;
+            std::thread::spawn(move || {
+                let result = load(&path, fallback, force, huge_from);
+                handle.post(move |app| {
+                    if app.views.contains_key(&view) {
+                        app.buffer_mut(view).read_only = false;
+                        app.loaded(view, result);
+                    }
+                });
+            });
+            return;
+        }
+        let result = load(&path, fallback, force, huge_from);
+        self.loaded(view, result);
+    }
+
+    fn loaded(&mut self, view: ViewId, result: std::io::Result<Loaded>) {
+        let window = self.window_of(view);
+        let loaded = match result {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A new file: it is created when saved.
+                self.detect_syntax(view);
+                return;
+            }
+            Err(e) => {
+                let name = self.buffer(view).display_name();
+                self.status(window, &format!("Unable to open {name}: {e}"));
+                return;
+            }
+        };
+        let default_ending = self.default_ending(view);
+        let b = self.buffer_mut(view);
+        b.encoding = loaded.encoding;
+        b.line_ending = loaded.ending.unwrap_or(default_ending);
+        b.stamp = loaded.stamp;
+        b.huge = loaded.huge.map(|source| Huge { source, index: HashMap::new(), cancel: Arc::default() });
+        b.load(loaded.rope);
+        b.reference = b.huge.is_none().then(|| b.rope.clone());
+        let (id, is_huge) = (b.id, b.huge.is_some());
+        for v in self.views_of(id) {
+            let (v, b) = self.both(v);
+            v.relayout(&b.rope, None);
+            // Positions beyond the end move back into the text.
+            v.selection = v.selection.map(|r| Region::new(r.a.min(b.rope.len()), r.b.min(b.rope.len())));
+        }
+        if is_huge {
+            self.index_huge(view);
+            let mut m = (*self.buffer(view).settings).clone();
+            m.insert("word_wrap", false);
+            self.buffer_mut(view).settings = Arc::new(m);
+            self.refresh_settings(view);
+        }
+        self.detect_syntax(view);
+        self.detect_indentation(view, false);
+        self.emit(Event::Load(view));
+        self.redraw = true;
+    }
+
+    fn default_ending(&self, view: ViewId) -> LineEnding {
+        let name = self.view(view).settings.str("default_line_ending").unwrap_or("system");
+        LineEnding::from_name(name).unwrap_or(LineEnding::Unix)
+    }
+
+    /// Counts lines of a file that stays on disk, on other threads.
+    fn index_huge(&mut self, view: ViewId) {
+        let handle = self.handle();
+        let b = self.buffer(view);
+        let (id, Some(h)) = (b.id, &b.huge) else { return };
+        let (source, cancel): (Arc<FileSource>, Arc<AtomicBool>) = (h.source.clone(), h.cancel.clone());
+        std::thread::spawn(move || {
+            // Collect for a while so that the display is not updated too often.
+            let pending = std::sync::Mutex::new((HashMap::new(), std::time::Instant::now()));
+            let post = |batch: HashMap<usize, remex_text::Metrics>| {
+                handle.post(move |app| app.indexed(id, batch));
+            };
+            search::index_file(&source, &cancel, &|batch| {
+                let mut p = pending.lock().unwrap();
+                p.0.extend(batch);
+                if p.1.elapsed().as_millis() > 150 {
+                    p.1 = std::time::Instant::now();
+                    post(std::mem::take(&mut p.0));
+                }
+            });
+            post(pending.into_inner().unwrap().0);
+        });
+    }
+
+    fn indexed(&mut self, id: crate::buffer::BufferId, batch: HashMap<usize, remex_text::Metrics>) {
+        let views = self.views_of(id);
+        let Some(b) = self.buffers.get_mut(&id) else { return };
+        let tops: Vec<usize> = views.iter().map(|v| self.views[v].top_byte(&b.rope)).collect();
+        let Some(h) = &mut b.huge else { return };
+        h.index.extend(batch);
+        b.apply_index();
+        for (v, top) in views.iter().zip(tops) {
+            self.views.get_mut(v).expect("listed above").index_changed(&b.rope, top);
+        }
+        self.redraw = true;
+    }
+
+    pub fn detect_syntax(&mut self, view: ViewId) {
+        let b = self.buffer(view);
+        let first = b.rope.text(0..b.rope.line_end(0).min(512));
+        let name = b.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
+        if let Some(s) = self.prefs.syntaxes.detect(name.as_deref(), &first) {
+            let path = s.path.clone();
+            self.set_syntax(view, &path);
+        }
+    }
+
+    /// Guesses the indentation from the text.
+    pub fn detect_indentation(&mut self, view: ViewId, tell: bool) {
+        if !tell && !self.view(view).settings.bool("detect_indentation", true) {
+            return;
+        }
+        let rope = &self.buffer(view).rope;
+        let text = rope.text(0..rope.len().min(256 * 1024));
+        let (mut tabs, mut spaces) = (0usize, [0usize; 9]);
+        let mut last = 0;
+        for line in text.lines().take(4000).filter(|l| !l.trim().is_empty()) {
+            if line.starts_with('\t') {
+                tabs += 1;
+                last = 0;
+                continue;
+            }
+            let n = line.len() - line.trim_start_matches(' ').len();
+            let step = n.abs_diff(last);
+            if n > 0 && (2..=8).contains(&step) {
+                spaces[step] += 1;
+            }
+            if n > 0 {
+                spaces[0] += 1;
+            }
+            last = n;
+        }
+        let size = (2..=8).max_by_key(|n| (spaces[*n], usize::MAX - n)).filter(|n| spaces[*n] > 0);
+        let mut m = (*self.buffer(view).settings).clone();
+        if tabs > spaces[0] {
+            m.insert("translate_tabs_to_spaces", false);
+        } else if let Some(n) = size {
+            m.insert("translate_tabs_to_spaces", true);
+            m.insert("tab_size", n as i64);
+        } else {
+            return;
+        }
+        let id = self.view(view).buffer;
+        self.buffer_mut(view).settings = Arc::new(m);
+        for v in self.views_of(id) {
+            self.refresh_settings(v);
+        }
+        if tell {
+            let o = &self.view(view).options;
+            let text =
+                if o.spaces { format!("Detected {} spaces", o.tab_size) } else { "Detected tabs".into() };
+            self.status(None, &text);
+        }
+    }
+
+    pub fn go_to(&mut self, view: ViewId, line: usize, col: usize) {
+        let b = self.buffer(view);
+        let start = b.rope.line_to_byte(line.max(1) - 1);
+        let end = b.rope.line_end(start);
+        let mut at = start;
+        for _ in 1..col {
+            at = b.rope.next_char(at).min(end);
+        }
+        self.set_selection(view, Selection::single(Region::caret(at)));
+        let (v, b) = self.both(view);
+        v.show(&b.rope, at, true);
+    }
+
+    // Saving
+
+    pub fn save(&mut self, view: ViewId) -> bool {
+        let Some(path) = self.buffer(view).file.clone() else {
+            self.save_as(view, |_, _| {});
+            return true;
+        };
+        self.emit(Event::PreSave(view));
+        self.clean_up(view);
+        let b = self.buffer(view);
+        let result = if b.huge.is_some() {
+            save::save_streaming(&b.rope, &path, &mut |_| true).map(|_| ())
+        } else {
+            save::save(&b.rope, &path, b.encoding, b.line_ending)
+        };
+        if let Err(e) = result {
+            let text = format!("Unable to save {}: {e}", path.display());
+            self.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {})));
+            return false;
+        }
+        let b = self.buffer_mut(view);
+        b.stamp = Stamp::read(&path).ok();
+        b.mark_saved();
+        if b.huge.is_none() {
+            b.reference = Some(b.rope.clone());
+        }
+        let window = self.window_of(view);
+        self.status(window, &format!("Saved {}", path.display()));
+        self.file_written(&path);
+        self.emit(Event::PostSave(view));
+        true
+    }
+
+    /// Follows changes to the user's own configuration.
+    pub fn file_written(&mut self, path: &Path) {
+        let Ok(rel) = path.strip_prefix(self.prefs.paths.packages()) else { return };
+        let rel = format!("Packages/{}", rel.to_string_lossy());
+        let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+        match ext.as_str() {
+            "sublime-settings" | "sublime-color-scheme" | "tmTheme" | "sublime-theme" => {
+                if !self.prefs.packages.find(|p| p == rel).is_empty() {
+                    self.reload_settings();
+                } else {
+                    self.reload_packages();
+                }
+            }
+            "sublime-keymap"
+            | "sublime-syntax"
+            | "tmLanguage"
+            | "sublime-snippet"
+            | "sublime-completions"
+            | "sublime-build"
+            | "sublime-commands"
+            | "sublime-menu"
+            | "tmPreferences"
+            | "sublime-macro"
+            | "json" => self.reload_packages(),
+            _ => {}
+        }
+        for h in self.plugins.hosts.clone() {
+            h.file_changed(self, &rel);
+        }
+    }
+
+    /// Reads all packages again, for example after one was installed.
+    pub fn reload_packages(&mut self) {
+        let dark = self.prefs.dark;
+        self.prefs = crate::prefs::Prefs::load(self.prefs.paths.clone(), self.prefs.bundle.clone());
+        self.prefs.dark = dark;
+        self.completions.forget();
+        let (set, meta) = (self.prefs.syntaxes.clone(), self.prefs.metadata.clone());
+        for b in self.buffers.values_mut() {
+            let syntax = b.syntax().to_owned();
+            b.set_syntax(set.clone(), meta.clone(), &syntax);
+        }
+        self.load_metadata();
+        for v in self.views.keys().copied().collect::<Vec<_>>() {
+            self.refresh_settings(v);
+        }
+        self.effects.push(Effect::ThemeChanged);
+        self.effects.push(Effect::MenuChanged);
+    }
+
+    /// Reads metadata on another thread, as it is not needed for a first look.
+    pub fn load_metadata(&mut self) {
+        let (packages, handle) = (self.prefs.packages.clone(), self.handle());
+        std::thread::spawn(move || {
+            let meta = Arc::new(crate::metadata::Metadata::load(&packages));
+            handle.post(move |app| app.set_metadata(meta));
+        });
+    }
+
+    fn clean_up(&mut self, view: ViewId) {
+        let s = &self.view(view).settings;
+        let trim = match s.get("trim_trailing_white_space_on_save") {
+            Some(v) => v.truthy() && v.as_str() != Some("none"),
+            None => false,
+        };
+        let newline = s.bool("ensure_newline_at_eof_on_save", false);
+        if self.buffer(view).huge.is_some() || !(trim || newline) {
+            return;
+        }
+        let args = Value::Object(Map::new());
+        if trim {
+            self.run_text(view, "trim_trailing_white_space", &args);
+        }
+        let rope = self.rope(view);
+        if newline && !rope.is_empty() && rope.byte_at(rope.len() - 1) != Some(b'\n') {
+            self.run_text(view, "add_final_newline", &args);
+        }
+    }
+
+    pub fn save_as(&mut self, view: ViewId, done: impl FnOnce(&mut App, ViewId) + 'static) {
+        let Some(window) = self.window_of(view) else { return };
+        let b = self.buffer(view);
+        let directory = b.file.as_ref().and_then(|f| f.parent()).map(Path::to_owned);
+        let directory =
+            directory.or_else(|| Some(self.window(window)?.side_bar.folders.first()?.path.clone()));
+        let mut name = b.display_name();
+        if name.is_empty() {
+            let line = b.rope.text(0..b.rope.line_end(0).min(60));
+            let clean: String = line.trim().chars().filter(|c| !matches!(c, '/' | ':' | '\\')).collect();
+            name = if clean.is_empty() { "untitled".into() } else { clean };
+            let info = self.prefs.syntaxes.by_path(self.buffer(view).syntax());
+            if !name.contains('.')
+                && let Some(ext) = info.and_then(|i| i.extensions.first())
+            {
+                name = format!("{name}.{ext}");
+            }
+        }
+        let finish = move |app: &mut App, paths: Vec<PathBuf>| {
+            let Some(path) = paths.into_iter().next() else { return };
+            app.save_to(view, &path);
+            done(app, view);
+        };
+        self.effects.push(Effect::Dialog(window, FileDialog::Save { directory, name }, Box::new(finish)));
+    }
+
+    pub fn save_to(&mut self, view: ViewId, path: &Path) {
+        if !self.views.contains_key(&view) {
+            return;
+        }
+        let b = self.buffer_mut(view);
+        let new = b.file.is_none();
+        b.file = Some(path.to_owned());
+        b.scratch = false;
+        if self.save(view) {
+            if new || self.buffer(view).syntax() == crate::app::PLAIN_TEXT {
+                self.detect_syntax(view);
+            }
+            self.remember_file(path);
+        }
+    }
+
+    /// Looks whether the file was changed by another program.
+    pub fn check_file(&mut self, view: ViewId) {
+        let b = self.buffer(view);
+        let (Some(path), Some(stamp)) = (&b.file, b.stamp) else { return };
+        let Ok(now) = Stamp::read(path) else { return };
+        if now == stamp {
+            return;
+        }
+        if b.is_dirty() {
+            let name = b.display_name();
+            // Ask only once for each change.
+            self.buffer_mut(view).stamp = Some(now);
+            let text = format!("{name} was changed by another program. Load it again and lose your changes?");
+            let done = move |app: &mut App, choice: usize| {
+                if choice == 0 && app.views.contains_key(&view) {
+                    app.revert(view);
+                }
+            };
+            self.effects.push(Effect::Ask(
+                text,
+                vec!["Reload".into(), "Keep My Changes".into()],
+                Box::new(done),
+            ));
+        } else {
+            self.revert(view);
+        }
+    }
+
+    /// Loads the file again, keeping the cursors.
+    pub fn revert(&mut self, view: ViewId) {
+        let b = self.buffer(view);
+        let Some(path) = b.file.clone() else { return };
+        let encoding = b.encoding;
+        if b.huge.is_some() {
+            return self.load_file(view, None);
+        }
+        let Ok(new) = load(&path, encoding, Some(encoding), u64::MAX) else { return };
+        // Only what differs is replaced, so undo and cursors survive.
+        let (old, len) = (self.rope(view), new.rope.len());
+        let a = old.bytes(0..old.len());
+        let b = new.rope.bytes(0..len);
+        let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let prefix = new.rope.floor_char(old.floor_char(prefix));
+        let room = a.len().min(b.len()) - prefix;
+        let mut suffix = a.iter().rev().zip(b.iter().rev()).take(room).take_while(|(x, y)| x == y).count();
+        while suffix > 0 && !remex_text::metrics::is_char_start(a[a.len() - suffix]) {
+            suffix -= 1;
+        }
+        let selection = self.view(view).selection.clone();
+        self.buffer_mut(view).begin("revert", &Value::Null, &selection);
+        self.edit(view, &[(prefix..a.len() - suffix, b[prefix..len - suffix].to_vec())]);
+        let selection = self.view(view).selection.clone();
+        let buffer = self.buffer_mut(view);
+        buffer.end(&selection);
+        buffer.stamp = new.stamp;
+        buffer.mark_saved();
+        buffer.reference = Some(buffer.rope.clone());
+        self.redraw = true;
+    }
+
+    // Closing
+
+    /// Closes tabs one after another, asking about unsaved changes.
+    pub fn close_views(&mut self, mut views: Vec<ViewId>, then: Box<dyn FnOnce(&mut App)>) {
+        while !views.is_empty() {
+            let view = views.remove(0);
+            if !self.views.contains_key(&view) {
+                continue;
+            }
+            let b = self.buffer(view);
+            let last = self.views_of(b.id).len() == 1;
+            if !(b.is_dirty() && !b.scratch && last && !(b.file.is_none() && b.rope.is_empty())) {
+                self.close_view(view);
+                continue;
+            }
+            let name = b.display_name();
+            let name = if name.is_empty() { "untitled".to_owned() } else { name };
+            if let Some(w) = self.window_of(view) {
+                self.activate(w, view);
+            }
+            let done = move |app: &mut App, choice: usize| match choice {
+                0 if app.buffer(view).file.is_some() => {
+                    if app.save(view) {
+                        app.close_view(view);
+                        app.close_views(views, then);
+                    }
+                }
+                0 => app.save_as(view, move |app, view| {
+                    if !app.buffer(view).is_dirty() {
+                        app.close_view(view);
+                        app.close_views(views, then);
+                    }
+                }),
+                1 => {
+                    app.close_view(view);
+                    app.close_views(views, then);
+                }
+                _ => {}
+            };
+            let text = format!("Save changes to {name} before closing?");
+            let buttons = ["Save", "Don't Save", "Cancel"].map(str::to_owned).to_vec();
+            self.effects.push(Effect::Ask(text, buttons, Box::new(done)));
+            return;
+        }
+        then(self);
+    }
+
+    /// Closes a tab without asking.
+    pub fn close_view(&mut self, view: ViewId) {
+        if !self.views.contains_key(&view) {
+            return;
+        }
+        self.emit(Event::PreClose(view));
+        let to_right = !self.view(view).settings.bool("select_previous_tab_on_close", false);
+        let file = self.buffer(view).file.clone();
+        let at = self.view(view).selection.first().b;
+        if let Some(w) = self.window_of(view).and_then(|w| self.window_mut(w)) {
+            w.closed.extend(file.map(|f| (f, at)));
+            w.remove_view(view, to_right);
+            if let Some(next) = w.active_view() {
+                let focus = w.focus;
+                w.focus_view(next);
+                w.focus = focus;
+            }
+        }
+        self.drop_view(view);
+        self.redraw = true;
+    }
+
+    fn drop_view(&mut self, view: ViewId) {
+        self.emit(Event::Close(view));
+        let Some(v) = self.views.remove(&view) else { return };
+        if !self.views.values().any(|o| o.buffer == v.buffer) {
+            self.buffers.remove(&v.buffer);
+        }
+    }
+
+    /// Closes a window. Unsaved text is kept in the session if hot exit is on.
+    pub fn close_window(&mut self, window: WindowId) {
+        let Some(w) = self.window(window) else { return };
+        let views: Vec<ViewId> = w.tabs().collect();
+        self.emit(Event::PreCloseWindow(window));
+        self.close_views(views, Box::new(move |app| app.discard_window(window)));
+    }
+
+    pub fn discard_window(&mut self, window: WindowId) {
+        let Some(i) = self.windows.iter().position(|w| w.id == window) else { return };
+        let w = self.windows.remove(i);
+        for v in w.tabs().chain(w.widgets.values().copied()).chain(w.overlay.as_ref().map(|o| o.input)) {
+            self.drop_view(v);
+        }
+        if self.active_window == Some(window) {
+            self.active_window = self.windows.last().map(|w| w.id);
+        }
+        self.effects.push(Effect::CloseWindow(window));
+    }
+
+    // Folders
+
+    pub fn filters(&self, window: WindowId) -> Filters {
+        let mut layers = self.prefs.global_layers();
+        let project = self.window(window).and_then(|w| w.project.get("settings")).and_then(Value::as_object);
+        layers.extend(project.map(|m| Arc::new(m.clone())));
+        let s = remex_config::Settings::new(layers);
+        Filters {
+            file_exclude: s.strings("file_exclude_patterns"),
+            folder_exclude: s.strings("folder_exclude_patterns"),
+            binary: s.strings("binary_file_patterns"),
+        }
+    }
+
+    pub fn add_folder(&mut self, window: WindowId, path: &Path) {
+        let filters = self.filters(window);
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let Some(w) = self.window_mut(window) else { return };
+        if !w.side_bar.folders.iter().any(|f| f.path == path) {
+            w.side_bar.folders.push(Folder::new(path.clone()));
+            w.side_bar.expand(&path, &filters);
+            w.side_bar_visible = true;
+            self.folders_changed(window);
+        }
+    }
+
+    pub fn folders_changed(&mut self, window: WindowId) {
+        self.index_folders(window);
+        self.effects.push(Effect::MenuChanged);
+        self.redraw = true;
+    }
+}

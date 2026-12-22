@@ -1,0 +1,228 @@
+mod common;
+use common::Test;
+
+#[test]
+fn pairs_and_indentation() {
+    let mut t = Test::new("pairs");
+    t.open("Rust", "|");
+    t.type_("fn a(");
+    t.expect("fn a(|)");
+    t.type_(") {");
+    t.expect("fn a() {|}");
+    t.type_("\n");
+    t.expect("fn a() {\n\t|\n}");
+    t.type_("b(\"x");
+    t.expect("fn a() {\n\tb(\"x|\")\n}");
+    t.type_("\")");
+    t.expect("fn a() {\n\tb(\"x\")|\n}");
+    t.type_(";\n");
+    t.expect("fn a() {\n\tb(\"x\");\n\t|\n}");
+    t.keys("backspace backspace");
+    t.expect("fn a() {\n\tb(\"x\");|\n}");
+}
+
+#[test]
+fn closing_brace_unindents() {
+    let mut t = Test::new("unindent");
+    let v = t.open("C", "int f() {\n\tif (x) {\n\t\ty();\n\t\t|");
+    t.app.view_mut(v).settings.set("auto_match_enabled", false.into());
+    t.type_("}");
+    t.expect("int f() {\n\tif (x) {\n\t\ty();\n\t}|");
+}
+
+#[test]
+fn selections_are_wrapped() {
+    let mut t = Test::new("wrap");
+    t.open("Python", "x = «abc» + «d»\n");
+    t.type_("(");
+    t.expect("x = («abc») + («d»)\n");
+    t.type_("\"");
+    t.expect("x = (\"«abc»\") + (\"«d»\")\n");
+    t.keys("primary+z");
+    t.expect("x = («abc») + («d»)\n");
+    t.keys("primary+z primary+shift+z");
+    t.expect("x = («abc») + («d»)\n");
+}
+
+#[test]
+fn many_cursors() {
+    let mut t = Test::new("cursors");
+    t.open("", "one two one\nthree one\n");
+    t.keys("primary+d primary+d primary+d");
+    t.expect("«one» two «one»\nthree «one»\n");
+    t.type_("1");
+    t.expect("1| two 1|\nthree 1|\n");
+    t.keys("primary+z");
+    t.expect("«one» two «one»\nthree «one»\n");
+    t.keys("escape");
+    t.expect("«one» two one\nthree one\n");
+    t.keys("primary+a primary+shift+l");
+    t.expect("«one two one»\n«three one»\n");
+}
+
+#[test]
+fn expands_words_only() {
+    let mut t = Test::new("words");
+    t.open("", "a|b xab ab\n");
+    t.keys("primary+d primary+d");
+    t.expect("«ab» xab «ab»\n");
+    t.set(t.app.focused_view().unwrap(), "«ab» xab ab\n");
+    t.keys("primary+d");
+    t.expect("«ab» x«ab» ab\n");
+    t.keys("primary+k primary+d");
+    t.expect("«ab» xab «ab»\n");
+}
+
+#[test]
+fn undo_groups_words() {
+    let mut t = Test::new("undo");
+    t.open("", "|");
+    t.type_("hello world");
+    t.keys("primary+z");
+    t.expect("hello |");
+    t.keys("primary+z");
+    t.expect("|");
+    t.keys("primary+shift+z primary+shift+z");
+    t.expect("hello world|");
+}
+
+#[test]
+fn line_commands() {
+    let mut t = Test::new("lines");
+    let v = t.open("Python", "b|\na\nc\n");
+    t.keys("primary+shift+d");
+    t.expect("b\nb|\na\nc\n");
+    t.keys("ctrl+shift+k");
+    t.expect("b\n|a\nc\n");
+    t.run("swap_line_down", "");
+    t.expect("b\nc\n|a\n");
+    t.keys("primary+/");
+    t.expect("b\nc\n# |a\n");
+    t.keys("primary+/");
+    t.expect("b\nc\n|a\n");
+    t.keys("primary+a");
+    t.run("sort_lines", "");
+    assert_eq!(t.app.text(v), "a\nb\nc\n");
+    t.set(v, "|a\n  b\n");
+    t.keys("primary+shift+j");
+    t.expect("a |b\n");
+    t.set(v, "if x:\n    y|\n");
+    t.run("detect_indentation", "");
+    t.keys("primary+enter");
+    t.expect("if x:\n    y\n    |\n");
+    t.keys("primary+shift+enter");
+    t.expect("if x:\n    y\n    |\n\n");
+}
+
+#[test]
+fn comments_follow_the_syntax() {
+    let mut t = Test::new("comments");
+    t.open("HTML", "<p>|x</p>\n<script>\nlet a;\n</script>\n");
+    t.keys("primary+/");
+    t.expect("<!-- <p>|x</p> -->\n<script>\nlet a;\n</script>\n");
+    t.keys("primary+/");
+    let v = t.app.focused_view().unwrap();
+    t.set(v, "<script>\nle|t a;\n</script>\n");
+    t.keys("primary+/");
+    t.expect("<script>\n// le|t a;\n</script>\n");
+}
+
+#[test]
+fn copies_whole_lines() {
+    let mut t = Test::new("copy");
+    t.open("", "a|b\ncd\n");
+    t.keys("primary+c down primary+v");
+    t.expect("ab\nab\nc|d\n");
+    t.set(t.app.focused_view().unwrap(), "«x» «y»\n");
+    t.keys("primary+x");
+    t.expect("| |\n");
+    t.keys("primary+v");
+    t.expect("x| y|\n");
+}
+
+#[test]
+fn snippets_have_fields() {
+    let mut t = Test::new("snippets");
+    let v = t.open("", "|");
+    t.run("insert_snippet", r#"{"contents": "for ${1:i} in ${2:list}:\n\t$1$0"}"#);
+    t.expect("for «i» in list:\n\ti|".replace("i|", "«i»").as_str());
+    t.type_("k");
+    t.keys("tab");
+    t.expect("for k in «list»:\n\tk");
+    t.type_("all");
+    t.keys("tab");
+    t.expect("for k in all:\n\tk|");
+    t.set(v, "|");
+}
+
+#[test]
+fn completes_words() {
+    let mut t = Test::new("complete");
+    let v = t.open("Python", "wonderful = wander\nwo|");
+    t.type_("n");
+    assert!(t.until(|a| a.completions.is_visible(v)));
+    t.keys("enter");
+    t.expect("wonderful = wander\nwonderful|");
+    t.type_(" wnd");
+    t.keys("tab");
+    t.expect("wonderful = wander\nwonderful wander|");
+}
+
+#[test]
+fn selects_by_structure() {
+    let mut t = Test::new("structure");
+    let v = t.open("JavaScript", "f(a, [b|c, \"d e\"]);\n");
+    t.keys("primary+shift+a");
+    t.expect("f(a, [«bc», \"d e\"]);\n");
+    t.keys("ctrl+shift+m");
+    t.expect("f(a, [«bc, \"d e\"»]);\n");
+    t.keys("ctrl+shift+m");
+    t.expect("f(a, «[bc, \"d e\"]»);\n");
+    t.set(v, "f(|a, [b]);\n");
+    t.keys("ctrl+m");
+    t.expect("f(a, [b]|);\n");
+    t.keys("primary+l");
+    t.expect("«f(a, [b]);\n»");
+}
+
+#[test]
+fn blocks_and_tags() {
+    let mut t = Test::new("blocks");
+    let v = t.open("C", "if (x) |\n\ty();\n\tz();\nend();\n");
+    t.type_("{");
+    t.expect("if (x) {|\n\ty();\n\tz();\n}\nend();\n");
+    t.set(v, "/**|\n */\n");
+    t.type_("\na\nb");
+    t.expect("/**\n * a\n * b|\n */\n");
+    t.open("HTML", "<div><b>x|\n");
+    t.type_("</");
+    t.expect("<div><b>x</b>|\n");
+    t.run("close_tag", "");
+    t.expect("<div><b>x</b></div>|\n");
+}
+
+#[test]
+fn macros() {
+    let mut t = Test::new("macros");
+    t.open("", "|a\nb\nc\n");
+    t.run("toggle_record_macro", "");
+    t.type_("- ");
+    t.keys("down");
+    t.run("move_to", r#"{"to": "hardbol"}"#);
+    t.run("toggle_record_macro", "");
+    t.run("run_macro", "");
+    t.expect("- a\n- b\n|c\n");
+}
+
+#[test]
+fn folds() {
+    let mut t = Test::new("fold");
+    let v = t.open("Rust", "fn a() {\n\tlet |b;\n}\nfn c() {\n\td();\n}\n");
+    t.run("fold", "");
+    let shown = |t: &Test| t.app.view(v).row_count();
+    assert_eq!(shown(&t), 5);
+    t.run("unfold_all", "");
+    assert_eq!(shown(&t), 7);
+    t.run("fold_by_level", r#"{"level": 1}"#);
+    assert_eq!(shown(&t), 5);
+}

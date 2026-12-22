@@ -1,0 +1,213 @@
+//! Everything read from packages: settings, key bindings, themes and more.
+
+use crate::keymap::{Keymap, platform_name};
+use crate::metadata::Metadata;
+use remex_config::{Map, Packages, Settings, Value};
+use remex_syntax::{SyntaxInfo, SyntaxSet};
+use remex_theme::{ColorScheme, Theme};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Folders with the user's data.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub root: PathBuf,
+}
+
+impl Paths {
+    /// `REMEX_HOME`, or the usual place of the platform.
+    pub fn new() -> Paths {
+        let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let root = std::env::var_os("REMEX_HOME").map(PathBuf::from).unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                home().join("Library/Application Support/Remex")
+            } else {
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map_or_else(|| home().join(".config"), PathBuf::from)
+                    .join("remex")
+            }
+        });
+        Paths { root }
+    }
+
+    pub fn packages(&self) -> PathBuf {
+        self.root.join("Packages")
+    }
+
+    pub fn installed(&self) -> PathBuf {
+        self.root.join("Installed Packages")
+    }
+
+    pub fn user(&self) -> PathBuf {
+        self.packages().join("User")
+    }
+
+    pub fn local(&self) -> PathBuf {
+        self.root.join("Local")
+    }
+}
+
+impl Default for Paths {
+    fn default() -> Paths {
+        Paths::new()
+    }
+}
+
+/// What ships with the application, prepared at build time.
+#[derive(Clone, Default)]
+pub struct Bundle {
+    pub packages: Option<Arc<remex_config::zip::Zip>>,
+    pub syntaxes: Vec<SyntaxInfo>,
+}
+
+type SchemeCache = RefCell<HashMap<String, Option<Rc<ColorScheme>>>>;
+
+pub struct Prefs {
+    pub paths: Paths,
+    pub bundle: Bundle,
+    pub packages: Arc<Packages>,
+    pub syntaxes: Arc<SyntaxSet>,
+    pub metadata: Arc<Metadata>,
+    pub keymap: Keymap,
+    files: RefCell<HashMap<String, Arc<Map>>>,
+    schemes: SchemeCache,
+    themes: RefCell<HashMap<String, Rc<Theme>>>,
+    /// Is the system in dark mode? Decides what `auto` stands for.
+    pub dark: bool,
+    /// Problems found while loading, for the console.
+    pub errors: RefCell<Vec<String>>,
+}
+
+impl Prefs {
+    pub fn load(paths: Paths, bundle: Bundle) -> Prefs {
+        let load = |ignored: &[String]| {
+            Arc::new(Packages::load(bundle.packages.clone(), &paths.installed(), &paths.packages(), ignored))
+        };
+        let mut packages = load(&[]);
+        let mut p = Prefs::with_packages(paths.clone(), bundle.clone(), packages.clone());
+        let ignored = p.global().strings("ignored_packages");
+        if !ignored.is_empty() {
+            packages = load(&ignored);
+            p = Prefs::with_packages(paths, bundle, packages);
+        }
+        p.keymap = Keymap::load(&p.packages);
+        p
+    }
+
+    fn with_packages(paths: Paths, bundle: Bundle, packages: Arc<Packages>) -> Prefs {
+        let syntaxes = Arc::new(SyntaxSet::load(packages.clone(), bundle.syntaxes.clone()));
+        Prefs {
+            paths,
+            bundle,
+            packages,
+            syntaxes,
+            metadata: Arc::default(),
+            keymap: Keymap::default(),
+            files: RefCell::default(),
+            schemes: RefCell::default(),
+            themes: RefCell::default(),
+            dark: false,
+            errors: RefCell::default(),
+        }
+    }
+
+    /// All files of a name merged, in package order.
+    pub fn settings_file(&self, name: &str) -> Arc<Map> {
+        if let Some(m) = self.files.borrow().get(name) {
+            return m.clone();
+        }
+        let mut all = Map::new();
+        for path in self.packages.named(name) {
+            let Some(text) = self.packages.read_text(&path) else { continue };
+            match remex_config::json::parse(&text) {
+                Ok(Value::Object(m)) => all.extend(m),
+                Ok(_) => {}
+                Err(e) => self.errors.borrow_mut().push(format!("{path}: {e}")),
+            }
+        }
+        let all = Arc::new(all);
+        self.files.borrow_mut().insert(name.to_owned(), all.clone());
+        all
+    }
+
+    /// Reads settings files again after one of them changed.
+    pub fn forget_settings(&self) {
+        self.files.borrow_mut().clear();
+        self.schemes.borrow_mut().clear();
+        self.themes.borrow_mut().clear();
+    }
+
+    pub fn global_layers(&self) -> Vec<Arc<Map>> {
+        let platform = format!("Preferences ({}).sublime-settings", platform_name());
+        // User preferences win over those of the platform.
+        let mut layers =
+            vec![self.settings_file("Preferences.sublime-settings"), self.settings_file(&platform)];
+        layers.push(self.cached("Packages/User/Preferences.sublime-settings"));
+        layers
+    }
+
+    fn cached(&self, path: &str) -> Arc<Map> {
+        if let Some(m) = self.files.borrow().get(path) {
+            return m.clone();
+        }
+        let m = self.packages.read_json(path).and_then(Value::into_object).unwrap_or_default();
+        let m = Arc::new(m);
+        self.files.borrow_mut().insert(path.to_owned(), m.clone());
+        m
+    }
+
+    pub fn global(&self) -> Settings {
+        Settings::new(self.global_layers())
+    }
+
+    /// `color_scheme` and `theme` may be `auto`, with a name for each mode.
+    pub fn resolve_auto(&self, settings: &Settings, key: &str) -> String {
+        let name = settings.str(key).unwrap_or("");
+        if name != "auto" {
+            return name.to_owned();
+        }
+        let mode = if self.dark { "dark" } else { "light" };
+        settings.str(&format!("{mode}_{key}")).unwrap_or("").to_owned()
+    }
+
+    pub fn scheme(&self, settings: &Settings) -> Rc<ColorScheme> {
+        let name = self.resolve_auto(settings, "color_scheme");
+        self.scheme_named(&name)
+            .or_else(|| self.scheme_named("Remex Dark.sublime-color-scheme"))
+            .unwrap_or_else(|| Rc::new(ColorScheme::from_value(&Value::Null, "Fallback")))
+    }
+
+    pub fn scheme_named(&self, name: &str) -> Option<Rc<ColorScheme>> {
+        if let Some(s) = self.schemes.borrow().get(name) {
+            return s.clone();
+        }
+        let s = ColorScheme::load(&self.packages, name).map(Rc::new);
+        self.schemes.borrow_mut().insert(name.to_owned(), s.clone());
+        s
+    }
+
+    /// The UI theme for a color scheme, whose colors it may refer to.
+    pub fn theme(&self, settings: &Settings, scheme: &ColorScheme) -> Rc<Theme> {
+        let name = self.resolve_auto(settings, "theme");
+        let key = format!("{name}\n{}", scheme.path);
+        if let Some(t) = self.themes.borrow().get(&key) {
+            return t.clone();
+        }
+        let t = Theme::load(&self.packages, &name, settings, scheme.vars())
+            .or_else(|| Theme::load(&self.packages, "Default.sublime-theme", settings, scheme.vars()))
+            .unwrap_or_else(|| Theme::from_value("", Value::Null, settings, scheme.vars()));
+        let t = Rc::new(t);
+        self.themes.borrow_mut().insert(key, t.clone());
+        t
+    }
+
+    /// Settings of a syntax: `Python.sublime-settings` for `Python`.
+    pub fn syntax_settings(&self, syntax: &str) -> Arc<Map> {
+        let file = syntax.rsplit('/').next().unwrap_or(syntax);
+        let stem = file.rsplit_once('.').map_or(file, |s| s.0);
+        self.settings_file(&format!("{stem}.sublime-settings"))
+    }
+}

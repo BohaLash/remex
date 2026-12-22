@@ -1,0 +1,642 @@
+//! Commands about whole lines: indentation, comments, sorting and so on.
+
+use crate::app::App;
+use crate::cmd_text::Changes;
+use crate::motion as m;
+use crate::region::{Region, Selection};
+use crate::view::ViewId;
+use remex_syntax::ScopeStack;
+use remex_text::Rope;
+use std::ops::Range;
+
+/// Starts of all lines touched by the selection. A line whose very start is
+/// the end of a selection does not count.
+fn selected_lines(rope: &Rope, s: &Selection) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    for r in s.iter() {
+        let mut at = rope.line_start(r.begin());
+        loop {
+            if out.last().is_none_or(|l| *l < at) {
+                out.push(at);
+            }
+            let end = rope.line_end(at);
+            if end >= rope.len() || end + 1 > r.end() || (end + 1 == r.end() && !r.is_empty()) {
+                break;
+            }
+            at = end + 1;
+        }
+    }
+    out
+}
+
+/// Ranges of consecutive selected lines, without the last line break.
+fn blocks(rope: &Rope, s: &Selection) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for start in selected_lines(rope, s) {
+        let end = rope.line_end(start);
+        match out.last_mut() {
+            Some(last) if last.end + 1 == start => last.end = end,
+            _ => out.push(start..end),
+        }
+    }
+    out
+}
+
+struct Indenter {
+    scopes: ScopeStack,
+}
+
+impl Indenter {
+    fn at(app: &mut App, v: ViewId, at: usize) -> Indenter {
+        Indenter { scopes: app.buffer_mut(v).scope_at(at) }
+    }
+
+    fn matches(&self, app: &App, key: &str, line: &str) -> bool {
+        app.prefs.metadata.regex(key, self.scopes).is_some_and(|re| re.is_match(line))
+    }
+
+    /// Does the line after this one belong deeper?
+    fn opens(&self, app: &App, line: &str) -> bool {
+        self.matches(app, "increaseIndentPattern", line)
+            && !self.matches(app, "disableIndentNextLinePattern", line)
+    }
+
+    fn opens_one(&self, app: &App, line: &str) -> bool {
+        self.matches(app, "bracketIndentNextLinePattern", line)
+    }
+
+    fn closes(&self, app: &App, line: &str) -> bool {
+        self.matches(app, "decreaseIndentPattern", line)
+    }
+
+    /// Columns a line should have, judging from the lines before it.
+    fn expected(&self, app: &App, rope: &Rope, line_start: usize, tab: usize) -> usize {
+        let text = rope.text(line_start..rope.line_end(line_start));
+        let Some(before) = previous_line(rope, line_start) else { return 0 };
+        let prev = rope.text(before.clone());
+        let mut columns = m::indent_columns(&prev, tab);
+        if self.opens(app, &prev) || self.opens_one(app, &prev) {
+            columns += tab;
+        } else if let Some(above) = previous_line(rope, before.start) {
+            let above = rope.text(above);
+            // The line before was indented for itself only.
+            if self.opens_one(app, &above) && !self.opens(app, &above) {
+                columns = columns.min(m::indent_columns(&above, tab));
+            }
+        }
+        if self.closes(app, &text) {
+            columns = columns.saturating_sub(tab);
+        }
+        columns
+    }
+}
+
+/// The closest line above that is not blank.
+fn previous_line(rope: &Rope, line_start: usize) -> Option<Range<usize>> {
+    let mut end = line_start.checked_sub(1)?;
+    loop {
+        let start = rope.line_start(end);
+        if !rope.text(start..end.min(start + 4096)).trim().is_empty() {
+            return Some(start..end);
+        }
+        end = start.checked_sub(1)?;
+    }
+}
+
+const MAX_LINE: usize = 64 * 1024;
+
+pub fn new_line(app: &mut App, v: ViewId) {
+    let rope = app.rope(v);
+    let view = app.view(v);
+    let (o, s) = (view.options.clone(), view.selection.clone());
+    let auto = view.settings.bool("auto_indent", true);
+    let smart = view.settings.bool("smart_indent", true);
+    let trim = view.settings.bool("trim_automatic_white_space", true);
+    // A file that stays on disk keeps its own line breaks.
+    let b = app.buffer(v);
+    let crlf = b.huge.is_some() && b.line_ending == remex_text::LineEnding::Windows;
+    let mut changes: Changes = Vec::with_capacity(s.len());
+    for r in s.iter() {
+        let start = rope.line_start(r.begin());
+        let mut text = if crlf { "\r\n".to_owned() } else { "\n".to_owned() };
+        let mut range = r.range();
+        if auto && r.begin() - start < MAX_LINE {
+            let before = rope.text(start..r.begin());
+            let blank = before.trim().is_empty();
+            let mut columns = m::indent_columns(&before, o.tab_size);
+            if smart && !blank {
+                let i = Indenter::at(app, v, r.begin());
+                if i.opens(app, &before) || i.opens_one(app, &before) {
+                    columns += o.tab_size;
+                } else if let Some(above) = previous_line(&rope, start) {
+                    let above = rope.text(above);
+                    if i.opens_one(app, &above) && !i.opens(app, &above) {
+                        columns = columns.min(m::indent_columns(&above, o.tab_size));
+                    }
+                }
+            }
+            text.push_str(&m::indent_text(columns, &o));
+            // Blanks after the cursor would add to the indentation.
+            while matches!(rope.byte_at(range.end), Some(b' ' | b'\t')) {
+                range.end += 1;
+            }
+            if trim && blank && r.is_empty() {
+                range.start = start;
+            }
+        }
+        if changes.last().is_none_or(|c| c.0.end <= range.start) {
+            changes.push((range, text.into_bytes()));
+        }
+    }
+    let batch = app.edit(v, &changes);
+    if !batch.is_empty() {
+        app.select(v, batch.edits.iter().map(|e| Region::caret(e.new_end)).collect());
+    }
+}
+
+/// Moves a closing bracket or keyword back when it was just completed.
+pub fn after_insert(app: &mut App, v: ViewId, text: &str) {
+    let settings = &app.view(v).settings;
+    if text.len() > 4 || app.view(v).is_widget() || !settings.bool("smart_indent", true) {
+        return;
+    }
+    let s = app.view(v).selection.clone();
+    if s.len() > 100 {
+        return;
+    }
+    let o = app.view(v).options.clone();
+    let rope = app.rope(v);
+    let mut changes: Changes = Vec::new();
+    for r in s.iter().filter(|r| r.is_empty()) {
+        let start = rope.line_start(r.b);
+        if r.b - start > 1000 || r.b < start + text.len() {
+            continue;
+        }
+        let line = rope.text(start..rope.line_end(r.b).min(start + 2000));
+        let col = r.b - start;
+        let Some(old) = line.get(..col - text.len()).zip(line.get(col..)).map(|(a, b)| format!("{a}{b}"))
+        else {
+            continue;
+        };
+        let i = Indenter::at(app, v, start);
+        if !i.closes(app, &line) || i.closes(app, &old) {
+            continue;
+        }
+        let want = i.expected(app, &rope, start, o.tab_size);
+        let first = m::first_non_blank(&rope, start);
+        if want < m::indent_columns(&line, o.tab_size) && changes.last().is_none_or(|c| c.0.end < start) {
+            changes.push((start..first, m::indent_text(want, &o).into_bytes()));
+        }
+    }
+    if !changes.is_empty() {
+        app.edit(v, &changes);
+    }
+}
+
+pub fn shift(app: &mut App, v: ViewId, right: bool) {
+    let rope = app.rope(v);
+    let o = app.view(v).options.clone();
+    let lines = selected_lines(&rope, &app.view(v).selection);
+    let many = lines.len() > 1;
+    let mut changes: Changes = Vec::new();
+    for start in lines {
+        let first = m::first_non_blank(&rope, start);
+        if right {
+            if many && first == rope.line_end(start) {
+                continue;
+            }
+            let columns = m::indent_columns(&rope.text(start..first), o.tab_size);
+            let step = o.tab_size - columns % o.tab_size;
+            changes.push((
+                first..first,
+                m::indent_text(if o.spaces { step } else { o.tab_size }, &o).into_bytes(),
+            ));
+        } else if first > start {
+            let text = rope.text(start..first);
+            let columns = m::indent_columns(&text, o.tab_size);
+            let want = (columns - 1) / o.tab_size * o.tab_size;
+            changes.push((start..first, m::indent_text(want, &o).into_bytes()));
+        }
+    }
+    app.edit(v, &changes);
+}
+
+pub fn reindent(app: &mut App, v: ViewId, _single: bool) {
+    let o = app.view(v).options.clone();
+    let mut rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let whole = !s.has_text() && s.len() == 1 && rope.line_range(rope.byte_to_line(s.first().b)).is_empty();
+    let count = selected_lines(&rope, &s).len();
+    for n in 0..count {
+        // Each line depends on the result for those before.
+        let Some(&start) = selected_lines(&rope, &app.view(v).selection.clone()).get(n) else { break };
+        let first = m::first_non_blank(&rope, start);
+        if first == rope.line_end(start) && !whole {
+            continue;
+        }
+        let i = Indenter::at(app, v, start);
+        let want = m::indent_text(i.expected(app, &rope, start, o.tab_size), &o).into_bytes();
+        if want != rope.bytes(start..first) {
+            app.edit(v, &[(start..first, want)]);
+            rope = app.rope(v);
+        }
+    }
+}
+
+pub fn toggle_comment(app: &mut App, v: ViewId, block: bool) {
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let mut changes: Changes = Vec::new();
+    for r in s.iter() {
+        let at = m::first_non_blank(&rope, rope.line_start(r.begin()));
+        let scopes = app.buffer_mut(v).scope_at(at.min(rope.line_end(at)));
+        let c = app.prefs.metadata.comments(scopes);
+        let done = if block || c.line.is_empty() {
+            c.block.first().and_then(|(start, end, _)| block_comment(&rope, r, start, end, block, &c.block))
+        } else {
+            Some(line_comment(&rope, r, &c.line))
+        };
+        for change in done.unwrap_or_default() {
+            if changes.last().is_none_or(|c| c.0.end <= change.0.start && c.0 != change.0) {
+                changes.push(change);
+            }
+        }
+    }
+    app.edit(v, &changes);
+}
+
+fn line_comment(rope: &Rope, r: &Region, markers: &[(String, bool)]) -> Changes {
+    let lines = selected_lines(rope, &Selection::single(*r));
+    let filled: Vec<usize> =
+        lines.iter().copied().filter(|l| m::first_non_blank(rope, *l) < rope.line_end(*l)).collect();
+    let starts =
+        |at: usize, marker: &str| rope.bytes(at..(at + marker.len()).min(rope.len())) == marker.as_bytes();
+    let found = |line: usize| {
+        let at = m::first_non_blank(rope, line);
+        markers.iter().find_map(|(mark, _)| {
+            // The blank after the marker may be missing.
+            let bare = mark.trim_end();
+            starts(at, mark)
+                .then_some(mark.len())
+                .or(starts(at, bare).then_some(bare.len()))
+                .map(|n| at..at + n)
+        })
+    };
+    if !filled.is_empty() && filled.iter().all(|l| found(*l).is_some()) {
+        return filled.into_iter().filter_map(|l| Some((found(l)?, vec![]))).collect();
+    }
+    let (marker, no_indent) = &markers[0];
+    let targets = if filled.is_empty() { lines } else { filled };
+    let column = targets.iter().map(|l| m::first_non_blank(rope, *l) - l).min().unwrap_or(0);
+    let column = if *no_indent { 0 } else { column };
+    targets.into_iter().map(|l| (l + column..l + column, marker.as_bytes().to_vec())).collect()
+}
+
+fn block_comment(
+    rope: &Rope,
+    r: &Region,
+    start: &str,
+    end: &str,
+    block: bool,
+    all: &[(String, String, bool)],
+) -> Option<Changes> {
+    let range = if r.is_empty() || !block {
+        let line = rope.line_start(r.begin());
+        m::first_non_blank(rope, line)..rope.line_end(r.end())
+    } else {
+        r.range()
+    };
+    let text = rope.text(range.clone());
+    let body = text.trim();
+    let from = range.start + (text.len() - text.trim_start().len());
+    for (s, e, _) in all {
+        let (s, e) = (s.trim(), e.trim());
+        if body.len() >= s.len() + e.len() && body.starts_with(s) && body.ends_with(e) {
+            let inner = &body[s.len()..body.len() - e.len()];
+            let (lead, tail) =
+                (usize::from(inner.starts_with(' ')), usize::from(inner.len() > 1 && inner.ends_with(' ')));
+            let to = from + body.len();
+            return Some(vec![(from..from + s.len() + lead, vec![]), (to - e.len() - tail..to, vec![])]);
+        }
+    }
+    Some(vec![(range.start..range.start, start.into()), (range.end..range.end, end.into())])
+}
+
+pub fn join(app: &mut App, v: ViewId) {
+    let rope = app.rope(v);
+    let mut changes: Changes = Vec::new();
+    for r in app.view(v).selection.iter() {
+        let mut at = r.begin();
+        loop {
+            let end = rope.line_end(at);
+            if end >= rope.len() || (end >= r.end() && !(r.is_empty() && at == r.begin())) && at != r.begin()
+            {
+                break;
+            }
+            let next = m::first_non_blank(&rope, end + 1);
+            let mut start = end;
+            while start > rope.line_start(end) && matches!(rope.byte_at(start - 1), Some(b' ' | b'\t')) {
+                start -= 1;
+            }
+            let empty = next == rope.line_end(next) || start == rope.line_start(end);
+            if changes.last().is_none_or(|c| c.0.end <= start) {
+                changes.push((start..next, if empty { vec![] } else { b" ".to_vec() }));
+            }
+            at = next;
+            if at >= r.end() || rope.line_end(at) >= r.end() {
+                break;
+            }
+        }
+    }
+    let batch = app.edit(v, &changes);
+    if !batch.is_empty() && !app.view(v).selection.has_text() {
+        app.select(v, batch.edits.iter().map(|e| Region::caret(e.new_end)).collect());
+    }
+}
+
+pub fn duplicate(app: &mut App, v: ViewId) {
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let mut changes: Changes = Vec::new();
+    for r in s.iter() {
+        let change = if r.is_empty() {
+            let start = rope.line_start(r.b);
+            let mut line = rope.bytes(start..rope.line_end(r.b));
+            line.push(b'\n');
+            (start..start, line)
+        } else {
+            (r.end()..r.end(), rope.bytes(r.range()))
+        };
+        if changes.last().is_none_or(|c| c.0.start < change.0.start) {
+            changes.push(change);
+        }
+    }
+    let batch = app.edit(v, &changes);
+    // Selected text: the copy is selected, not the original.
+    let regions = s.iter().map(|r| match batch.edits.iter().find(|e| e.start == r.end()) {
+        Some(e) if !r.is_empty() => r.with_range(e.new_start..e.new_end),
+        _ => batch.map_region(r),
+    });
+    app.select(v, regions.collect());
+}
+
+/// Moves the selected lines up or down by one.
+pub fn swap(app: &mut App, v: ViewId, up: bool) {
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let blocks = blocks(&rope, &s);
+    if up && blocks[0].start == 0 || !up && blocks[blocks.len() - 1].end >= rope.len() {
+        return;
+    }
+    let mut changes: Changes = Vec::new();
+    let mut moves: Vec<(Range<usize>, isize)> = Vec::new();
+    for b in &blocks {
+        let (other, range) = if up {
+            let other = rope.line_start(b.start - 1)..b.start - 1;
+            (other.clone(), other.start..b.end)
+        } else {
+            let other = b.end + 1..rope.line_end(b.end + 1);
+            (other.clone(), b.start..other.end)
+        };
+        let (block, line) = (rope.bytes(b.clone()), rope.bytes(other.clone()));
+        let text = if up { [&block[..], b"\n", &line] } else { [&line[..], b"\n", &block] }.concat();
+        let by = (other.len() + 1) as isize;
+        moves.push((b.clone(), if up { -by } else { by }));
+        if let Some(last) = changes.last_mut().filter(|c| c.0.end >= range.start) {
+            // Neighbouring blocks are never closer than a line.
+            debug_assert!(last.0.end <= range.start);
+        }
+        changes.push((range, text));
+    }
+    app.edit(v, &changes);
+    let regions = s.iter().map(|r| {
+        let by = moves.iter().find(|(b, _)| b.start <= r.begin() && r.begin() <= b.end).map_or(0, |b| b.1);
+        Region::new((r.a as isize + by).max(0) as usize, (r.b as isize + by).max(0) as usize)
+    });
+    app.select(v, regions.collect());
+}
+
+/// Rewrites the selected lines, or all lines without a selection.
+fn rewrite_lines(app: &mut App, v: ViewId, f: impl Fn(&mut Vec<String>)) {
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let blocks = if s.has_text() { blocks(&rope, &s) } else { vec![0..rope.len()] };
+    let mut changes: Changes = Vec::new();
+    for b in blocks {
+        let text = rope.text(b.clone());
+        // The last line break is not a line of its own.
+        let (body, end) = text.strip_suffix('\n').map_or((&text[..], ""), |t| (t, "\n"));
+        let mut lines: Vec<String> = body.split('\n').map(str::to_owned).collect();
+        f(&mut lines);
+        changes.push((b, (lines.join("\n") + end).into_bytes()));
+    }
+    let batch = app.edit(v, &changes);
+    if s.has_text() && !batch.is_empty() {
+        app.select(v, batch.edits.iter().map(|e| Region::new(e.new_start, e.new_end)).collect());
+    } else {
+        let len = app.buffer(v).rope.len();
+        app.set_selection(v, s.map(|r| Region::new(r.a.min(len), r.b.min(len))));
+    }
+}
+
+pub fn sort(app: &mut App, v: ViewId, case: bool, reverse: bool, unique: bool) {
+    rewrite_lines(app, v, |lines| {
+        if case {
+            lines.sort()
+        } else {
+            lines.sort_by_cached_key(|l| l.to_lowercase())
+        }
+        if reverse {
+            lines.reverse();
+        }
+        if unique {
+            lines.dedup();
+        }
+    });
+}
+
+pub fn permute(app: &mut App, v: ViewId, op: &str) {
+    rewrite_lines(app, v, |lines| permute_list(lines, op));
+}
+
+pub fn permute_list(list: &mut Vec<String>, op: &str) {
+    match op {
+        "reverse" => list.reverse(),
+        "unique" => {
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|l| seen.insert(l.clone()));
+        }
+        "shuffle" => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let mut x = now.map_or(1, |d| d.as_nanos() as u64) | 1;
+            for i in (1..list.len()).rev() {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                list.swap(i, (x % (i as u64 + 1)) as usize);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Reorders the selected pieces of text among themselves.
+pub fn permute_selection(app: &mut App, v: ViewId, f: impl Fn(&mut Vec<String>)) {
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    if !s.has_text() {
+        return;
+    }
+    let mut texts: Vec<String> = s.iter().map(|r| rope.text(r.range())).collect();
+    f(&mut texts);
+    texts.resize(s.len(), String::new());
+    let changes: Changes = s.iter().zip(texts).map(|(r, t)| (r.range(), t.into_bytes())).collect();
+    let batch = app.edit(v, &changes);
+    app.select(v, batch.edits.iter().map(|e| Region::new(e.new_start, e.new_end)).collect());
+}
+
+/// Breaks long lines and joins short ones, paragraph by paragraph.
+pub fn wrap(app: &mut App, v: ViewId, width: Option<i64>) {
+    let view = app.view(v);
+    let ruler = view.settings.get("rulers").and_then(|r| r.items().first()?.as_i64());
+    let fixed = Some(view.options.wrap_width as i64).filter(|w| *w > 0);
+    let width = width.filter(|w| *w > 0).or(fixed).or(ruler).unwrap_or(78) as usize;
+    let tab = view.options.tab_size;
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let mut changes: Changes = Vec::new();
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for r in s.iter() {
+        let mut at = r.begin();
+        loop {
+            let p = m::paragraph(&rope, at);
+            if ranges.last() != Some(&p) {
+                ranges.push(p.clone());
+            }
+            at = p.end + 1;
+            if at >= r.end() || at >= rope.len() {
+                break;
+            }
+        }
+    }
+    for p in ranges {
+        let text = rope.text(p.clone());
+        if text.trim().is_empty() {
+            continue;
+        }
+        let scopes = app.buffer_mut(v).scope_at(m::first_non_blank(&rope, p.start));
+        let markers = app.prefs.metadata.comments(scopes).line;
+        let prefix_of = |line: &str| {
+            let blank = line.len() - line.trim_start().len();
+            let body = &line[blank..];
+            let marker = markers.iter().map(|m| m.0.trim_end()).find(|m| body.starts_with(m)).unwrap_or("");
+            let after = &body[marker.len()..];
+            let spaces = after.len() - after.trim_start().len();
+            line[..blank + marker.len() + if marker.is_empty() { 0 } else { spaces }].to_owned()
+        };
+        let lines: Vec<&str> = text.split('\n').collect();
+        let first = prefix_of(lines[0]);
+        let rest = lines.get(1).map_or_else(|| first.clone(), |l| prefix_of(l));
+        let words = lines.iter().enumerate().flat_map(|(i, l)| {
+            let p = if i == 0 { first.len() } else { prefix_of(l).len() };
+            l[p.min(l.len())..].split_whitespace()
+        });
+        let columns = |s: &str| s.chars().fold(0, |n, c| if c == '\t' { n + tab - n % tab } else { n + 1 });
+        let (mut out, mut line, mut empty) = (String::new(), first.clone(), true);
+        for w in words {
+            if !empty && columns(&line) + 1 + w.chars().count() > width {
+                out.push_str(&line);
+                out.push('\n');
+                line.clone_from(&rest);
+                empty = true;
+            }
+            if !empty {
+                line.push(' ');
+            }
+            line.push_str(w);
+            empty = false;
+        }
+        out.push_str(&line);
+        if changes.last().is_none_or(|c| c.0.end <= p.start) {
+            changes.push((p, out.into_bytes()));
+        }
+    }
+    let batch = app.edit(v, &changes);
+    if !batch.is_empty() {
+        app.select(v, batch.edits.iter().map(|e| Region::caret(e.new_end)).collect());
+    }
+}
+
+pub fn convert_tabs(app: &mut App, v: ViewId, expand: bool, set: bool) {
+    let o = app.view(v).options.clone();
+    let rope = app.rope(v);
+    let mut changes: Changes = Vec::new();
+    let mut start = 0;
+    let text = rope.text(0..rope.len());
+    for line in text.split_inclusive('\n') {
+        let blank = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let lead = &line[..blank];
+        let columns = m::indent_columns(lead, o.tab_size);
+        let new = if expand {
+            " ".repeat(columns)
+        } else {
+            "\t".repeat(columns / o.tab_size) + &" ".repeat(columns % o.tab_size)
+        };
+        if new != lead {
+            changes.push((start..start + blank, new.into_bytes()));
+        }
+        start += line.len();
+    }
+    app.edit(v, &changes);
+    if set {
+        app.view_mut(v).settings.set("translate_tabs_to_spaces", expand.into());
+        app.view_setting_changed(v, "translate_tabs_to_spaces");
+    }
+}
+
+pub fn trim(app: &mut App, v: ViewId) {
+    let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
+    let range = if s.has_text() { s.first().begin()..s.last().end() } else { 0..rope.len() };
+    let base = rope.line_start(range.start);
+    let text = rope.text_lossless(base..rope.line_end(range.end));
+    let mut changes: Changes = Vec::new();
+    let mut at = base;
+    for line in text.split('\n') {
+        let keep = line.trim_end_matches([' ', '\t']).len();
+        if keep < line.len() {
+            changes.push((at + keep..at + line.len(), vec![]));
+        }
+        at += line.len() + 1;
+    }
+    app.edit(v, &changes);
+}
+
+/// The deeper lines right below a line, up to the end of the last one.
+pub fn indented_block(rope: &Rope, at: usize, tab: usize) -> Option<Range<usize>> {
+    let start = rope.line_start(at);
+    let next = rope.line_end(at) + 1;
+    if next > rope.len() || rope.text(next..rope.line_end(next)).trim().is_empty() {
+        return None;
+    }
+    crate::cmd_fold::foldable(rope, start, tab)
+}
+
+/// Puts brackets around the indented block below each cursor.
+pub fn wrap_block(app: &mut App, v: ViewId, begin: &str, end: &str) {
+    let rope = app.rope(v);
+    let tab = app.view(v).options.tab_size;
+    let mut changes: Changes = Vec::new();
+    for r in app.view(v).selection.iter() {
+        changes.push((r.b..r.b, begin.as_bytes().to_vec()));
+        if let Some(block) = indented_block(&rope, r.b, tab) {
+            let start = rope.line_start(r.b);
+            let indent = rope.text(start..m::first_non_blank(&rope, start).min(r.b));
+            changes.push((block.end..block.end, format!("\n{indent}{end}").into_bytes()));
+        }
+    }
+    changes.sort_by_key(|c| c.0.start);
+    let carets = app.view(v).selection.map(|r| Region::caret(r.b));
+    let batch = app.edit(v, &changes);
+    app.set_selection(v, carets.map(|r| Region::caret(batch.map(r.b, true))));
+}

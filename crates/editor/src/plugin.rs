@@ -1,0 +1,130 @@
+//! How plugins take part, whatever language they are written in.
+
+use crate::app::App;
+use crate::keymap::Condition;
+use crate::view::ViewId;
+use crate::window::WindowId;
+use remex_config::Value;
+use std::rc::Rc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    New(ViewId),
+    Load(ViewId),
+    Activated(ViewId),
+    Deactivated(ViewId),
+    PreSave(ViewId),
+    PostSave(ViewId),
+    PreClose(ViewId),
+    Close(ViewId),
+    Modified(ViewId),
+    SelectionModified(ViewId),
+    Hover(ViewId, usize, u8),
+    NewWindow(WindowId),
+    PreCloseWindow(WindowId),
+    PostCommand(Option<ViewId>, String, Value),
+    Exit,
+}
+
+impl Event {
+    /// Name of the callback in plugins.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Event::New(_) => "on_new",
+            Event::Load(_) => "on_load",
+            Event::Activated(_) => "on_activated",
+            Event::Deactivated(_) => "on_deactivated",
+            Event::PreSave(_) => "on_pre_save",
+            Event::PostSave(_) => "on_post_save",
+            Event::PreClose(_) => "on_pre_close",
+            Event::Close(_) => "on_close",
+            Event::Modified(_) => "on_modified",
+            Event::SelectionModified(_) => "on_selection_modified",
+            Event::Hover(..) => "on_hover",
+            Event::NewWindow(_) => "on_new_window",
+            Event::PreCloseWindow(_) => "on_pre_close_window",
+            Event::PostCommand(..) => "on_post_command",
+            Event::Exit => "on_exit",
+        }
+    }
+
+    pub fn view(&self) -> Option<ViewId> {
+        match self {
+            Event::New(v)
+            | Event::Load(v)
+            | Event::Activated(v)
+            | Event::Deactivated(v)
+            | Event::PreSave(v)
+            | Event::PostSave(v)
+            | Event::PreClose(v)
+            | Event::Close(v)
+            | Event::Modified(v)
+            | Event::SelectionModified(v)
+            | Event::Hover(v, ..) => Some(*v),
+            Event::PostCommand(v, ..) => *v,
+            _ => None,
+        }
+    }
+}
+
+/// Runs the plugins of one language. Methods may be entered again while a
+/// plugin is running, since plugins run commands themselves.
+pub trait PluginHost {
+    fn run_text(&self, app: &mut App, view: ViewId, name: &str, args: &Value) -> bool;
+    fn run_window(&self, app: &mut App, window: Option<WindowId>, name: &str, args: &Value) -> bool;
+    fn event(&self, app: &mut App, event: &Event);
+    fn query_context(&self, app: &mut App, view: ViewId, c: &Condition) -> Option<bool>;
+    /// Lets plugins replace a command before it runs.
+    fn rewrite(&self, app: &mut App, view: ViewId, name: &str, args: &Value) -> Option<(String, Value)>;
+    /// Asks for completions, which may arrive later through
+    /// [`crate::complete::add`].
+    fn completions(&self, app: &mut App, view: ViewId, prefix: &str, at: &[usize], request: u64);
+    fn is_enabled(&self, app: &mut App, view: Option<ViewId>, name: &str, args: &Value) -> Option<bool>;
+    /// A file of a package was changed, added or removed.
+    fn file_changed(&self, app: &mut App, path: &str);
+}
+
+#[derive(Default)]
+pub struct Plugins {
+    pub hosts: Vec<Rc<dyn PluginHost>>,
+}
+
+impl App {
+    fn hosts(&self) -> Vec<Rc<dyn PluginHost>> {
+        self.plugins.hosts.clone()
+    }
+
+    pub fn emit(&mut self, event: Event) {
+        for h in self.hosts() {
+            h.event(self, &event);
+        }
+    }
+
+    pub(crate) fn plugins_rewrite(
+        &mut self,
+        view: Option<ViewId>,
+        name: &str,
+        args: &Value,
+    ) -> Option<(String, Value)> {
+        let view = view?;
+        self.hosts().iter().find_map(|h| h.rewrite(self, view, name, args))
+    }
+
+    pub(crate) fn plugins_run_text(&mut self, view: ViewId, name: &str, args: &Value) -> bool {
+        self.hosts().iter().any(|h| h.run_text(self, view, name, args))
+    }
+
+    pub(crate) fn plugins_run(
+        &mut self,
+        window: Option<WindowId>,
+        _view: Option<ViewId>,
+        name: &str,
+        args: &Value,
+    ) -> bool {
+        self.hosts().iter().any(|h| h.run_window(self, window, name, args))
+    }
+
+    pub(crate) fn plugins_context(&mut self, view: ViewId, c: &Condition) -> Option<bool> {
+        self.hosts().iter().find_map(|h| h.query_context(self, view, c))
+    }
+}

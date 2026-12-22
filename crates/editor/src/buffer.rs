@@ -1,0 +1,432 @@
+//! Text with its file, history and highlighting.
+
+use crate::highlight::Highlighter;
+use crate::region::{Region, Selection};
+use remex_config::{Map, Value};
+use remex_syntax::{ScopeStack, SyntaxSet};
+use remex_text::source::Stamp;
+use remex_text::{Encoding, FileSource, LineEnding, Metrics, Rope};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BufferId(pub u64);
+
+/// Edits made at once. Ranges refer to the text before all of them, are in
+/// order and do not overlap.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Batch {
+    pub edits: Vec<BatchEdit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BatchEdit {
+    pub start: usize,
+    pub old_end: usize,
+    /// Start in the text after the batch.
+    pub new_start: usize,
+    pub new_end: usize,
+    /// Line of the start after the batch, and line breaks removed and added.
+    pub line: usize,
+    pub removed: usize,
+    pub added: usize,
+}
+
+impl Batch {
+    /// Moves a position across all edits.
+    pub fn map(&self, pos: usize, after: bool) -> usize {
+        // Edits before the position; one that starts there is not among them.
+        let i = self.edits.partition_point(|e| e.start < pos || (e.start == pos && after));
+        let Some(e) = i.checked_sub(1).and_then(|i| self.edits.get(i)) else { return pos };
+        if pos >= e.old_end {
+            pos - e.old_end + e.new_end
+        } else if after {
+            e.new_end
+        } else {
+            e.new_start
+        }
+    }
+
+    pub fn map_region(&self, r: &Region) -> Region {
+        if r.is_empty() {
+            return Region::caret(self.map(r.b, true));
+        }
+        let start = self.map(r.begin(), true);
+        r.with_range(start..self.map(r.end(), false).max(start))
+    }
+
+    pub fn inverse(&self) -> Batch {
+        let mut shift = 0isize;
+        let edits = self.edits.iter().map(|e| {
+            let line = (e.line as isize - shift) as usize;
+            shift += e.added as isize - e.removed as isize;
+            BatchEdit {
+                start: e.new_start,
+                old_end: e.new_end,
+                new_start: e.start,
+                new_end: e.old_end,
+                line,
+                removed: e.added,
+                added: e.removed,
+            }
+        });
+        Batch { edits: edits.collect() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.edits.is_empty()
+    }
+}
+
+/// One entry of the undo history.
+#[derive(Clone)]
+pub struct Step {
+    before: Rope,
+    after: Rope,
+    batches: Vec<Batch>,
+    pub sel_before: Selection,
+    pub sel_after: Selection,
+    revisions: (u64, u64),
+    pub command: String,
+    pub args: Value,
+    pub repeat: usize,
+}
+
+struct Group {
+    depth: usize,
+    before: Rope,
+    revision: u64,
+    batches: Vec<Batch>,
+    selection: Selection,
+    command: String,
+    args: Value,
+}
+
+/// State of a file that stays on disk while it is edited.
+pub struct Huge {
+    pub source: Arc<FileSource>,
+    pub index: HashMap<usize, Metrics>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub struct Buffer {
+    pub id: BufferId,
+    pub rope: Rope,
+    pub file: Option<PathBuf>,
+    pub name: String,
+    /// File state the text was read from or written to.
+    pub stamp: Option<Stamp>,
+    pub encoding: Encoding,
+    pub line_ending: LineEnding,
+    pub highlighter: Highlighter,
+    pub scratch: bool,
+    pub read_only: bool,
+    pub huge: Option<Huge>,
+    /// Settings that come from the syntax and the project.
+    pub settings: Arc<Map>,
+    pub change_count: u64,
+    /// Text to compare with for the modification marks in the gutter.
+    pub reference: Option<Rope>,
+    revision: u64,
+    next_revision: u64,
+    saved: u64,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    group: Option<Group>,
+    /// Typing goes into the same step until this is cleared.
+    mergeable: bool,
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        if let Some(h) = &self.huge {
+            h.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Buffer {
+    pub fn new(id: BufferId, highlighter: Highlighter) -> Buffer {
+        Buffer {
+            id,
+            rope: Rope::new(),
+            file: None,
+            name: String::new(),
+            stamp: None,
+            encoding: Encoding::Utf8,
+            line_ending: LineEnding::Unix,
+            highlighter,
+            scratch: false,
+            read_only: false,
+            huge: None,
+            settings: Arc::default(),
+            change_count: 0,
+            reference: None,
+            revision: 0,
+            next_revision: 1,
+            saved: 0,
+            undo: vec![],
+            redo: vec![],
+            group: None,
+            mergeable: false,
+        }
+    }
+
+    pub fn syntax(&self) -> &str {
+        &self.highlighter.syntax
+    }
+
+    pub fn set_syntax(&mut self, set: Arc<SyntaxSet>, meta: Arc<crate::metadata::Metadata>, path: &str) {
+        self.highlighter = Highlighter::new(set, meta, path, &self.rope);
+    }
+
+    /// Replaces the text without a trace in the history.
+    pub fn load(&mut self, rope: Rope) {
+        self.rope = rope;
+        self.undo.clear();
+        self.redo.clear();
+        self.change_count += 1;
+        self.revision = self.next_revision;
+        self.next_revision += 1;
+        self.saved = self.revision;
+        self.highlighter.reset(&self.rope);
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.revision != self.saved
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved = self.revision;
+        self.mergeable = false;
+    }
+
+    /// Makes the buffer count as modified, whatever its text.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = u64::MAX;
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Replaces ranges given in ascending order.
+    pub fn apply(&mut self, changes: &[(Range<usize>, Vec<u8>)]) -> Batch {
+        let mut batch = Batch { edits: Vec::with_capacity(changes.len()) };
+        let len = self.rope.len();
+        let (mut shift, mut line_shift, mut floor) = (0isize, 0isize, 0);
+        for (range, text) in changes {
+            let start = range.start.clamp(floor, len);
+            let old_end = range.end.clamp(start, len);
+            floor = old_end;
+            let first = self.rope.byte_to_line(start);
+            let removed = if old_end > start { self.rope.byte_to_line(old_end) - first } else { 0 };
+            let added = remex_text::metrics::count_newlines(text);
+            let new_start = (start as isize + shift) as usize;
+            batch.edits.push(BatchEdit {
+                start,
+                old_end,
+                new_start,
+                new_end: new_start + text.len(),
+                line: (first as isize + line_shift) as usize,
+                removed,
+                added,
+            });
+            shift += text.len() as isize - (old_end - start) as isize;
+            line_shift += added as isize - removed as isize;
+        }
+        for (e, (_, text)) in batch.edits.iter().zip(changes) {
+            // Going forward, everything before is final already.
+            let old_end = e.new_start + (e.old_end - e.start);
+            self.rope.replace(e.new_start..old_end, text);
+            self.highlighter.edited(e.line, e.removed, e.added);
+        }
+        self.touched(&batch);
+        batch
+    }
+
+    fn touched(&mut self, batch: &Batch) {
+        self.change_count += 1;
+        self.revision = self.next_revision;
+        self.next_revision += 1;
+        if let Some(g) = &mut self.group {
+            g.batches.push(batch.clone());
+        }
+    }
+
+    /// Starts collecting edits for one undo step. Calls may be nested.
+    pub fn begin(&mut self, command: &str, args: &Value, selection: &Selection) {
+        match &mut self.group {
+            Some(g) => g.depth += 1,
+            None => {
+                self.group = Some(Group {
+                    depth: 1,
+                    before: self.rope.clone(),
+                    revision: self.revision,
+                    batches: vec![],
+                    selection: selection.clone(),
+                    command: command.to_owned(),
+                    args: args.clone(),
+                });
+            }
+        }
+    }
+
+    pub fn end(&mut self, selection: &Selection) {
+        let Some(g) = &mut self.group else { return };
+        g.depth -= 1;
+        if g.depth > 0 {
+            return;
+        }
+        let g = self.group.take().expect("checked above");
+        if g.batches.is_empty() {
+            // Any other command, such as a cursor movement, ends typing.
+            self.mergeable &= matches!(g.command.as_str(), "" | "auto_complete" | "hide_auto_complete");
+            return;
+        }
+        self.redo.clear();
+        let revisions = (g.revision, self.revision);
+        if self.mergeable
+            && let Some(last) = self.undo.last_mut()
+            && last.command == g.command
+            && last.revisions.1 == g.revision
+            && last.sel_after == g.selection
+            && continues(&last.command, &last.args, &g.args)
+        {
+            last.after = self.rope.clone();
+            last.batches.extend(g.batches);
+            last.sel_after = selection.clone();
+            last.revisions.1 = revisions.1;
+            last.args = g.args;
+            last.repeat += 1;
+            return;
+        }
+        self.mergeable = matches!(g.command.as_str(), "insert" | "left_delete" | "right_delete");
+        self.undo.push(Step {
+            before: g.before,
+            after: self.rope.clone(),
+            batches: g.batches,
+            sel_before: g.selection,
+            sel_after: selection.clone(),
+            revisions,
+            command: g.command,
+            args: g.args,
+            repeat: 1,
+        });
+    }
+
+    /// Undoes the last step. The batches describe what changed, in order.
+    pub fn undo(&mut self) -> Option<(Vec<Batch>, Selection)> {
+        let step = self.undo.pop()?;
+        let batches: Vec<Batch> = step.batches.iter().rev().map(Batch::inverse).collect();
+        self.restore(step.before.clone(), &batches, step.revisions.0);
+        let selection = step.sel_before.clone();
+        self.redo.push(step);
+        Some((batches, selection))
+    }
+
+    pub fn redo(&mut self) -> Option<(Vec<Batch>, Selection)> {
+        let step = self.redo.pop()?;
+        let batches = step.batches.clone();
+        self.restore(step.after.clone(), &batches, step.revisions.1);
+        let selection = step.sel_after.clone();
+        self.undo.push(step);
+        Some((batches, selection))
+    }
+
+    fn restore(&mut self, rope: Rope, batches: &[Batch], revision: u64) {
+        self.rope = rope;
+        self.apply_index();
+        for e in batches.iter().flat_map(|b| &b.edits) {
+            self.highlighter.edited(e.line, e.removed, e.added);
+        }
+        self.change_count += 1;
+        self.revision = revision;
+        self.mergeable = false;
+    }
+
+    /// Fills in the real line counts of a file that stays on disk.
+    pub fn apply_index(&mut self) {
+        if let Some(h) = &self.huge
+            && !self.rope.is_indexed()
+        {
+            self.rope.apply_index(&h.index);
+        }
+    }
+
+    pub fn last_command(&self) -> Option<&Step> {
+        self.undo.last()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Scopes at a position. Parses what is missing if that is quick.
+    pub fn scope_at(&mut self, at: usize) -> ScopeStack {
+        let line = self.rope.byte_to_line(at);
+        self.highlighter.advance(&self.rope, line, Duration::from_millis(50));
+        let col = at - self.rope.line_start(at);
+        let Some((spans, i)) = self.highlighter.spans(&self.rope, line) else {
+            return self.highlighter.root_scope();
+        };
+        let line = &spans[i];
+        let found = line.iter().find(|s| s.end as usize > col).or(line.last());
+        found.map_or_else(|| self.highlighter.root_scope(), |s| s.scopes)
+    }
+
+    /// Runs of equal scopes in a range, as end positions with their scopes.
+    pub fn scopes_in(&mut self, range: Range<usize>) -> Vec<(usize, ScopeStack)> {
+        let (first, last) = (self.rope.byte_to_line(range.start), self.rope.byte_to_line(range.end));
+        self.highlighter.advance(&self.rope, last, Duration::from_secs(5));
+        let mut out: Vec<(usize, ScopeStack)> = Vec::new();
+        for line in first..=last {
+            let start = self.rope.line_to_byte(line);
+            let Some((spans, i)) = self.highlighter.spans(&self.rope, line) else { continue };
+            for s in spans[i].iter() {
+                let end = start + s.end as usize;
+                if end <= range.start {
+                    continue;
+                }
+                match out.last_mut() {
+                    Some(last) if last.1 == s.scopes => last.0 = end,
+                    _ => out.push((end, s.scopes)),
+                }
+                if end >= range.end {
+                    break;
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push((range.end, self.highlighter.root_scope()));
+        }
+        out
+    }
+
+    pub fn display_name(&self) -> String {
+        match &self.file {
+            Some(f) => f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// Whether typing goes on in the undo step before. A new word starts a new
+/// step.
+fn continues(command: &str, before: &Value, now: &Value) -> bool {
+    if command != "insert" {
+        return before == now;
+    }
+    let text = |v: &Value| v.str("characters").unwrap_or("").to_owned();
+    let (a, b) = (text(before), text(now));
+    let word = |s: &str| s.chars().next_back().is_some_and(|c| !c.is_whitespace());
+    !b.contains('\n') && !a.contains('\n') && !(word(&b) && !word(&a))
+}

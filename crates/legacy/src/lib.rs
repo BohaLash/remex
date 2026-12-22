@@ -29,6 +29,8 @@ const FILES: &[(&str, &str)] = &[
     ("sublime.py", include_str!("../python/sublime.py")),
     ("sublime_plugin.py", include_str!("../python/sublime_plugin.py")),
     ("sublime_api.py", include_str!("../python/sublime_api.py")),
+    ("sublime_types.py", include_str!("../python/sublime_types.py")),
+    ("libraries/certifi.py", include_str!("../python/libraries/certifi.py")),
     ("fallback/package_control/__init__.py", include_str!("../python/fallback/package_control/__init__.py")),
     ("fallback/package_control/events.py", include_str!("../python/fallback/package_control/events.py")),
     ("Default/__init__.py", include_str!("../python/Default/__init__.py")),
@@ -38,6 +40,7 @@ const FILES: &[(&str, &str)] = &[
     ("Default/open_context_url.py", include_str!("../python/Default/open_context_url.py")),
     ("Default/paste_from_history.py", include_str!("../python/Default/paste_from_history.py")),
     ("Default/send2trash.py", include_str!("../python/Default/send2trash.py")),
+    ("Default/side_bar.py", include_str!("../python/Default/side_bar.py")),
     ("Default/sort.py", include_str!("../python/Default/sort.py")),
 ];
 
@@ -218,7 +221,7 @@ impl Host {
 
     fn launch(&self, app: &App, python: &Path) -> std::io::Result<()> {
         let folder = install::folder(app).join("host");
-        for part in ["Default", "fallback/package_control"] {
+        for part in ["Default", "fallback/package_control", "libraries"] {
             std::fs::create_dir_all(folder.join(part))?;
         }
         for (name, text) in FILES {
@@ -443,10 +446,8 @@ impl Host {
             Some("completions") => {
                 let request = get(1).as_i64().unwrap_or(0) as u64;
                 let items: Vec<_> = get(2).items().iter().filter_map(complete::from_value).collect();
-                let exclusive = get(3).truthy();
-                if !items.is_empty() || exclusive {
-                    complete::add(app, request, items, exclusive);
-                }
+                let wishes = complete::Wishes::from_flags(get(3).as_i64().unwrap_or(0));
+                complete::add(app, request, items, wishes);
             }
             _ => {}
         }

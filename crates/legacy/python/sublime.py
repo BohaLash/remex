@@ -793,12 +793,12 @@ class CompletionItem:
         return isinstance(other, CompletionItem) and all(getattr(self, s) == getattr(other, s) for s in self.__slots__)
 
     def to_json(self):
-        plain = self.completion_format != COMPLETION_FORMAT_SNIPPET
         return {
             "trigger": self.trigger,
             "contents": self.completion or self.trigger,
             "annotation": self.annotation,
-            "completion_format": "text" if plain else "snippet",
+            "completion_format": ("text", "snippet", "command")[self.completion_format],
+            "keep_prefix": bool(self.flags & COMPLETION_FLAG_KEEP_PREFIX),
             "kind": self.kind[0],
             "details": self.details,
         }
@@ -820,14 +820,7 @@ class CompletionList:
 
 
 def send_completions(request, items, flags):
-    out = []
-    for c in items or ():
-        # Commands cannot be run by a completion.
-        if isinstance(c, CompletionItem) and c.completion_format == COMPLETION_FORMAT_COMMAND:
-            continue
-        out.append(c)
-    exclusive = bool(flags & INHIBIT_WORD_COMPLETIONS) and bool(out)
-    _host.send(["x", "completions", request, out, exclusive])
+    _host.send(["x", "completions", request, list(items or ()), int(flags)])
 
 
 class ListInputItem:

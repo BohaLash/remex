@@ -1040,11 +1040,28 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "score_selector" => score(app.buffer_mut(v).scope_at(at(0)), a.str(1)?),
         "style_for_scope" => {
             let scheme = app.prefs.scheme(&app.view(v).settings);
-            let s = scheme.style(ScopeStack::parse(a.str(0)?));
-            map! {
-                "foreground" => hex(s.fg), "background" => s.bg.map(hex), "bold" => s.bold, "italic" => s.italic
+            let scopes = ScopeStack::parse(a.str(0)?);
+            let s = scheme.style(scopes);
+            let (file, line, column) = scheme.source(scopes).unwrap_or(("", -1, -1));
+            let mut style = map! {
+                "foreground" => hex(s.fg), "bold" => s.bold, "italic" => s.italic,
+                "source_file" => file, "source_line" => line, "source_column" => column
+            };
+            // These are only there if the scheme has them.
+            if let Some(bg) = s.bg {
+                style.insert("background", hex(bg));
             }
-            .into()
+            for (name, is) in [
+                ("glow", s.glow),
+                ("underline", s.underline),
+                ("stippled_underline", s.stippled),
+                ("squiggly_underline", s.squiggly),
+            ] {
+                if is {
+                    style.insert(name, true);
+                }
+            }
+            style.into()
         }
         "extract_scope" => {
             let at = at(0);

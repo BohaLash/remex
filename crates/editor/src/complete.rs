@@ -17,9 +17,34 @@ pub struct Completion {
     /// Inserted as a snippet unless `plain`.
     pub contents: String,
     pub plain: bool,
+    /// `contents` is a command with its arguments, which does the rest.
+    pub command: bool,
+    /// The command wants the word to stay as it was when the plugin was asked.
+    pub keep_prefix: bool,
     pub annotation: String,
     pub details: String,
     pub kind: Kind,
+}
+
+/// What a plugin wants for the list, besides its own items.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wishes {
+    /// No words of the text.
+    pub no_words: bool,
+    /// No snippets, and nothing from completion files.
+    pub no_files: bool,
+    /// To be asked again as the user types.
+    pub dynamic: bool,
+    /// Its items are in the right order already.
+    pub ordered: bool,
+}
+
+impl Wishes {
+    /// Reads the flags of the API of Sublime Text.
+    pub fn from_flags(flags: i64) -> Wishes {
+        let has = |bit: i64| flags & bit != 0;
+        Wishes { no_words: has(8), no_files: has(16), dynamic: has(32), ordered: has(128) }
+    }
 }
 
 /// A source with the scopes it is for.
@@ -45,15 +70,27 @@ pub struct Shown {
 pub struct Completions {
     sources: Option<Rc<Static>>,
     view: Option<ViewId>,
-    all: Vec<Completion>,
+    /// Items of plugins, and whether they stay in their order.
+    given: Vec<(Completion, bool)>,
+    /// Snippets and items of files.
+    files: Vec<Completion>,
+    words: Vec<Completion>,
     pub shown: Vec<Shown>,
     pub selected: usize,
     /// Start of the word being completed at the first cursor.
     pub start: usize,
     /// Tells answers of plugins to old questions apart.
     request: u64,
-    /// Opened by typing rather than by a command.
-    automatic: bool,
+    /// Plugins are asked again as the user types.
+    dynamic: bool,
+    /// How long the word was at the last question, and at the one that `given`
+    /// answers.
+    asked: usize,
+    answered: usize,
+    /// `given` answers an older question, and goes once there is an answer.
+    stale: bool,
+    /// A command completes the text right now.
+    committing: bool,
 }
 
 impl Completions {
@@ -67,7 +104,10 @@ impl Completions {
 
     pub fn hide(&mut self) {
         self.view = None;
-        self.all.clear();
+        self.given.clear();
+        self.files.clear();
+        self.words.clear();
+        self.dynamic = false;
         self.shown.clear();
     }
 
@@ -90,10 +130,9 @@ fn load(app: &App) -> Static {
             items: vec![Completion {
                 trigger: s.trigger,
                 contents: s.content,
-                plain: false,
                 annotation: label,
-                details: String::new(),
                 kind: Kind::Snippet,
+                ..Completion::default()
             }],
         });
     }
@@ -135,8 +174,10 @@ pub fn from_value(v: &Value) -> Option<Completion> {
         trigger: trigger.into(),
         contents: v.str("contents").unwrap_or(trigger).into(),
         plain: v.str("completion_format") == Some("text"),
+        command: v.str("completion_format") == Some("command"),
+        keep_prefix: v.bool("keep_prefix").unwrap_or(false),
         annotation: v.str("annotation").unwrap_or(note).into(),
-        details: strip_tags(v.str("details").unwrap_or("")),
+        details: strip_tags(&without_commands(v.str("details").unwrap_or(""))),
         kind,
     })
 }
@@ -179,6 +220,12 @@ fn kind_named(name: &str) -> Kind {
         "snippet" => Kind::Snippet,
         _ => Kind::Ambiguous,
     }
+}
+
+/// Drops links that run a command, as the details are not clickable.
+fn without_commands(details: &str) -> String {
+    let is_link = |part: &&str| !(part.starts_with("<a href='subl:") && part.ends_with("</a>"));
+    details.split(" | ").filter(is_link).collect::<Vec<_>>().join(" | ")
 }
 
 /// Details may contain a little markup.
@@ -295,7 +342,7 @@ pub fn command(app: &mut App, v: ViewId, args: &Value) {
         if snippet_at_cursor(app, v).is_some() {
             return expand_snippet(app, v);
         }
-        open(app, v, false);
+        open(app, v);
         if app.completions.shown.is_empty() {
             app.completions.hide();
             if let Some(d) = default {
@@ -306,7 +353,7 @@ pub fn command(app: &mut App, v: ViewId, args: &Value) {
         }
         return;
     }
-    open(app, v, false);
+    open(app, v);
 }
 
 fn insert_text(app: &mut App, v: ViewId, text: &str) {
@@ -315,7 +362,7 @@ fn insert_text(app: &mut App, v: ViewId, text: &str) {
     crate::cmd_text::run(app, v, "insert", &Value::Object(args));
 }
 
-fn open(app: &mut App, v: ViewId, automatic: bool) {
+fn open(app: &mut App, v: ViewId) {
     let rope = app.rope(v);
     let view = app.view(v);
     let at = view.selection.first().b;
@@ -323,39 +370,55 @@ fn open(app: &mut App, v: ViewId, automatic: bool) {
     let prefix = rope.text(word.clone());
     let scopes = app.buffer_mut(v).scope_at(at);
     let sources = sources(app);
-    let mut all = Vec::new();
+    let mut files = Vec::new();
     let matching = |list: &[Source], all: &mut Vec<Completion>| {
         for s in list.iter().filter(|s| s.selector.matches(scopes)) {
             all.extend(s.items.iter().cloned());
         }
     };
     if app.view(v).settings.bool("auto_complete_include_snippets", true) {
-        matching(&sources.snippets, &mut all);
+        matching(&sources.snippets, &mut files);
     }
-    matching(&sources.files, &mut all);
-    all.extend(words(app, v, &prefix, at));
-    let request = app.next_id();
-    app.completions.request = request;
-    app.completions.view = Some(v);
-    app.completions.start = word.start;
-    app.completions.automatic = automatic;
-    app.completions.all = all;
-    let points: Vec<usize> = app.view(v).selection.iter().map(|r| r.b).collect();
-    for h in app.plugins.hosts.clone() {
-        h.completions(app, v, &prefix, &points, request);
-    }
+    matching(&sources.files, &mut files);
+    let words = words(app, v, &prefix, at);
+    let c = &mut app.completions;
+    c.hide();
+    (c.view, c.start, c.files, c.words) = (Some(v), word.start, files, words);
+    ask(app, v, &prefix);
     filter(app);
 }
 
+/// Asks plugins, which may answer later.
+fn ask(app: &mut App, v: ViewId, prefix: &str) {
+    let request = app.next_id();
+    app.completions.request = request;
+    app.completions.stale = true;
+    app.completions.asked = prefix.len();
+    let points: Vec<usize> = app.view(v).selection.iter().map(|r| r.b).collect();
+    for h in app.plugins.hosts.clone() {
+        h.completions(app, v, prefix, &points, request);
+    }
+}
+
 /// Completions of a plugin, which may come late.
-pub fn add(app: &mut App, request: u64, items: Vec<Completion>, exclusive: bool) {
+pub fn add(app: &mut App, request: u64, items: Vec<Completion>, wishes: Wishes) {
     if app.completions.request != request || app.completions.view.is_none() {
         return;
     }
-    if exclusive {
-        app.completions.all.clear();
+    let c = &mut app.completions;
+    if std::mem::take(&mut c.stale) {
+        c.given.clear();
+        c.dynamic = false;
+        c.answered = c.asked;
     }
-    app.completions.all.splice(0..0, items);
+    if wishes.no_words {
+        c.words.clear();
+    }
+    if wishes.no_files {
+        c.files.clear();
+    }
+    c.dynamic |= wishes.dynamic;
+    c.given.splice(0..0, items.into_iter().map(|i| (i, wishes.ordered)));
     filter(app);
     app.redraw = true;
 }
@@ -374,10 +437,15 @@ fn filter(app: &mut App) {
     let c = &mut app.completions;
     let mut seen = HashSet::new();
     let mut shown: Vec<(i32, Shown)> = Vec::new();
-    for (i, item) in c.all.iter().enumerate() {
+    let others = c.files.iter().chain(&c.words).map(|i| (i, false));
+    for (i, (item, ordered)) in c.given.iter().map(|(i, o)| (i, *o)).chain(others).enumerate() {
         let Some(found) = fuzzy.find(&item.trigger) else { continue };
         if item.trigger == prefix && item.contents == prefix || !seen.insert((&item.trigger, &item.contents))
         {
+            continue;
+        }
+        if ordered {
+            shown.push((i32::MAX - i as i32, Shown { item: item.clone(), at: found.at }));
             continue;
         }
         let exact = item.trigger.starts_with(&prefix);
@@ -394,15 +462,24 @@ fn filter(app: &mut App) {
 pub fn commit(app: &mut App, v: ViewId) {
     let c = &mut app.completions;
     let Some(item) = c.shown.get(c.selected).map(|s| s.item.clone()) else { return };
-    let start = c.start;
+    let (start, answered) = (c.start, c.answered);
     c.hide();
     let rope = app.rope(v);
     let n = app.view(v).selection.first().b.saturating_sub(start);
     let typed = rope.bytes(start..start + n);
-    let ranges = (app.view(v).selection.iter())
+    let ranges: Vec<std::ops::Range<usize>> = (app.view(v).selection.iter())
         .map(|r| if r.b >= n && rope.bytes(r.b - n..r.b) == typed { r.b - n..r.b } else { r.range() })
         .collect();
-    if item.plain {
+    if item.command {
+        let (name, args) = item.contents.split_once(' ').unwrap_or((&item.contents, "null"));
+        let args = remex_config::json::parse(args).unwrap_or_default();
+        let kept = if item.keep_prefix { answered.min(n) } else { 0 };
+        let typed = ranges.into_iter().filter(|r| r.len() > kept).map(|r| (r.start + kept..r.end, vec![]));
+        app.edit(v, &typed.collect::<Vec<_>>());
+        app.completions.committing = true;
+        app.run_in(app.window_of(v), Some(v), name, &args);
+        app.completions.committing = false;
+    } else if item.plain {
         let escaped = item.contents.replace('\\', "\\\\").replace('$', "\\$");
         crate::cmd_snippet::insert(app, v, &escaped, ranges, &HashMap::new());
     } else {
@@ -421,7 +498,8 @@ pub fn select(app: &mut App, by: isize) {
 /// Opens, updates or closes the list after a command.
 pub fn after_command(app: &mut App, v: ViewId, name: &str, modified: bool) {
     let visible = app.completions.is_visible(v);
-    if matches!(name, "auto_complete" | "commit_completion" | "expand_snippet") {
+    if matches!(name, "auto_complete" | "commit_completion" | "expand_snippet") || app.completions.committing
+    {
         return;
     }
     let at = app.view(v).selection.first().b;
@@ -434,6 +512,10 @@ pub fn after_command(app: &mut App, v: ViewId, name: &str, modified: bool) {
             && !word.is_empty()
         {
             filter(app);
+            if app.completions.dynamic {
+                let prefix = rope.text(word);
+                ask(app, v, &prefix);
+            }
         } else {
             app.completions.hide();
         }
@@ -463,7 +545,7 @@ pub fn after_command(app: &mut App, v: ViewId, name: &str, modified: bool) {
                 && app.buffer(v).change_count == count
                 && app.focused_view() == Some(v)
             {
-                open(app, v, true);
+                open(app, v);
                 app.redraw = true;
             }
         });

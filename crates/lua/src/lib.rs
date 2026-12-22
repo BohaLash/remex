@@ -283,9 +283,8 @@ impl PluginHost for Host {
         let Some((items, exclusive)) = found else { return };
         let items: Vec<_> =
             from_lua(&items, 0).unwrap_or_default().items().iter().filter_map(complete::from_value).collect();
-        if !items.is_empty() || exclusive {
-            complete::add(app, request, items, exclusive);
-        }
+        let wishes = complete::Wishes { no_words: exclusive, no_files: exclusive, ..Default::default() };
+        complete::add(app, request, items, wishes);
     }
 
     fn is_enabled(&self, app: &mut App, view: Option<ViewId>, name: &str, args: &Value) -> Option<bool> {

@@ -180,3 +180,10 @@ fn settings_layers() {
     s.erase("a");
     assert_eq!(s.int("a", 0), 2);
 }
+
+#[test]
+fn places_in_a_list_count_from_0() {
+    let text = "{\n\t\"a\": [1],\n\t// [\n\t\"rules\": [\n\t\t{\"x\": 1, \"y\": \"é\"},\n\t\t{\"x\": 2}, {\"y\": 3},\n\t],\n}";
+    let places = crate::json::places_in_list(text, "rules", "y").unwrap();
+    assert_eq!(places, [Some((4, 16)), None, Some((5, 18))]);
+}

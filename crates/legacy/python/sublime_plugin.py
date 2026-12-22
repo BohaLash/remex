@@ -229,7 +229,9 @@ def reload_plugin(name, tell=True):
 
 def register(c, classes):
     if issubclass(c, Command):
-        name = Command.name(c.__new__(c)) if c.name is Command.name else c.__new__(c).name()
+        # An object that was not made properly could complain when it goes.
+        plain = c.name is Command.name
+        name = command_name(c.__name__, "_command") if plain else c.__new__(c).name()
         if issubclass(c, TextCommand):
             text_commands[name] = c
         elif issubclass(c, WindowCommand):
@@ -405,9 +407,8 @@ def attach_changes(view):
     known = text_change_listeners.setdefault(buffer.id(), [])
     for c in text_change_classes:
         if not any(type(x) is c for x in known) and c.is_applicable(buffer):
-            x = c()
-            x.buffer = buffer
-            known.append(x)
+            # Plugins have their own `attach`, to know about it.
+            c().attach(buffer)
 
 
 def each_listener(event, view):

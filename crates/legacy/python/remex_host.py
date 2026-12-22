@@ -358,6 +358,8 @@ def main():
     # Plugins count on some names of Package Control, which may not be there.
     if not PackageFinder().find_spec("Package Control"):
         sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fallback"))
+    # Libraries that plugins expect to be there, unless a package brought them.
+    sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libraries"))
     sys.path_hooks.insert(0, ArchiveFinder)
     sys.meta_path.append(PackageFinder())
     be_older()

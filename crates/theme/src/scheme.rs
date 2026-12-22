@@ -1,7 +1,7 @@
 //! Color schemes: which style a scope gets.
 
 use crate::color::{Color, Vars};
-use remex_config::{Map, Packages, Value};
+use remex_config::{Map, Packages, Value, json};
 use remex_syntax::{ScopeStack, Selector};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,6 +31,8 @@ struct Rule {
     adjust: Option<String>,
     selection_fg: Option<Color>,
     font_style: Option<String>,
+    /// The file, line and column of its foreground.
+    source: Option<Value>,
 }
 
 pub struct ColorScheme {
@@ -87,7 +89,7 @@ impl ColorScheme {
             let value = if path.ends_with(".tmTheme") {
                 text.and_then(|t| remex_config::plist::parse(&t)).map(|v| convert(&v))
             } else {
-                text.and_then(|t| remex_config::json::parse(&t).ok())
+                text.and_then(|t| Some(with_places(json::parse(&t).ok()?, &t, &path)))
             };
             let Some(Value::Object(mut map)) = value else { continue };
             if let Some(base) = map.get("extends").and_then(Value::as_str).map(str::to_owned)
@@ -133,6 +135,7 @@ impl ColorScheme {
                     adjust: r.str("foreground_adjust").map(str::to_owned),
                     selection_fg: color(r, "selection_foreground"),
                     font_style: r.str("font_style").map(str::to_owned),
+                    source: r.get(SOURCE).cloned(),
                 })
             })
             .collect();
@@ -223,6 +226,19 @@ impl ColorScheme {
         style
     }
 
+    /// The file, line and column that the foreground of a scope comes from.
+    pub fn source(&self, scopes: ScopeStack) -> Option<(&str, i64, i64)> {
+        let mut best = None;
+        for rule in self.rules.iter().filter(|r| r.fg.is_some() || !r.hashed.is_empty()) {
+            let Some(score) = rule.selector.score(scopes) else { continue };
+            if best.is_none_or(|(s, _)| score >= s) {
+                best = Some((score, rule));
+            }
+        }
+        let place = best?.1.source.as_ref()?.items();
+        Some((place.first()?.as_str()?, place.get(1)?.as_i64()?, place.get(2)?.as_i64()?))
+    }
+
     fn compute(&self, scopes: ScopeStack) -> Style {
         let mut style = Style { fg: self.foreground(), ..Style::default() };
         let mut best = [f64::NEG_INFINITY; 5];
@@ -264,6 +280,25 @@ impl ColorScheme {
         }
         style
     }
+}
+
+/// Key in a rule for where its foreground was written.
+const SOURCE: &str = "source of the rule";
+
+/// Notes in each rule where it was written, as rules of many files are merged.
+fn with_places(mut scheme: Value, text: &str, path: &str) -> Value {
+    if let Value::Object(map) = &mut scheme
+        && let Some(Value::Array(rules)) = map.get_mut("rules")
+        && let Ok(places) = json::places_in_list(text, "rules", "foreground")
+    {
+        for (rule, place) in rules.iter_mut().zip(places) {
+            if let (Value::Object(rule), Some((line, column))) = (rule, place) {
+                let place = vec![path.into(), (line as i64).into(), (column as i64).into()];
+                rule.insert(SOURCE, Value::Array(place));
+            }
+        }
+    }
+    scheme
 }
 
 /// Variables and globals are replaced by key, rules are added at the end.

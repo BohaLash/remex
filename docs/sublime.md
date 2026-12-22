@@ -57,7 +57,16 @@ missing or different:
   `workspace_file_name` do nothing or give an empty answer.
 - All plugins run in Python 3.8. What Python 3.3 had and 3.8 has not is added
   for old plugins, as far as the ones below needed it.
+  Packages that need a newer Python, such as LSP-copilot, do not load yet.
 - Plugins with programs of their own for Windows only do not work elsewhere.
+
+## Language servers
+
+[LSP](https://github.com/sublimelsp/LSP) is not in the list below, which counts
+all installations ever. Version 2.16 was tried with `clangd` on a C file:
+errors, completions, hover, going to a definition and formatting work.
+LSP-json, LSP-pyright and LSP-typescript load, but were not tried with their
+servers, which they download themselves.
 
 ## The 100 most popular packages
 

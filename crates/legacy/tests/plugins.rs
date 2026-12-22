@@ -165,6 +165,118 @@ class Changes(sublime_plugin.TextChangeListener):
     assert_eq!(l.t.app.text(v), "he<");
 }
 
+/// What the language server package needs, among others.
+#[test]
+fn listeners_and_libraries_of_others() {
+    let Some(mut l) = with(
+        "py-libraries",
+        r##"
+import os, certifi, sublime, sublime_plugin
+from Default.exec import AsyncProcess, ProcessListener
+from Default.side_bar import RenamePathCommand
+from sublime_types import Point, Value
+
+class Changes(sublime_plugin.TextChangeListener):
+    known = {}
+    def attach(self, buffer):
+        super().attach(buffer)
+        self.known[buffer.id()] = self
+    def on_text_changed(self, changes):
+        print("changed", [c.str for c in changes], self.is_attached())
+
+class Output(ProcessListener):
+    def on_data(self, proc, data):
+        print("data", data.strip())
+    def on_finished(self, proc):
+        print("finished", proc.exit_code(), proc.poll())
+
+class AskCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        print("attached", self.view.buffer().id() in Changes.known, os.path.isfile(certifi.where()))
+        a, b = self.view.style_for_scope("comment"), self.view.style_for_scope("string")
+        print("places", a["source_line"] > 0, a["source_line"] != b["source_line"], a["source_file"])
+        print("background", "background" in a)
+        AsyncProcess(None, "echo $WHAT; exit 3", {"WHAT": "héllo"}, Output()).start()
+"##,
+    ) else {
+        return;
+    };
+    l.t.open("", "one|");
+    l.t.type_("x");
+    l.until("the change is heard", |l| l.said("'x'] True"));
+    l.run("ask", "null");
+    l.until("the process ends", |l| l.said("finished 3 False"));
+    for text in ["attached True True", "places True True Packages/", "background False", "data héllo"] {
+        assert!(l.said(text), "{text}: {:?}", l.t.app.console);
+    }
+}
+
+/// Completions as a language server gives them: late, in an order of their
+/// own, and with a command that puts them into the text.
+#[test]
+fn completions_with_commands() {
+    let Some(mut l) = with(
+        "py-complete",
+        r#"
+import sublime, sublime_plugin
+
+class PutCommand(sublime_plugin.TextCommand):
+    def run(self, edit, text):
+        self.view.run_command("insert", {"characters": text})
+
+class OnlyOnceCommand(sublime_plugin.ApplicationCommand):
+    def run(self):
+        Late.flags = 0
+
+class Late(sublime_plugin.EventListener):
+    asked, flags = 0, sublime.DYNAMIC_COMPLETIONS
+    def on_query_completions(self, view, prefix, locations):
+        Late.asked += 1
+        print("asked", Late.asked, prefix)
+        found = sublime.CompletionList()
+        def answer():
+            items = [
+                sublime.CompletionItem.command_completion(name, "put", {"text": name.upper()}, details=details)
+                for name, details in (("zebra", ""), ("zeal", "<a href='subl:more'>More</a> | <b>int</b>"))
+            ]
+            items[1].flags = sublime.COMPLETION_FLAG_KEEP_PREFIX
+            found.set_completions(items, sublime.INHIBIT_WORD_COMPLETIONS | sublime.INHIBIT_REORDER | Late.flags)
+        sublime.set_timeout_async(answer, 30)
+        return found
+"#,
+    ) else {
+        return;
+    };
+    let v = l.t.open("", "zealous zoo |");
+    let shown = |l: &Legacy| -> Vec<String> {
+        l.t.app.completions.shown.iter().map(|c| c.item.trigger.clone()).collect()
+    };
+    l.t.type_("z");
+    l.run("auto_complete", "null");
+    l.until("they arrive", |l| shown(l) == ["zebra", "zeal"]);
+    assert_eq!(l.t.app.completions.shown[1].item.details, "int");
+    l.t.type_("e");
+    l.until("it is asked again", |l| l.said("asked 2 ze") && shown(l) == ["zebra", "zeal"]);
+    l.run("commit_completion", "null");
+    l.until("the command ran", |l| l.t.app.text(v) == "zealous zoo ZEBRA");
+    assert!(!l.t.app.completions.is_visible(v));
+    l.t.type_(" z");
+    l.run("auto_complete", "null");
+    l.until("they arrive again", |l| shown(l).len() == 2);
+    l.run("auto_complete_move", r#"{"by": 1}"#);
+    l.run("commit_completion", "null");
+    l.until("the word stays", |l| l.t.app.text(v) == "zealous zoo ZEBRA zZEAL");
+    // Without a second question, what was typed since the first one goes.
+    l.run("only_once", "null");
+    l.t.type_(" z");
+    l.run("auto_complete", "null");
+    l.until("they arrive once more", |l| shown(l).len() == 2);
+    l.t.type_("eal");
+    assert_eq!(shown(&l), ["zeal"]);
+    l.run("commit_completion", "null");
+    l.until("some of the word stays", |l| l.t.app.text(v) == "zealous zoo ZEBRA zZEAL zZEAL");
+}
+
 #[test]
 fn dialogs_settings_and_threads() {
     let Some(mut l) = with(

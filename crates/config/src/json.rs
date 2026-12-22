@@ -114,7 +114,8 @@ impl Parser<'_> {
         Ok(v)
     }
 
-    fn member(&mut self) -> Res<(String, Value)> {
+    /// A key and the colon after it.
+    fn key(&mut self) -> Res<String> {
         if self.peek() != Some(b'"') {
             return Err(self.err("expected a string key"));
         }
@@ -125,7 +126,11 @@ impl Parser<'_> {
         }
         self.pos += 1;
         self.space()?;
-        Ok((key, self.value()?))
+        Ok(key)
+    }
+
+    fn member(&mut self) -> Res<(String, Value)> {
+        Ok((self.key()?, self.value()?))
     }
 
     fn members(&mut self, close: u8, item: &mut dyn FnMut(&mut Self) -> Res<()>) -> Res<()> {
@@ -281,6 +286,50 @@ pub fn to_string_pretty(v: &Value) -> String {
     write(v, Some(0), &mut s);
     s.push('\n');
     s
+}
+
+/// Lines and columns, both from 0, of what the objects in a list have at a
+/// key. The list is at a top-level key.
+pub fn places_in_list(src: &str, list: &str, key: &str) -> Res<Vec<Option<(usize, usize)>>> {
+    let src = src.trim_start_matches('\u{FEFF}');
+    let mut p = Parser { src: src.as_bytes(), pos: 0, depth: 0 };
+    p.space()?;
+    let mut starts = Vec::new();
+    if p.peek() == Some(b'{') {
+        p.members(b'}', &mut |p| {
+            if p.key()? != list || p.peek() != Some(b'[') {
+                return p.value().map(drop);
+            }
+            starts.clear();
+            p.members(b']', &mut |p| {
+                let mut start = None;
+                if p.peek() != Some(b'{') {
+                    p.value()?;
+                } else {
+                    p.members(b'}', &mut |p| {
+                        if p.key()? == key {
+                            start = Some(p.pos);
+                        }
+                        p.value().map(drop)
+                    })?;
+                }
+                starts.push(start);
+                Ok(())
+            })
+        })?;
+    }
+    let (mut line, mut begin, mut at) = (0, 0, 0);
+    let place = |start: Option<usize>| {
+        let start = start?;
+        for i in at..start {
+            if src.as_bytes()[i] == b'\n' {
+                (line, begin) = (line + 1, i + 1);
+            }
+        }
+        at = start;
+        Some((line, start - begin))
+    };
+    Ok(starts.into_iter().map(place).collect())
 }
 
 /// Sets (or with `None` removes) a top-level key in the source text of an

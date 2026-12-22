@@ -25,8 +25,11 @@ pub enum Inst {
         max: u32,
         greed: Greed,
     },
-    /// Continue at `.0`, on failure at `.1`.
-    Split(usize, usize),
+    /// Continue at `.0`, on failure at `.1`. What each of them needs is in
+    /// `needs[.2]`.
+    Split(usize, usize, usize),
+    /// Continue at the first alternative that fits, on failure at the next.
+    Choose(usize),
     Jump(usize),
     Save(usize),
     /// Leaves a loop whose last round matched nothing.
@@ -61,9 +64,69 @@ pub enum Inst {
     Match,
 }
 
+/// Alternatives in their order, and which of them to try before each byte and
+/// at the end of the text.
+#[derive(Clone, Debug)]
+pub struct Choice {
+    targets: Vec<usize>,
+    table: [u8; 257],
+    lists: Vec<Box<[u32]>>,
+}
+
+impl Choice {
+    #[inline]
+    pub fn at(&self, next: Option<&u8>) -> &[u32] {
+        &self.lists[self.table[next.map_or(256, |b| *b as usize)] as usize]
+    }
+}
+
+/// Which second bytes can follow which first ones, both without their upper
+/// three bits. Rules out most attempts to match a list of keywords.
+#[derive(Clone, Copy, Default)]
+pub struct Pairs([u32; 32]);
+
+impl Pairs {
+    #[inline]
+    pub fn after(&self, first: u8) -> u32 {
+        self.0[first as usize & 31]
+    }
+
+    fn add(&mut self, a: ByteSet, b: ByteSet) {
+        let (a, b) = (a.fold(), b.fold());
+        (0..32).filter(|i| a & (1 << i) != 0).for_each(|i| self.0[i] |= b);
+    }
+}
+
+/// What is known about the first two bytes of a match.
+#[derive(Default)]
+struct Start {
+    first: ByteSet,
+    pairs: Pairs,
+    /// Whether empty matches count.
+    empty: bool,
+    /// Steps that may still be taken to find out more.
+    budget: u32,
+}
+
+impl Start {
+    fn add(&mut self, first: ByteSet, second: ByteSet) {
+        self.first.union(&first);
+        self.pairs.add(first, second);
+    }
+
+    /// Characters, and what may come after them.
+    fn add_chars(&mut self, chars: ByteSet, next: ByteSet) {
+        self.add(chars.half(true), next);
+        // Bytes above 127 are followed by the rest of their character.
+        self.add(chars.half(false), ByteSet::ALL);
+    }
+}
+
 struct Compiler {
     prog: Vec<Inst>,
     classes: Vec<Class>,
+    needs: Vec<[Req; 2]>,
+    choices: Vec<Choice>,
     slots: usize,
     groups: usize,
     names: Vec<(String, usize)>,
@@ -76,10 +139,12 @@ fn err(message: &str) -> Error {
     Error { message: message.to_owned(), offset: 0 }
 }
 
-pub fn compile(p: Parsed) -> Result<Regex, Error> {
+pub fn compile(p: Parsed, not_empty: bool) -> Result<Regex, Error> {
     let mut c = Compiler {
         prog: vec![],
         classes: vec![],
+        needs: vec![],
+        choices: vec![],
         slots: p.groups * 2,
         groups: p.groups,
         names: p.names,
@@ -103,16 +168,29 @@ pub fn compile(p: Parsed) -> Result<Regex, Error> {
             *target = c.calls.iter().find(|(g, _)| g == target).unwrap().1;
         }
     }
-    c.possessify();
-    let (first, at_end) = c.first(&p.ast, (ByteSet::ALL, true));
+    let reqs = c.requirements();
+    c.possessify(&reqs);
+    c.fill_choices(&reqs);
+    // `\K` moves the start, and a match before it counts as empty.
+    let moves = c.prog.iter().any(|i| matches!(i, Inst::Keep));
+    let mut start = Start { empty: !not_empty || moves, budget: 400, ..Start::default() };
+    c.starts(0, &reqs, &mut start);
+    let line_start = c.only_at_line_start(0, &mut 100);
+    let (mut first, at_end) = reqs[0];
+    first.intersect(&start.first);
     Ok(Regex {
         prog: c.prog,
         classes: c.classes,
+        needs: c.needs,
+        choices: c.choices,
         groups: p.groups,
         slots: c.slots,
         names: c.names,
         first,
-        at_end,
+        at_end: at_end && start.empty,
+        not_empty,
+        pairs: start.pairs,
+        line_start,
         has_backrefs: c.backrefs,
     })
 }
@@ -157,7 +235,7 @@ fn width(ast: &Ast) -> (u32, Option<u32>) {
 
 /// Constraint on the byte after a position: allowed bytes, and whether the
 /// end of the text is allowed.
-type Req = (ByteSet, bool);
+pub type Req = (ByteSet, bool);
 
 fn either(mut a: Req, b: Req) -> Req {
     a.0.union(&b.0);
@@ -174,56 +252,203 @@ fn first_byte(c: char) -> u8 {
 }
 
 impl Compiler {
-    fn first(&self, ast: &Ast, next: Req) -> Req {
+    /// For each instruction, what has to follow for it and everything after it
+    /// to match.
+    fn requirements(&self) -> Vec<Req> {
+        let loops = self.prog.iter().enumerate().any(|(i, inst)| matches!(inst, Inst::Jump(to) if *to <= i));
+        let mut reqs: Vec<Req> = vec![(ByteSet::default(), false); self.prog.len()];
+        loop {
+            let mut changed = false;
+            for i in (0..self.prog.len()).rev() {
+                let new = self.requirement(i, &reqs);
+                changed |= new != reqs[i];
+                reqs[i] = new;
+            }
+            // Without loops and subroutines everything is known at once.
+            if !changed || !loops && self.calls.is_empty() {
+                return reqs;
+            }
+        }
+    }
+
+    fn requirement(&self, i: usize, reqs: &[Req]) -> Req {
+        let next = || reqs[i + 1];
         let newline = || {
             let mut s = ByteSet::default();
             s.insert(b'\n');
-            s
+            (s, true)
         };
-        match ast {
-            Ast::Empty | Ast::Keep => next,
-            Ast::Char(c, fold) => {
+        match &self.prog[i] {
+            Inst::Bytes(b) => {
+                let mut s = ByteSet::default();
+                s.insert(b[0]);
+                (s, false)
+            }
+            Inst::Fold(c) => {
                 let mut s = ByteSet::default();
                 s.insert(first_byte(*c));
-                if *fold {
-                    fold_variants(*c).for_each(|v| s.insert(first_byte(v)));
-                    if matches!(c, 'k' | 'K' | 's' | 'S') || !c.is_ascii() {
-                        s.insert_non_ascii();
-                    }
+                fold_variants(*c).for_each(|v| s.insert(first_byte(v)));
+                if matches!(c, 'k' | 'K' | 's' | 'S') || !c.is_ascii() {
+                    s.insert_non_ascii();
                 }
                 (s, false)
             }
-            Ast::Set(c) => (c.first_bytes(), false),
-            Ast::Concat(v) => v.iter().rev().fold(next, |next, n| self.first(n, next)),
-            Ast::Alt(v) => v.iter().map(|n| self.first(n, next)).reduce(either).unwrap_or(next),
-            Ast::Repeat { node, min, max, .. } => {
-                if *max == Some(0) {
-                    return next;
-                }
-                let inner = self.first(node, next);
-                if *min == 0 { either(inner, next) } else { inner }
+            Inst::Set(c) => (self.classes[*c].first_bytes(), false),
+            Inst::RepeatSet { max: 0, .. } => next(),
+            Inst::RepeatSet { class, min: 0, .. } => {
+                either((self.classes[*class].first_bytes(), false), next())
             }
-            Ast::Group(_, n) | Ast::Atomic(n) => self.first(n, next),
-            Ast::Look { node, behind: false, negated: false } => {
-                both(self.first(node, (ByteSet::ALL, true)), next)
+            Inst::RepeatSet { class, .. } => (self.classes[*class].first_bytes(), false),
+            Inst::Split(a, b, _) => either(reqs[*a], reqs[*b]),
+            Inst::Choose(c) => {
+                let targets = self.choices[*c].targets.iter();
+                targets.map(|t| reqs[*t]).reduce(either).expect("there are alternatives")
             }
-            Ast::Look { node, behind: false, negated: true } => match &**node {
-                Ast::Set(c) => {
+            Inst::Jump(to) => reqs[*to],
+            Inst::EmptyCheck { exit, .. } => either(next(), reqs[*exit]),
+            Inst::Assert(Assert::LineEnd | Assert::TextEndNl) => both(newline(), next()),
+            Inst::Assert(Assert::TextEnd) => both((ByteSet::default(), true), next()),
+            Inst::Save(_) | Inst::Keep | Inst::Assert(_) => next(),
+            Inst::Ahead { negated: false, end } => both(next(), reqs[*end]),
+            Inst::Ahead { negated: true, end } => match (&self.prog[i + 1], &self.prog[i + 2]) {
+                (Inst::Set(c), Inst::SubMatch) => {
                     let mut allowed = ByteSet::default();
                     allowed.insert_non_ascii();
-                    (0..128u8).filter(|&b| !c.contains_ascii(b)).for_each(|b| allowed.insert(b));
-                    both((allowed, true), next)
+                    let class = &self.classes[*c];
+                    (0..128u8).filter(|&b| !class.contains_ascii(b)).for_each(|b| allowed.insert(b));
+                    both((allowed, true), reqs[*end])
                 }
-                _ => next,
+                (Inst::Bytes(b), Inst::SubMatch) if b.len() == 1 => {
+                    let mut allowed = ByteSet::ALL;
+                    allowed.remove(b[0]);
+                    both((allowed, true), reqs[*end])
+                }
+                _ => reqs[*end],
             },
-            Ast::Look { .. } => next,
-            Ast::Assert(Assert::LineEnd | Assert::TextEndNl) => both((newline(), true), next),
-            Ast::Assert(Assert::TextEnd) => both((ByteSet::default(), true), next),
-            Ast::Assert(_) => next,
-            Ast::Backref(..) | Ast::Call(_) => (ByteSet::ALL, true),
-            Ast::IfGroup(_, a, b) => either(self.first(a, next), self.first(b, next)),
-            Ast::Fail => (ByteSet::default(), false),
+            Inst::Behind { end, .. } => reqs[*end],
+            Inst::Atomic { .. } => next(),
+            Inst::Call(to) => reqs[*to],
+            Inst::IfGroup { no, .. } => either(next(), reqs[*no]),
+            Inst::Fail => (ByteSet::default(), false),
+            Inst::Backref(..) | Inst::SubMatch | Inst::Match => (ByteSet::ALL, true),
         }
+    }
+
+    /// Collects how a match from `i` on can begin.
+    fn starts(&self, i: usize, reqs: &[Req], out: &mut Start) {
+        if out.budget == 0 {
+            return out.add(ByteSet::ALL, ByteSet::ALL);
+        }
+        out.budget -= 1;
+        let next = reqs.get(i + 1).map_or(ByteSet::ALL, |r| r.0);
+        match &self.prog[i] {
+            Inst::Bytes(b) => {
+                let mut sets = [ByteSet::default(); 2];
+                sets[0].insert(b[0]);
+                match b.get(1) {
+                    Some(b) => sets[1].insert(*b),
+                    None => sets[1] = next,
+                }
+                out.add(sets[0], sets[1]);
+            }
+            Inst::Fold(_) => out.add_chars(reqs[i].0, next),
+            Inst::Set(c) => out.add_chars(self.classes[*c].first_bytes(), next),
+            Inst::RepeatSet { class, min, max, .. } => {
+                let chars = self.classes[*class].first_bytes();
+                let mut after = if *max > 1 { chars } else { ByteSet::default() };
+                if *min < 2 {
+                    after.union(&next);
+                }
+                if *max > 0 {
+                    out.add_chars(chars, after);
+                }
+                if *min == 0 {
+                    self.starts(i + 1, reqs, out);
+                }
+            }
+            Inst::Split(a, b, _) => {
+                self.starts(*a, reqs, out);
+                self.starts(*b, reqs, out);
+            }
+            Inst::Choose(c) => {
+                self.choices[*c].targets.iter().for_each(|t| self.starts(*t, reqs, out));
+            }
+            Inst::Jump(to) => self.starts(*to, reqs, out),
+            Inst::EmptyCheck { exit, .. } => {
+                self.starts(i + 1, reqs, out);
+                self.starts(*exit, reqs, out);
+            }
+            Inst::Save(_) | Inst::Keep | Inst::Assert(_) | Inst::Atomic { .. } => {
+                self.starts(i + 1, reqs, out);
+            }
+            Inst::Ahead { negated: false, end } if reqs[*end] == (ByteSet::ALL, true) => {
+                self.starts(i + 1, reqs, out);
+            }
+            Inst::Ahead { end, .. } | Inst::Behind { end, .. } => self.starts(*end, reqs, out),
+            Inst::Call(to) => self.starts(*to, reqs, out),
+            Inst::IfGroup { no, .. } => {
+                self.starts(i + 1, reqs, out);
+                self.starts(*no, reqs, out);
+            }
+            Inst::Fail => {}
+            Inst::Match if !out.empty => {}
+            Inst::Backref(..) | Inst::SubMatch | Inst::Match => out.add(ByteSet::ALL, ByteSet::ALL),
+        }
+    }
+
+    /// Does every way from `i` on begin with `^` or `\A`?
+    fn only_at_line_start(&self, i: usize, budget: &mut u32) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        match &self.prog[i] {
+            Inst::Assert(Assert::LineStart | Assert::TextStart) => true,
+            Inst::Assert(_) | Inst::Save(_) | Inst::Keep | Inst::Atomic { .. } => {
+                self.only_at_line_start(i + 1, budget)
+            }
+            Inst::Split(a, b, _) => {
+                self.only_at_line_start(*a, budget) && self.only_at_line_start(*b, budget)
+            }
+            Inst::Choose(c) => self.choices[*c].targets.iter().all(|t| self.only_at_line_start(*t, budget)),
+            Inst::Jump(to) => self.only_at_line_start(*to, budget),
+            Inst::Ahead { negated: false, end } => {
+                self.only_at_line_start(i + 1, budget) || self.only_at_line_start(*end, budget)
+            }
+            Inst::Ahead { end, .. } | Inst::Behind { end, .. } => self.only_at_line_start(*end, budget),
+            _ => false,
+        }
+    }
+
+    /// Notes for every choice which alternatives the next byte leaves.
+    fn fill_choices(&mut self, reqs: &[Req]) {
+        for inst in &self.prog {
+            if let Inst::Split(a, b, i) = inst {
+                self.needs[*i] = [reqs[*a], reqs[*b]];
+            }
+        }
+        for c in &mut self.choices {
+            for next in 0..=256usize {
+                let fits = |t: &&usize| match u8::try_from(next) {
+                    Ok(b) => reqs[**t].0.contains(b),
+                    Err(_) => reqs[**t].1,
+                };
+                let list: Box<[u32]> = c.targets.iter().filter(fits).map(|t| *t as u32).collect();
+                let i = c.lists.iter().position(|l| *l == list).unwrap_or_else(|| {
+                    // The last number that fits stands for all of them.
+                    let full = c.lists.len() == usize::from(u8::MAX);
+                    c.lists.push(if full { c.targets.iter().map(|t| *t as u32).collect() } else { list });
+                    c.lists.len() - 1
+                });
+                let i = i.min(u8::MAX.into());
+                c.table[next] = i as u8;
+            }
+        }
+    }
+
+    fn split(&mut self, a: usize, b: usize) -> Inst {
+        self.needs.push([(ByteSet::ALL, true); 2]);
+        Inst::Split(a, b, self.needs.len() - 1)
     }
 
     fn class(&mut self, c: &Class) -> usize {
@@ -268,19 +493,25 @@ impl Compiler {
                 }
             }
             Ast::Alt(v) => {
-                let mut exits = Vec::new();
+                let (mut targets, mut exits) = (Vec::new(), Vec::new());
+                let at = self.prog.len();
+                self.prog.push(Inst::Fail);
                 for (i, n) in v.iter().enumerate() {
-                    if i + 1 == v.len() {
-                        self.node(n)?;
-                        break;
-                    }
-                    let split = self.prog.len();
-                    self.prog.push(Inst::Split(split + 1, 0));
+                    targets.push(self.prog.len());
                     self.node(n)?;
-                    exits.push(self.prog.len());
-                    self.prog.push(Inst::Jump(0));
-                    self.prog[split] = Inst::Split(split + 1, self.prog.len());
+                    if i + 1 < v.len() {
+                        exits.push(self.prog.len());
+                        self.prog.push(Inst::Jump(0));
+                    }
                 }
+                self.prog[at] = match targets[..] {
+                    [only] => Inst::Jump(only),
+                    [a, b] => self.split(a, b),
+                    _ => {
+                        self.choices.push(Choice { targets, table: [0; 257], lists: vec![] });
+                        Inst::Choose(self.choices.len() - 1)
+                    }
+                };
                 let end = self.prog.len();
                 exits.into_iter().for_each(|e| self.prog[e] = Inst::Jump(end));
             }
@@ -386,7 +617,6 @@ impl Compiler {
         for _ in 0..min {
             self.node(node)?;
         }
-        let split = |a: usize, b: usize| if greedy { Inst::Split(a, b) } else { Inst::Split(b, a) };
         match max {
             Some(max) => {
                 let mut splits = Vec::new();
@@ -396,7 +626,9 @@ impl Compiler {
                     self.node(node)?;
                 }
                 let end = self.prog.len();
-                splits.into_iter().for_each(|s| self.prog[s] = split(s + 1, end));
+                for s in splits {
+                    self.prog[s] = if greedy { self.split(s + 1, end) } else { self.split(end, s + 1) };
+                }
             }
             None => {
                 let top = self.prog.len();
@@ -412,7 +644,8 @@ impl Compiler {
                     self.prog.push(Inst::EmptyCheck { slot, exit });
                 }
                 self.prog.push(Inst::Jump(top));
-                self.prog[top] = split(top + 1, self.prog.len());
+                let end = self.prog.len();
+                self.prog[top] = if greedy { self.split(top + 1, end) } else { self.split(end, top + 1) };
             }
         }
         Ok(())
@@ -420,23 +653,12 @@ impl Compiler {
 
     /// Turns greedy loops possessive when what follows can never match a
     /// character of the loop, so there is no point in giving any back.
-    fn possessify(&mut self) {
+    fn possessify(&mut self, reqs: &[Req]) {
         for i in 0..self.prog.len() - 1 {
             let Inst::RepeatSet { class, greed: Greed::Greedy, min, max } = self.prog[i] else { continue };
-            let first = match &self.prog[i + 1] {
-                Inst::Bytes(b) => {
-                    let mut s = ByteSet::default();
-                    s.insert(b[0]);
-                    s
-                }
-                Inst::Set(c) => self.classes[*c].first_bytes(),
-                Inst::RepeatSet { class, min: 1.., .. } => self.classes[*class].first_bytes(),
-                Inst::Match => ByteSet::default(),
-                _ => continue,
-            };
             let mut overlap = self.classes[class].first_bytes();
-            overlap.intersect(&first);
-            if overlap.is_empty() {
+            overlap.intersect(&reqs[i + 1].0);
+            if overlap.is_empty() || matches!(self.prog[i + 1], Inst::Match) {
                 self.prog[i] = Inst::RepeatSet { class, min, max, greed: Greed::Possessive };
             }
         }

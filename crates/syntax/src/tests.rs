@@ -212,10 +212,18 @@ fn states_converge_after_an_edit() {
         let lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
         let mut p = Parser::new(s.clone());
         let mut out = Vec::new();
-        p.run(p.start(P), 0, &mut |i| lines.get(i).map(|l| l.clone().into_bytes()), &mut |_, _, st| {
-            out.push(st.clone());
-            true
-        });
+        p.run(
+            p.start(P),
+            0,
+            &mut |i, text| {
+                text.extend(lines.get(i).map_or(&[][..], |l| l.as_bytes()));
+                i < lines.len()
+            },
+            &mut |_, _, st| {
+                out.push(st.clone());
+                true
+            },
+        );
         out
     };
     let (a, b) = (states("x\n\"open\nclose\"\ny\n"), states("x\nz\nclose\"\ny\n"));

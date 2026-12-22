@@ -191,6 +191,9 @@ fn add_match(
 ) {
     let base = base.extend(scope);
     let (start, end) = (caps.start(), caps.end().min(limit));
+    if captures.is_empty() {
+        return add(spans, end, base);
+    }
     let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
     for (k, (group, _)) in captures.iter().enumerate() {
         if let Some(r) = caps.get(*group) {
@@ -221,6 +224,22 @@ fn add_match(
     add(spans, end, base);
 }
 
+/// The match that enters a context. Few contexts want to know its text.
+#[derive(Clone, Copy)]
+enum Captured<'a> {
+    Match(&'a [u8], &'a Captures),
+    Text(&'a [String]),
+}
+
+impl Captured<'_> {
+    fn text(self) -> Vec<String> {
+        match self {
+            Captured::Match(text, caps) => captured_text(text, caps),
+            Captured::Text(t) => t.to_vec(),
+        }
+    }
+}
+
 fn captured_text(text: &[u8], caps: &Captures) -> Vec<String> {
     (0..caps.len())
         .map(|i| caps.get(i).map_or(String::new(), |r| String::from_utf8_lossy(&text[r]).into_owned()))
@@ -247,7 +266,7 @@ impl Parser {
         let entry = Entry {
             parent: None,
             depth: 1,
-            matcher: self.set.matcher(&ctx, &[], &[]),
+            matcher: self.set.matcher(&ctx, &[], Vec::new),
             base,
             content: base.extend(&ctx.root_scope).extend(&ctx.meta_content_scope),
             protos: Arc::default(),
@@ -257,51 +276,49 @@ impl Parser {
         State { top: Arc::new(entry), branches: vec![] }
     }
 
-    /// Parses lines from `first` on. `line` returns the text of a line with
-    /// its line break, `emit` receives the result and the state after it and
+    /// Parses lines from `first` on. `line` adds the text of a line with its
+    /// line break to a buffer, or returns that there is none. `emit` receives the result and the state after it and
     /// returns whether to go on. A failed branch makes earlier lines, which
     /// may even lie before `first`, be emitted again.
     pub fn run(
         &mut self,
         mut state: State,
         first: usize,
-        line: &mut dyn FnMut(usize) -> Option<Vec<u8>>,
-        emit: &mut dyn FnMut(usize, Vec<Span>, &State) -> bool,
+        line: &mut dyn FnMut(usize, &mut Vec<u8>) -> bool,
+        emit: &mut dyn FnMut(usize, &[Span], &State) -> bool,
     ) {
         let mut at = first;
         let mut furthest = first;
         let mut retries = 0;
-        let mut resume = (Vec::new(), (0, Idle::default()));
-        while let Some(text) = line(at) {
-            let (mut spans, pos) = std::mem::take(&mut resume);
-            let can_rewind = retries < MAX_RETRIES;
-            if pos.0 == text.len() && !text.is_empty() {
-                // A branch taken at the very end of a line resumes with the
-                // next line; Sublime does not match at the end again.
-                state.end_line();
-                if !emit(at, spans, &state) {
-                    return;
-                }
-                at += 1;
-                continue;
+        let (mut text, mut spans) = (Vec::new(), Vec::new());
+        let mut from = (0, Idle::default());
+        loop {
+            text.clear();
+            if !line(at, &mut text) {
+                return;
             }
-            match self.line(&text, &mut state, &mut spans, pos, can_rewind) {
-                Some(r) if r.lines_ago as usize <= at => {
+            let start = std::mem::take(&mut from);
+            // A branch taken at the very end of a line resumes with the next
+            // line; Sublime does not match at the end again.
+            if start.0 == text.len() && !text.is_empty() {
+                state.end_line();
+            } else {
+                let rewind = self.line(&text, &mut state, &mut spans, start, retries < MAX_RETRIES);
+                if let Some(r) = rewind.filter(|r| r.lines_ago as usize <= at) {
                     at -= r.lines_ago as usize;
-                    state = r.state;
-                    resume = (r.spans, (r.pos, r.idle));
+                    (state, spans, from) = (r.state, r.spans, (r.pos, r.idle));
                     retries += 1;
+                    continue;
                 }
-                _ => {
-                    if !emit(at, spans, &state) {
-                        return;
-                    }
-                    at += 1;
-                    if at > furthest {
-                        furthest = at;
-                        retries = 0;
-                    }
-                }
+            }
+            if !emit(at, &spans, &state) {
+                return;
+            }
+            spans.clear();
+            at += 1;
+            if at > furthest {
+                furthest = at;
+                retries = 0;
             }
         }
     }
@@ -313,9 +330,12 @@ impl Parser {
         self.run(
             self.start(syntax),
             0,
-            &mut |i| lines.get(i).map(|l| l.as_bytes().to_vec()),
+            &mut |i, text| {
+                text.extend_from_slice(lines.get(i).map_or(&[], |l| l.as_bytes()));
+                i < lines.len()
+            },
             &mut |i, spans, _| {
-                out[i] = spans;
+                out[i] = spans.to_vec();
                 true
             },
         );
@@ -329,7 +349,7 @@ impl Parser {
         base: ScopeStack,
         content: ScopeStack,
         proto: Option<&Arc<Context>>,
-        captured: &[String],
+        captured: Captured,
     ) -> Arc<Entry> {
         let mut protos = self.exempt.as_ref().unwrap_or(&parent.protos).clone();
         if let Some(p) = proto {
@@ -340,7 +360,7 @@ impl Parser {
         Arc::new(Entry {
             parent: Some(parent.clone()),
             depth: parent.depth + 1,
-            matcher: self.set.matcher(ctx, &protos, captured),
+            matcher: self.set.matcher(ctx, &protos, || captured.text()),
             base,
             content,
             protos,
@@ -355,7 +375,7 @@ impl Parser {
         parent: &Arc<Entry>,
         targets: &[Arc<Context>],
         p: &Pattern,
-        captured: &[String],
+        captured: Captured,
     ) -> Arc<Entry> {
         let proto = p.with_prototype.as_ref().and_then(|w| w.get(&self.set, p).first().cloned());
         let mut top = parent.clone();
@@ -398,7 +418,7 @@ impl Parser {
         *spans = b.prefix.clone();
         let base = match_scopes(b.below.content, target);
         add_match(spans, &b.caps, limit, base, &b.pattern.scope, &b.pattern.captures);
-        state.top = self.push(&b.below, target, &b.pattern, &b.captured);
+        state.top = self.push(&b.below, target, &b.pattern, Captured::Text(&b.captured));
         state.branches = b.earlier.clone();
         state.branches.push(Branch { point: Arc::new(b), lines_ago: 0 });
     }
@@ -623,7 +643,7 @@ impl Parser {
             Act::Push(targets) => {
                 let targets = targets.get(&self.set, p);
                 emit(spans, match_scopes(below.content, targets));
-                state.top = self.push(&below, targets, p, &captured_text(text, caps));
+                state.top = self.push(&below, targets, p, Captured::Match(text, caps));
             }
             Act::Set(targets) => {
                 let targets = targets.get(&self.set, p);
@@ -633,18 +653,19 @@ impl Parser {
                     targets.iter().fold(top.content, |s, c| s.extend(&c.meta_scope))
                 };
                 emit(spans, base);
-                state.top = self.push(&below, targets, p, &captured_text(text, caps));
+                state.top = self.push(&below, targets, p, Captured::Match(text, caps));
             }
             Act::Embed { target, scope, escape, escape_captures } => {
                 let ctx = &target.get(&self.set, p)[0];
                 emit(spans, match_scopes(below.content, std::slice::from_ref(ctx)));
-                let captured = captured_text(text, caps);
+                let captured = Captured::Match(text, caps);
                 // The escape lives on a level of its own, so that it survives
                 // the embedded context replacing or popping itself.
                 let scoped = below.content.extend(scope.as_deref().unwrap_or_default());
                 let empty = self.set.empty_context();
-                let mut wrapper = self.enter(&below, &empty, below.content, scoped, None, &captured);
-                let regex = escape.as_ref().and_then(|e| self.set.escape(substitute(e, true, &captured)));
+                let mut wrapper = self.enter(&below, &empty, below.content, scoped, None, captured);
+                let regex =
+                    escape.as_ref().and_then(|e| self.set.escape(substitute(e, true, &captured.text())));
                 if let Some(regex) = regex {
                     let e = Arc::get_mut(&mut wrapper).unwrap();
                     let captures = escape_captures.clone();
@@ -655,7 +676,7 @@ impl Parser {
                 let replaced = scope.is_some() && p.version >= 2;
                 let root: &[Atom] = if replaced { &[] } else { &ctx.root_scope };
                 let content = base.extend(root).extend(&ctx.meta_content_scope);
-                state.top = self.enter(&wrapper, ctx, base, content, None, &captured);
+                state.top = self.enter(&wrapper, ctx, base, content, None, captured);
             }
             Act::Branch { point, .. } => {
                 let b = BranchPoint {

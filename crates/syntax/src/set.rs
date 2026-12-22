@@ -3,7 +3,7 @@
 use crate::grammar::{Action, CtxRef, Grammar, RawContext, RawPattern};
 use crate::scope::Atom;
 use remex_config::{Packages, Value, json, plist, yaml};
-use remex_regex::{Captures, Regex, Scratch};
+use remex_regex::{Captures, Options, Regex, Scratch};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -79,9 +79,11 @@ pub(crate) struct Matcher {
     pub patterns: Vec<(Arc<Pattern>, MatchRegex)>,
     /// Number of patterns contributed by each context, prototypes first.
     counts: Vec<usize>,
-    /// Index into `lists` for each byte, then for the end of the line.
-    table: [u16; 257],
-    lists: Vec<Box<[u16]>>,
+    /// Index into `lists` for each byte, then for the end of the line; first
+    /// at the start of a line and then elsewhere.
+    table: [[u16; 257]; 2],
+    /// Patterns to try, each with the second bytes it allows.
+    lists: Vec<Box<[(u16, u32)]>>,
 }
 
 #[derive(Default)]
@@ -157,7 +159,7 @@ pub(crate) fn substitute(re: &str, pops: bool, captured: &[String]) -> String {
 impl Pattern {
     pub fn regex(&self) -> Option<&Regex> {
         self.regex
-            .get_or_init(|| match Regex::new(&self.source) {
+            .get_or_init(|| match self.compile(&self.source) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     eprintln!("remex: {}: {e} in {:?}", self.origin, self.source);
@@ -167,9 +169,11 @@ impl Pattern {
             .as_ref()
     }
 
-    /// Whether an empty match would have no effect at all.
-    fn is_inert(&self) -> bool {
-        self.pop == 0 && matches!(self.act, Act::None)
+    fn compile(&self, source: &str) -> Result<Regex, remex_regex::Error> {
+        // An empty match without an effect is useless; the pattern may still
+        // match something with another alternative.
+        let inert = self.pop == 0 && matches!(self.act, Act::None);
+        Regex::with_options(source, Options { not_empty: inert, ..Options::default() })
     }
 
     pub fn describe(&self) -> String {
@@ -207,7 +211,7 @@ impl Matcher {
             let before = patterns.len();
             for p in &c.patterns {
                 let re = if c.needs_captures() && p.uses_pushed_captures() {
-                    match Regex::new(&substitute(&p.source, p.only_pops(), captured)) {
+                    match p.compile(&substitute(&p.source, p.only_pops(), captured)) {
                         Ok(r) => MatchRegex::Own(r),
                         Err(_) => continue,
                     }
@@ -218,20 +222,23 @@ impl Matcher {
             }
             counts.push(patterns.len() - before);
         }
-        let mut m = Matcher { patterns, counts, table: [0; 257], lists: vec![] };
-        for b in 0..=256usize {
-            let hit = |i: &u16| {
-                m.regex(*i as usize).is_some_and(|r| match u8::try_from(b) {
+        let mut m = Matcher { patterns, counts, table: [[0; 257]; 2], lists: vec![] };
+        for (inside, b) in [false, true].into_iter().flat_map(|i| (0..=256usize).map(move |b| (i, b))) {
+            let entry = |i: u16| {
+                let r = m.regex(i as usize)?;
+                let fits = match u8::try_from(b) {
+                    _ if inside && r.is_at_line_start() => false,
                     Ok(b) => r.first_bytes().contains(b),
                     Err(_) => r.can_match_at_end(),
-                })
+                };
+                fits.then(|| (i, u8::try_from(b).map_or(u32::MAX, |b| r.second_bytes(b))))
             };
-            let list: Box<[u16]> = (0..m.patterns.len() as u16).filter(hit).collect();
+            let list: Box<[(u16, u32)]> = (0..m.patterns.len() as u16).filter_map(entry).collect();
             let i = m.lists.iter().position(|l| *l == list).unwrap_or_else(|| {
                 m.lists.push(list);
                 m.lists.len() - 1
             });
-            m.table[b] = i as u16;
+            m.table[inside as usize][b] = i as u16;
         }
         m
     }
@@ -269,15 +276,14 @@ impl Matcher {
         let mut at = from;
         while at < text.len() || (at_end && at == text.len()) {
             let b = text.get(at).map_or(256, |&b| b as usize);
-            for &i in &self.lists[self.table[b] as usize] {
+            // Lines have their only line break at the end.
+            let second = text.get(at + 1).map_or(u32::MAX, |b| 1 << (b & 31));
+            for &(i, allowed) in &self.lists[self.table[(at > 0) as usize][b] as usize] {
+                if allowed & second == 0 {
+                    continue;
+                }
                 let Some(re) = self.regex(i as usize) else { continue };
-                // An empty match without an effect is useless; the pattern
-                // may still match something with another alternative.
-                let hit = if self.patterns[i as usize].0.is_inert() {
-                    re.match_nonempty_at(text, at, from, scratch, caps)
-                } else {
-                    re.match_at(text, at, from, scratch, caps)
-                };
+                let hit = re.match_at(text, at, from, scratch, caps);
                 if hit && !skip(at, i) {
                     return Some(i as usize);
                 }
@@ -713,19 +719,19 @@ impl SyntaxSet {
         &self,
         ctx: &Arc<Context>,
         protos: &[Arc<Context>],
-        captured: &[String],
+        captured: impl Fn() -> Vec<String>,
     ) -> Arc<Matcher> {
         let dynamic = ctx.needs_captures() || protos.iter().any(|p| p.needs_captures());
         if protos.is_empty() && !dynamic {
             return ctx.matcher.get_or_init(|| Arc::new(Matcher::new(&[ctx], &[]))).clone();
         }
         let ids = protos.iter().chain([ctx]).map(|c| c.id).collect();
-        let key = (ids, if dynamic { captured.to_vec() } else { vec![] });
+        let key = (ids, if dynamic { captured() } else { vec![] });
         if let Some(m) = self.cache.lock().unwrap().matchers.get(&key) {
             return m.clone();
         }
         let all: Vec<_> = protos.iter().chain([ctx]).collect();
-        let m = Arc::new(Matcher::new(&all, captured));
+        let m = Arc::new(Matcher::new(&all, &key.1));
         self.cache.lock().unwrap().matchers.entry(key).or_insert(m).clone()
     }
 

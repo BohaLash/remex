@@ -433,7 +433,6 @@ impl App {
             self.syntax_changed(v);
             self.refresh_settings(v);
         }
-        self.parsing.remove(&buffer);
         self.redraw = true;
     }
 
@@ -470,9 +469,8 @@ impl App {
     pub fn set_metadata(&mut self, meta: Arc<Metadata>) {
         self.prefs.metadata = meta.clone();
         for b in self.buffers.values_mut() {
-            b.highlighter.set_metadata(meta.clone(), &b.rope);
+            b.highlighter.set_metadata(meta.clone());
         }
-        self.parsing.clear();
         self.redraw = true;
     }
 
@@ -584,6 +582,7 @@ impl App {
             let (id, handle) = (b.id, self.handle.clone());
             self.parsing.insert(id);
             std::thread::spawn(move || {
+                crate::symbols::set_priority(true);
                 let result = job.run(Duration::from_millis(60));
                 handle.post(move |app| {
                     app.parsing.remove(&id);

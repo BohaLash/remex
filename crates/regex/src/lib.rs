@@ -36,6 +36,8 @@ pub struct Options {
     pub extended: bool,
     /// `.` also matches a line feed.
     pub dot_all: bool,
+    /// Look for other ways to match when a match would be empty.
+    pub not_empty: bool,
 }
 
 /// Capture positions; group 0 is the whole match.
@@ -72,12 +74,18 @@ impl Captures {
 pub struct Regex {
     pub(crate) prog: Vec<compile::Inst>,
     pub(crate) classes: Vec<class::Class>,
+    /// What must follow for the ways of every `Split`.
+    pub(crate) needs: Vec<[compile::Req; 2]>,
+    pub(crate) choices: Vec<compile::Choice>,
     pub(crate) groups: usize,
     /// Capture slots plus loop registers.
     pub(crate) slots: usize,
     names: Vec<(String, usize)>,
     first: ByteSet,
     at_end: bool,
+    pairs: compile::Pairs,
+    line_start: bool,
+    not_empty: bool,
     has_backrefs: bool,
 }
 
@@ -88,7 +96,7 @@ impl Regex {
 
     pub fn with_options(pattern: &str, options: Options) -> Result<Regex, Error> {
         let ast = parse::parse(pattern, options)?;
-        compile::compile(ast)
+        compile::compile(ast, options.not_empty)
     }
 
     /// Number of groups including the whole match.
@@ -111,6 +119,25 @@ impl Regex {
         self.at_end
     }
 
+    /// Whether matches only start at the beginning of a line.
+    pub fn is_at_line_start(&self) -> bool {
+        self.line_start
+    }
+
+    /// The bytes that can come second in a match that starts with `first`, as
+    /// bits for their lowest five bits. Finds out most places without a match.
+    #[inline]
+    pub fn second_bytes(&self, first: u8) -> u32 {
+        self.pairs.after(first)
+    }
+
+    fn may_match_at(&self, text: &[u8], at: usize) -> bool {
+        match text.get(at..at + 2) {
+            Some(t) => self.pairs.after(t[0]) & (1 << (t[1] & 31)) != 0,
+            None => true,
+        }
+    }
+
     pub fn has_backrefs(&self) -> bool {
         self.has_backrefs
     }
@@ -124,19 +151,7 @@ impl Regex {
         scratch: &mut Scratch,
         caps: &mut Captures,
     ) -> bool {
-        vm::run(self, text, at, anchor, false, scratch, caps)
-    }
-
-    /// Like [`Regex::match_at`], but backtracks out of empty matches.
-    pub fn match_nonempty_at(
-        &self,
-        text: &[u8],
-        at: usize,
-        anchor: usize,
-        scratch: &mut Scratch,
-        caps: &mut Captures,
-    ) -> bool {
-        vm::run(self, text, at, anchor, true, scratch, caps)
+        vm::run(self, text, at, anchor, scratch, caps)
     }
 
     /// Finds the leftmost match starting at or after `from`.
@@ -148,7 +163,7 @@ impl Regex {
                 None if self.at_end => at = text.len(),
                 None => return false,
             }
-            if self.match_at(text, at, from, scratch, caps) {
+            if self.may_match_at(text, at) && self.match_at(text, at, from, scratch, caps) {
                 return true;
             }
             at += 1;

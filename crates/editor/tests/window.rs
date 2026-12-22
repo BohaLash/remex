@@ -518,3 +518,20 @@ fn smooth_scrolling_does_not_trail_behind() {
     }
     assert!(frames(&mut t) <= 11, "after many pages");
 }
+
+#[test]
+fn symbols_do_not_depend_on_when_the_metadata_arrives() {
+    let mut t = Test::new("late-metadata");
+    let text: String = (0..300).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    let v = t.open("Rust", &text);
+    let names = |t: &mut Test| t.app.symbols(v).into_iter().map(|s| s.0).collect::<Vec<_>>();
+    let want = names(&mut t);
+    assert_eq!(want.len(), 300);
+    let meta = t.app.prefs.metadata.clone();
+    t.app.set_metadata(Default::default());
+    assert!(names(&mut t).is_empty());
+    let b = t.app.buffer_mut(v);
+    assert!(b.highlighter.is_done(), "nothing is parsed again");
+    t.app.set_metadata(meta);
+    assert_eq!(names(&mut t), want);
+}

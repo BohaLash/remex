@@ -61,7 +61,8 @@ struct Chunk {
     /// `None` until everything before was parsed once.
     start: Option<State>,
     dirty: bool,
-    symbols: Vec<Symbol>,
+    /// `None` if they were not looked for with the present metadata.
+    symbols: Option<Vec<Symbol>>,
     spans: Option<LineSpans>,
     used: u64,
 }
@@ -69,7 +70,7 @@ struct Chunk {
 impl Chunk {
     fn new(lines: usize, start: Option<State>) -> Chunk {
         let id = unique();
-        Chunk { id, stamp: id, lines, start, dirty: true, symbols: vec![], spans: None, used: 0 }
+        Chunk { id, stamp: id, lines, start, dirty: true, symbols: None, spans: None, used: 0 }
     }
 }
 
@@ -110,6 +111,7 @@ pub struct Job {
 
 pub struct JobResult {
     version: u64,
+    meta: Arc<Metadata>,
     chunk: usize,
     done: Vec<Parsed>,
 }
@@ -121,25 +123,36 @@ struct Parsed {
     symbols: Vec<Symbol>,
 }
 
-/// Reads a line with its line break, or nothing past the end.
-fn read_line(rope: &Rope, line: usize, next: &mut Option<(usize, usize)>) -> Option<Vec<u8>> {
-    if line >= rope.line_count() {
-        return None;
+/// Reads lines, mostly in order, which saves looking up where they start.
+struct Lines<'a> {
+    rope: &'a Rope,
+    next: (usize, usize),
+}
+
+impl Lines<'_> {
+    fn new(rope: &Rope, line: usize) -> Lines<'_> {
+        Lines { rope, next: (line, rope.line_to_byte(line.min(rope.line_count() - 1))) }
     }
-    // Lines are mostly read in order, which saves looking up their start.
-    let start = match *next {
-        Some((n, at)) if n == line => at,
-        _ => rope.line_to_byte(line),
-    };
-    if start == rope.len() {
-        return None;
+
+    /// Adds a line with its line break to `out`. Returns whether there is one.
+    fn read(&mut self, line: usize, out: &mut Vec<u8>) -> bool {
+        let rope = self.rope;
+        if line >= rope.line_count() {
+            return false;
+        }
+        let start = if self.next.0 == line { self.next.1 } else { rope.line_to_byte(line) };
+        if start == rope.len() {
+            return false;
+        }
+        let end = (rope.line_end(start) + 1).min(rope.len());
+        self.next = (line + 1, end);
+        if end - start > MAX_LINE {
+            out.push(b'\n');
+        } else {
+            rope.read_into(start..end, out);
+        }
+        true
     }
-    let end = (rope.line_end(start) + 1).min(rope.len());
-    *next = Some((line + 1, end));
-    if end - start > MAX_LINE {
-        return Some(b"\n".to_vec());
-    }
-    Some(rope.bytes(start..end))
 }
 
 #[derive(Default)]
@@ -180,8 +193,17 @@ fn parse_chunk(
     let mut spans: Vec<Box<[Span]>> = vec![Box::default(); lines];
     let mut end = start.clone();
     let mut new_start = None;
-    let mut next = None;
-    parser.run(start, first, &mut |i| read_line(rope, i, &mut next), &mut |i, s, state| {
+    let mut text = Lines::new(rope, first);
+    // Where the lines start in the rope.
+    let mut starts = vec![0; if settle { 0 } else { lines }];
+    let mut read = |i: usize, out: &mut Vec<u8>| {
+        let found = text.read(i, out);
+        if let Some(s) = i.checked_sub(first).and_then(|i| starts.get_mut(i)) {
+            *s = text.next.1 - out.len().min(text.next.1);
+        }
+        found
+    };
+    parser.run(start, first, &mut read, &mut |i, s, state| {
         if i < first {
             // Lines before were parsed again because a branch failed.
             if i + 1 == first {
@@ -199,17 +221,12 @@ fn parse_chunk(
     });
     let mut symbols = Vec::new();
     if !settle {
-        let mut next = None;
         for (i, s) in spans.iter().enumerate().filter(|(_, s)| s.len() > 1) {
             let from = symbols.len();
             finder.collect(meta, i, s, &mut symbols);
-            if symbols.len() > from {
-                let text = read_line(rope, first + i, &mut next).unwrap_or_default();
-                for sym in &mut symbols[from..] {
-                    let name =
-                        String::from_utf8_lossy(&text[sym.start.min(text.len())..sym.end.min(text.len())]);
-                    sym.name = name.trim().to_owned();
-                }
+            for sym in &mut symbols[from..] {
+                let name = rope.bytes(starts[i] + sym.start..starts[i] + sym.end);
+                sym.name = String::from_utf8_lossy(&name).trim().to_owned();
             }
         }
         symbols.retain(|s| !s.name.is_empty());
@@ -233,7 +250,7 @@ impl Job {
             line += lines;
             done.push(parsed);
         }
-        JobResult { version: self.version, chunk: self.chunk, done }
+        JobResult { version: self.version, meta: self.meta, chunk: self.chunk, done }
     }
 }
 
@@ -269,10 +286,11 @@ impl Highlighter {
         }
     }
 
-    pub fn set_metadata(&mut self, meta: Arc<Metadata>, rope: &Rope) {
+    /// Only symbols depend on it, which are found again when needed.
+    pub fn set_metadata(&mut self, meta: Arc<Metadata>) {
         self.meta = meta;
         self.finder = SymbolFinder::default();
-        self.reset(rope);
+        self.chunks.iter_mut().for_each(|c| c.symbols = None);
     }
 
     fn is_huge(&self) -> bool {
@@ -344,7 +362,7 @@ impl Highlighter {
         }
         self.chunks[i].dirty = false;
         self.chunks[i].stamp = unique();
-        self.chunks[i].symbols = parsed.symbols;
+        self.chunks[i].symbols = Some(parsed.symbols);
         if let Some(next) = self.chunks.get_mut(i + 1)
             && next.start.as_ref() != Some(&parsed.end)
         {
@@ -433,6 +451,9 @@ impl Highlighter {
             let i = result.chunk + i;
             // `finish` compares with the state the chunk had before.
             self.finish(i, parsed);
+            if !Arc::ptr_eq(&result.meta, &self.meta) {
+                self.chunks[i].symbols = None;
+            }
         }
         true
     }
@@ -509,11 +530,16 @@ impl Highlighter {
     }
 
     /// Symbols of all parsed chunks.
-    pub fn symbols(&self) -> Vec<Symbol> {
+    pub fn symbols(&mut self, rope: &Rope) -> Vec<Symbol> {
         let mut first = 0;
         let mut out = Vec::new();
-        for c in &self.chunks {
-            out.extend(c.symbols.iter().map(|s| Symbol { line: s.line + first, ..s.clone() }));
+        for c in &mut self.chunks {
+            if let (None, false, Some(start)) = (&c.symbols, c.dirty, &c.start) {
+                let (parser, finder, start) = (&mut self.parser, &mut self.finder, start.clone());
+                let (_, p) = parse_chunk(parser, finder, &self.meta, rope, first, c.lines, start, false);
+                c.symbols = Some(p.symbols);
+            }
+            out.extend(c.symbols.iter().flatten().map(|s| Symbol { line: s.line + first, ..s.clone() }));
             first += c.lines;
         }
         out

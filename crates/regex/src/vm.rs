@@ -1,6 +1,6 @@
 //! The backtracking matcher.
 
-use crate::class::{eq_fold, is_word};
+use crate::class::{ByteSet, eq_fold, is_word};
 use crate::compile::{Greed, Inst};
 use crate::parse::Assert;
 use crate::{Captures, Regex, UNSET};
@@ -48,8 +48,6 @@ struct Vm<'a> {
     start: usize,
     steps: u32,
     depth: u32,
-    /// Keep looking for alternatives instead of accepting an empty match.
-    not_empty: bool,
     s: &'a mut Scratch,
 }
 
@@ -85,19 +83,18 @@ fn word_at(text: &[u8], at: usize) -> bool {
     decode(text, at).is_some_and(|(c, _)| is_word(c))
 }
 
-pub fn run(
-    re: &Regex,
-    text: &[u8],
-    at: usize,
-    anchor: usize,
-    not_empty: bool,
-    s: &mut Scratch,
-    caps: &mut Captures,
-) -> bool {
+pub fn run(re: &Regex, text: &[u8], at: usize, anchor: usize, s: &mut Scratch, caps: &mut Captures) -> bool {
     s.stack.clear();
-    s.slots.clear();
-    s.slots.resize(re.slots, UNSET);
-    let mut vm = Vm { re, text, anchor, start: at, steps: 0, depth: 0, not_empty, s };
+    const FEW: usize = 12;
+    if s.slots.len() < re.slots.max(FEW) {
+        s.slots.resize(re.slots.max(FEW), UNSET);
+    }
+    // Mostly there are a few, and a fixed number of them is cleared fastest.
+    match s.slots.first_chunk_mut::<FEW>() {
+        Some(few) if re.slots <= FEW => *few = [UNSET; FEW],
+        _ => s.slots[..re.slots].fill(UNSET),
+    }
+    let mut vm = Vm { re, text, anchor, start: at, steps: 0, depth: 0, s };
     let Some(end) = vm.exec(0, at, None) else { return false };
     let start = vm.start;
     caps.slots.clear();
@@ -150,7 +147,8 @@ impl Vm<'_> {
             }
             let ok = match &re.prog[pc] {
                 Inst::Bytes(b) => {
-                    let hit = text[pos..].starts_with(b);
+                    // Most attempts end at the first byte.
+                    let hit = text.get(pos) == Some(&b[0]) && (b.len() == 1 || text[pos..].starts_with(b));
                     if hit {
                         pos += b.len();
                     }
@@ -213,11 +211,36 @@ impl Vm<'_> {
                         true
                     }
                 }
-                &Inst::Split(a, b) => {
-                    self.s.stack.push(Frame::Branch { pc: b, pos });
-                    pc = a;
-                    continue;
+                &Inst::Split(a, b, needs) => {
+                    let next = text.get(pos);
+                    let fits = |n: &(ByteSet, bool)| next.map_or(n.1, |c| n.0.contains(*c));
+                    let [first, second] = &re.needs[needs];
+                    match (fits(first), fits(second)) {
+                        (true, true) => {
+                            self.s.stack.push(Frame::Branch { pc: b, pos });
+                            pc = a;
+                            continue;
+                        }
+                        (true, false) => {
+                            pc = a;
+                            continue;
+                        }
+                        (false, true) => {
+                            pc = b;
+                            continue;
+                        }
+                        (false, false) => false,
+                    }
                 }
+                &Inst::Choose(c) => match re.choices[c].at(text.get(pos)) {
+                    [first, others @ ..] => {
+                        let others = others.iter().rev();
+                        self.s.stack.extend(others.map(|t| Frame::Branch { pc: *t as usize, pos }));
+                        pc = *first as usize;
+                        continue;
+                    }
+                    [] => false,
+                },
                 &Inst::Jump(to) => {
                     pc = to;
                     continue;
@@ -345,7 +368,7 @@ impl Vm<'_> {
                 }
                 Inst::Fail => false,
                 Inst::Match => {
-                    if !(self.not_empty && pos == self.start) {
+                    if !(re.not_empty && pos == self.start) {
                         return Some(pos);
                     }
                     false

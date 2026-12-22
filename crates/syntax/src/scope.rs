@@ -4,6 +4,7 @@
 //! tree, so a stack is a single integer: copying and comparing are free, and
 //! styles can be cached in a plain vector.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 
@@ -52,6 +53,25 @@ impl Atom {
 
 impl ScopeStack {
     pub fn push(self, atom: Atom) -> ScopeStack {
+        // The same few scopes come again and again.
+        const SIZE: usize = 512;
+        thread_local! {
+            static KNOWN: [Cell<(ScopeStack, Atom, ScopeStack)>; SIZE] =
+                const { [const { Cell::new((ScopeStack(0), Atom(0), ScopeStack(0))) }; SIZE] };
+        }
+        let i = (self.0.wrapping_mul(31) ^ atom.0.wrapping_mul(17)) as usize % SIZE;
+        KNOWN.with(|known| {
+            let (stack, top, result) = known[i].get();
+            if (stack, top) == (self, atom) && !result.is_empty() {
+                return result;
+            }
+            let result = self.find_or_add(atom);
+            known[i].set((self, atom, result));
+            result
+        })
+    }
+
+    fn find_or_add(self, atom: Atom) -> ScopeStack {
         if let Some(s) = SCOPES.read().unwrap().node_ids.get(&(self, atom)) {
             return *s;
         }

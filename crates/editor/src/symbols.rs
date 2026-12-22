@@ -113,7 +113,7 @@ fn index_file(path: &Path, set: &Arc<SyntaxSet>, meta: &Arc<Metadata>) -> Option
     let mut h = Highlighter::new(set.clone(), meta.clone(), &syntax, &rope);
     h.advance(&rope, usize::MAX - 1, Duration::from_secs(2));
     let mut symbols = Vec::new();
-    for s in h.symbols().into_iter().filter(|s| s.kind.definition || s.kind.reference) {
+    for s in h.symbols(&rope).into_iter().filter(|s| s.kind.definition || s.kind.reference) {
         let name = meta.symbol_name(&s.name, s.scope, true);
         if !name.is_empty() && name.len() < 200 {
             symbols.push((
@@ -207,7 +207,7 @@ impl App {
                 std::thread::scope(|s| {
                     for _ in 0..threads {
                         s.spawn(|| {
-                            background_priority();
+                            set_priority(false);
                             let mut batch = Vec::new();
                             while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
                                 if cancel.load(Ordering::Relaxed) {
@@ -249,7 +249,7 @@ impl App {
     pub fn symbols(&mut self, view: ViewId) -> Vec<(String, Symbol)> {
         let b = self.buffer_mut(view);
         b.highlighter.advance(&b.rope, usize::MAX - 1, Duration::from_secs(1));
-        let symbols = b.highlighter.symbols();
+        let symbols = b.highlighter.symbols(&b.rope);
         let meta = &self.prefs.metadata;
         let listed = symbols.into_iter().filter(|s| s.kind.listed);
         listed.map(|s| (meta.symbol_name(&s.name, s.scope, false), s)).filter(|s| !s.0.is_empty()).collect()
@@ -305,11 +305,16 @@ impl App {
     }
 }
 
-/// Lets the system prefer anything the user is waiting for.
-fn background_priority() {
+/// Tells the system whether the user waits for what this thread does. If not,
+/// it may take a slow core and let everything else go first.
+pub(crate) fn set_priority(waited_for: bool) {
     #[cfg(target_os = "macos")]
     // SAFETY: affects the calling thread only.
     unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+        use libc::qos_class_t::{QOS_CLASS_USER_INITIATED, QOS_CLASS_UTILITY};
+        let class = if waited_for { QOS_CLASS_USER_INITIATED } else { QOS_CLASS_UTILITY };
+        libc::pthread_set_qos_class_self_np(class, 0);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = waited_for;
 }

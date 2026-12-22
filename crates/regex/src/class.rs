@@ -16,6 +16,10 @@ impl ByteSet {
         self.0[(b >> 6) as usize] |= 1 << (b & 63);
     }
 
+    pub fn remove(&mut self, b: u8) {
+        self.0[(b >> 6) as usize] &= !(1 << (b & 63));
+    }
+
     pub fn union(&mut self, o: &ByteSet) {
         for i in 0..4 {
             self.0[i] |= o.0[i];
@@ -26,6 +30,17 @@ impl ByteSet {
         for i in 0..4 {
             self.0[i] &= o.0[i];
         }
+    }
+
+    /// The set with only the last five bits of every byte.
+    pub fn fold(&self) -> u32 {
+        self.0.iter().fold(0, |all, w| all | *w as u32 | (*w >> 32) as u32)
+    }
+
+    /// Only ASCII, or only the other bytes.
+    pub fn half(&self, ascii: bool) -> ByteSet {
+        let w = self.0;
+        ByteSet(if ascii { [w[0], w[1], 0, 0] } else { [0, 0, w[2], w[3]] })
     }
 
     pub fn len(&self) -> u32 {
@@ -275,7 +290,10 @@ fn is_mark(u: u32) -> bool {
 }
 
 pub fn is_word(c: char) -> bool {
-    c == '_' || c.is_alphanumeric() || (c as u32 >= 0x300 && is_mark(c as u32))
+    if c.is_ascii() {
+        return c == '_' || c.is_ascii_alphanumeric();
+    }
+    c.is_alphanumeric() || (c as u32 >= 0x300 && is_mark(c as u32))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

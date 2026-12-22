@@ -200,11 +200,29 @@ def _(m):
         try:
             return compile(pattern, flags)
         except m.error as e:
-            if "global flags not at the start" not in str(e):
+            if "global flags not at the start" in str(e):
+                return compile_older(flags_first(pattern), flags)
+            if "bad escape" not in str(e) or e.pos is None or e.pos + 1 >= len(pattern):
                 raise
-            return compile(flags_first(pattern), flags)
+            # A letter without a meaning was the letter itself.
+            return compile_older(pattern[: e.pos] + pattern[e.pos + 1 :], flags)
 
     m._compile = compile_older
+    if not hasattr(m, "_compile_template"):
+        return
+    template = m._compile_template
+
+    def template_older(pattern, text):
+        try:
+            return template(pattern, text)
+        except m.error as e:
+            if "bad escape" not in str(e) or e.pos is None or e.pos + 1 >= len(text):
+                raise
+            # It stayed as it was in what comes in the place of a match.
+            back = text[e.pos : e.pos + 1]
+            return template_older(pattern, text[: e.pos] + back + text[e.pos :])
+
+    m._compile_template = template_older
 
 
 def flags_first(pattern):
@@ -380,7 +398,7 @@ def _(m):
 
     add(
         m,
-        readPlist=lambda path: with_file(path, "rb", m.load),
+        readPlist=lambda path, **options: with_file(path, "rb", lambda file: m.load(file, **options)),
         writePlist=lambda value, path: with_file(path, "wb", lambda file: m.dump(value, file)),
         readPlistFromBytes=m.loads,
         writePlistToBytes=m.dumps,

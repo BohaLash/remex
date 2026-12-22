@@ -763,3 +763,24 @@ fn answers_that_loops_wait_for() {
         l.until(line, |l| l.said(line));
     }
 }
+
+#[test]
+fn builds_and_numbers_with_names() {
+    let code = "import re, sublime, sublime_plugin\nfrom Default.exec import ExecCommand\n\
+        class MyBuildCommand(ExecCommand):\n\
+        \x20   def on_data(self, proc, data):\n        super().on_data(proc, data.upper())\n\
+        \x20   def on_finished(self, proc):\n        super().on_finished(proc)\n\
+        \x20       print('done', proc.exit_code(), self.output_view.substr(sublime.Region(0, 3)))\n\
+        class LookCommand(sublime_plugin.TextCommand):\n    def run(self, edit):\n\
+        \x20       F = sublime.RegionFlags\n\
+        \x20       print('flags', F['DRAW_EMPTY'] | sublime.HIDDEN, F.HIDDEN.name, sublime.DRAW_OUTLINED + 1, len(sublime.KindId))\n\
+        \x20       print('class', self.view.classify(0) & sublime.CLASS_LINE_START, sublime.KIND_TYPE[0])\n\
+        \x20       print('regex', re.sub('a', r'\\w', 'xa'), re.match(r'\\Pa', 'Pa') is not None)\n\
+        \x20       self.view.window().run_command('my_build', {'cmd': ['echo', 'abc']})\n";
+    let Some(mut l) = with("builds", code) else { return };
+    l.t.open("", "aa|\n");
+    l.run("look", "null");
+    for line in ["flags 129 HIDDEN 33 19", "class 64 2", "regex x\\w True", "done 0 ABC"] {
+        l.until(line, |l| l.said(line));
+    }
+}

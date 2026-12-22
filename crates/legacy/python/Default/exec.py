@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 
+import sublime
 import sublime_plugin
 
 
@@ -50,7 +51,7 @@ class AsyncProcess:
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
-        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        decoder = codecs.getincrementaldecoder(getattr(self.listener, "encoding", "utf-8"))("replace")
         while True:
             data = os.read(self.proc.stdout.fileno(), 1 << 16)
             text = decoder.decode(data, final=not data).replace("\r\n", "\n").replace("\r", "\n")
@@ -85,7 +86,88 @@ class AsyncProcess:
 
 
 class ExecCommand(sublime_plugin.WindowCommand, ProcessListener):
-    """Runs a build. The editor does that itself."""
+    """Runs a build for plugins that change how that goes. The builds of others
+    are done by the editor itself."""
 
-    def run(self, **args):
-        self.window.run_command("exec", args)
+    OUTPUT_LIMIT = 2**27
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.proc = self.output_view = None
+        self.quiet, self.encoding, self.debug_text = False, "utf-8", ""
+        self.errs_by_file, self.annotation_sets_by_buffer = {}, {}
+        self.show_errors_inline = False
+
+    def run(
+        self, cmd=None, shell_cmd=None, file_regex="", line_regex="", working_dir="", encoding="utf-8", env=None,
+        quiet=False, kill=False, kill_previous=False, update_annotations_only=False, word_wrap=True,
+        syntax="Packages/Text/Plain text.tmLanguage", **options,
+    ):
+        if update_annotations_only:
+            return
+        if self.proc and (kill or kill_previous):
+            self.proc.kill()
+            self.proc = None
+            if kill:
+                self.write("[Cancelled]")
+        if kill:
+            return
+        view = self.window.active_view()
+        if not working_dir and view and view.file_name():
+            working_dir = os.path.dirname(view.file_name())
+        self.output_view = self.window.create_output_panel("exec")
+        settings = {
+            "result_file_regex": file_regex, "result_line_regex": line_regex, "result_base_dir": working_dir,
+            "word_wrap": word_wrap, "line_numbers": False, "gutter": False, "scroll_past_end": False,
+        }
+        self.output_view.settings().update(settings)
+        self.output_view.assign_syntax(syntax)
+        self.encoding, self.quiet = encoding, quiet
+        if sublime.load_settings("Preferences.sublime-settings").get("show_panel_on_build", True):
+            self.window.run_command("show_panel", {"panel": "output.exec"})
+        all_env = dict((view and view.settings().get("build_env")) or {}, **(env or {}))
+        command = shell_cmd or (cmd if isinstance(cmd, str) else " ".join(cmd or ()))
+        self.debug_text = "[%s: %s]\n[dir: %s]" % ("shell_cmd" if shell_cmd else "cmd", command, working_dir)
+        try:
+            if working_dir:
+                os.chdir(working_dir)
+            self.proc = AsyncProcess(cmd, shell_cmd, all_env, self, **options)
+        except OSError as e:
+            return self.write("%s\n%s\n[Finished]" % (e, self.debug_text))
+        self.proc.start()
+
+    def is_enabled(self, kill=False, **_):
+        return not kill or (self.proc is not None and self.proc.poll())
+
+    def write(self, characters):
+        if self.output_view:
+            self.output_view.run_command(
+                "append", {"characters": characters, "force": True, "scroll_to_end": True}
+            )
+
+    def on_data(self, proc, data):
+        self.append_string(proc, data)
+
+    def on_finished(self, proc):
+        self.finish(proc)
+
+    # The names of older versions.
+
+    def append_string(self, proc, text):
+        if proc == self.proc:
+            self.write(text)
+
+    def finish(self, proc):
+        if proc != self.proc or self.quiet:
+            return
+        code, seconds = proc.exit_code(), time.time() - proc.start_time
+        if code:
+            self.write("[Finished in %.1fs with exit code %d]\n%s" % (seconds, code, self.debug_text))
+        else:
+            self.write("[Finished in %.1fs]" % seconds)
+
+    def update_annotations(self):
+        pass
+
+    def hide_annotations(self):
+        pass

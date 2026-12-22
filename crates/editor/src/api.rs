@@ -1,0 +1,1149 @@
+//! What plugins can do, as calls with plain values, so that hosts for any
+//! language can offer it. Names and meaning follow the API of Sublime Text:
+//! positions count characters, regions are `[a, b]`, views and windows are
+//! numbers.
+
+use crate::app::{App, Effect, FileDialog, Popup};
+use crate::files::{OpenFlags, parse_position};
+use crate::find::{FindFlags, Finder};
+use crate::motion;
+use crate::quick::{self, Item};
+use crate::region::Region;
+use crate::symbols::Kind;
+use crate::view::{RegionSet, ViewId};
+use crate::window::{Layout, WindowId};
+use remex_config::{Map, Settings, Value, json, map};
+use remex_syntax::{ScopeStack, Selector, scope_names, scope_string};
+use remex_text::{Encoding, LineEnding, Rope};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Functions of a plugin that are called later, known by number.
+pub trait Callbacks {
+    fn call(&self, app: &mut App, id: i64, args: Vec<Value>);
+}
+
+type Res = Result<Value, String>;
+
+struct Args<'a>(&'a [Value]);
+
+impl Args<'_> {
+    fn get(&self, i: usize) -> &Value {
+        self.0.get(i).unwrap_or(&Value::Null)
+    }
+    fn str(&self, i: usize) -> Result<&str, String> {
+        self.get(i).as_str().ok_or_else(|| format!("argument {} must be a string", i + 1))
+    }
+    fn text(&self, i: usize) -> &str {
+        self.get(i).as_str().unwrap_or("")
+    }
+    fn int(&self, i: usize, default: i64) -> i64 {
+        self.get(i).as_i64().unwrap_or(default)
+    }
+    fn index(&self, i: usize) -> usize {
+        self.int(i, 0).max(0) as usize
+    }
+    fn bool(&self, i: usize, default: bool) -> bool {
+        match self.get(i) {
+            Value::Null => default,
+            v => v.truthy(),
+        }
+    }
+    /// A callback, if one was given.
+    fn callback(&self, i: usize) -> Option<i64> {
+        self.get(i).as_i64()
+    }
+}
+
+/// Byte offset of a character.
+fn byte(rope: &Rope, at: i64) -> usize {
+    rope.char_to_byte((at.max(0) as usize).min(rope.char_len()))
+}
+
+fn region(rope: &Rope, v: &Value) -> Result<Region, String> {
+    match v {
+        Value::Array(r) if r.len() >= 2 => {
+            let at = |i: usize| r[i].as_f64().map(|n| byte(rope, n as i64)).ok_or("a region has two numbers");
+            Ok(Region::new(at(0)?, at(1)?))
+        }
+        v => {
+            let at = v.as_f64().ok_or("a position or region is missing")?;
+            Ok(Region::caret(byte(rope, at as i64)))
+        }
+    }
+}
+
+fn regions(rope: &Rope, v: &Value) -> Result<Vec<Region>, String> {
+    v.items().iter().map(|r| region(rope, r)).collect()
+}
+
+fn from_region(rope: &Rope, r: &Region) -> Value {
+    from_range(rope, &(r.a..r.b))
+}
+
+fn from_range(rope: &Rope, r: &Range<usize>) -> Value {
+    vec![rope.byte_to_char(r.start).into(), rope.byte_to_char(r.end).into()].into()
+}
+
+fn list<T>(items: impl IntoIterator<Item = T>, f: impl FnMut(T) -> Value) -> Value {
+    Value::Array(items.into_iter().map(f).collect())
+}
+
+fn strings<S: Into<String>>(items: impl IntoIterator<Item = S>) -> Value {
+    list(items, |s| Value::Str(s.into()))
+}
+
+fn path_value(p: &Path) -> Value {
+    p.to_string_lossy().as_ref().into()
+}
+
+fn id_of_view(v: Option<ViewId>) -> Value {
+    v.map(|v| v.0 as i64).into()
+}
+
+fn id_of_window(w: Option<WindowId>) -> Value {
+    w.map(|w| w.0 as i64).into()
+}
+
+/// Runs a function of the API. Arguments come in the order of Sublime Text;
+/// for functions of views and windows their number comes first.
+pub fn call(app: &mut App, back: &Rc<dyn Callbacks>, name: &str, args: &[Value]) -> Res {
+    let Some((class, method)) = name.split_once('.') else {
+        return Err(format!("there is no function {name}"));
+    };
+    let first = || args.first().and_then(Value::as_i64).unwrap_or(-1).max(0) as u64;
+    let rest = Args(args.get(1..).unwrap_or_default());
+    match class {
+        "app" => app_call(app, back, method, &Args(args)),
+        "settings" => settings_call(app, method, &Args(args)),
+        "window" => {
+            let w = WindowId(first());
+            match (app.window(w).is_some(), method) {
+                (known, "is_valid") => Ok(known.into()),
+                (true, _) => window_call(app, back, w, method, &rest),
+                (false, _) => Ok(Value::Null),
+            }
+        }
+        "view" => {
+            let v = ViewId(first());
+            match (app.views.contains_key(&v), method) {
+                (known, "is_valid") => Ok(known.into()),
+                (true, _) => view_call(app, back, v, method, &rest),
+                (false, _) => Ok(Value::Null),
+            }
+        }
+        _ => Err(format!("there is no function {name}")),
+    }
+    .map_err(|e| format!("{name}: {e}"))
+}
+
+fn later(back: &Rc<dyn Callbacks>, id: i64) -> impl Fn(&mut App, Vec<Value>) + 'static + use<> {
+    let back = back.clone();
+    move |app, args| back.call(app, id, args)
+}
+
+fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> Res {
+    Ok(match method {
+        "version" => env!("CARGO_PKG_VERSION").into(),
+        "platform" => match std::env::consts::OS {
+            "macos" => "osx",
+            "windows" => "windows",
+            _ => "linux",
+        }
+        .into(),
+        "arch" => if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }.into(),
+        "packages_path" => path_value(&app.prefs.paths.packages()),
+        "installed_packages_path" => path_value(&app.prefs.paths.installed()),
+        "local_path" => path_value(&app.prefs.paths.local()),
+        "cache_path" => path_value(&app.prefs.paths.local().join("Cache")),
+        "executable_path" => std::env::current_exe().map_or(Value::Null, |p| path_value(&p)),
+        "active_window" => id_of_window(app.active_window),
+        "windows" => list(&app.windows, |w| (w.id.0 as i64).into()),
+        "new_window" => id_of_window(Some(app.new_window())),
+        "run_command" => {
+            let name = a.str(0)?.to_owned();
+            app.run_in(None, None, &name, a.get(1)).into()
+        }
+        "log" => {
+            app.log(a.text(0));
+            Value::Null
+        }
+        "status_message" => {
+            app.status(None, a.text(0));
+            Value::Null
+        }
+        "get_clipboard" => app.platform.clipboard().unwrap_or_default().into(),
+        "set_clipboard" => {
+            app.platform.set_clipboard(a.text(0));
+            Value::Null
+        }
+        "open_url" => {
+            app.effects.push(Effect::OpenUrl(a.str(0)?.to_owned()));
+            Value::Null
+        }
+        // Text, buttons, and what gets the index of the button.
+        "ask" => {
+            let buttons: Vec<String> = a.get(1).items().iter().filter_map(Value::to_text).collect();
+            let buttons = if buttons.is_empty() { vec!["OK".to_owned()] } else { buttons };
+            let done = a.callback(2).map(|id| later(back, id));
+            app.effects.push(Effect::Ask(
+                a.text(0).to_owned(),
+                buttons,
+                Box::new(move |app, i| {
+                    if let Some(f) = done {
+                        f(app, vec![i.into()]);
+                    }
+                }),
+            ));
+            Value::Null
+        }
+        // Options and what gets the list of paths.
+        "file_dialog" => {
+            let o = a.get(0);
+            let directory = o.str("directory").map(PathBuf::from);
+            let flag = |k: &str| o.bool(k).unwrap_or(false);
+            let dialog = if flag("save") {
+                FileDialog::Save { directory, name: o.str("name").unwrap_or("").to_owned() }
+            } else {
+                let folders = flag("folders");
+                FileDialog::Open { folders, files: !folders, multiple: flag("multiple"), directory }
+            };
+            let done = later(back, a.callback(1).ok_or("a function is missing")?);
+            let w = app.active_window.ok_or("there is no window")?;
+            let done =
+                move |app: &mut App, paths: Vec<PathBuf>| done(app, vec![list(&paths, |p| path_value(p))]);
+            app.effects.push(Effect::Dialog(w, dialog, Box::new(done)));
+            Value::Null
+        }
+        "set_timeout" => {
+            let done = later(back, a.callback(0).ok_or("a function is missing")?);
+            let delay = Duration::from_millis(a.index(1) as u64);
+            app.after(delay, move |app| done(app, vec![]));
+            Value::Null
+        }
+        "score_selector" => score(ScopeStack::parse(a.str(0)?), a.str(1)?),
+        "find_resources" => {
+            let pattern = a.str(0)?;
+            let name = |f: &str| crate::sidebar::glob(pattern, f.rsplit('/').next().unwrap_or(f));
+            strings(app.prefs.packages.find(name))
+        }
+        "load_resource" => {
+            let path = a.str(0)?;
+            app.prefs.packages.read_text(path).ok_or_else(|| format!("{path} was not found"))?.into()
+        }
+        "packages" => strings(app.prefs.packages.names()),
+        "package_files" => strings(app.prefs.packages.package_files(a.str(0)?)),
+        "encode_value" => match a.bool(1, false) {
+            true => json::to_string_pretty(a.get(0)),
+            false => json::to_string(a.get(0)),
+        }
+        .into(),
+        "decode_value" => json::parse(a.str(0)?).map_err(|e| e.to_string())?,
+        "list_syntaxes" => list(app.prefs.syntaxes.syntaxes(), syntax_value),
+        "find_syntax_for_file" => {
+            let name = Path::new(a.str(0)?).file_name().map(|n| n.to_string_lossy().into_owned());
+            app.prefs.syntaxes.detect(name.as_deref(), a.text(1)).map(syntax_value).into()
+        }
+        "expand_variables" => {
+            let vars: Vec<(String, String)> = (a.get(1).as_object().iter().flat_map(|m| m.iter()))
+                .map(|(k, v)| (k.to_owned(), v.to_text().unwrap_or_default()))
+                .collect();
+            crate::exec::expand_vars(a.get(0), &vars)
+        }
+        "ui_info" => {
+            let settings = app.prefs.global();
+            let scheme = app.prefs.scheme(&settings);
+            map! {
+                "dark" => app.prefs.dark,
+                "color_scheme" => app.prefs.resolve_auto(&settings, "color_scheme"),
+                "theme" => app.prefs.resolve_auto(&settings, "theme"),
+                "background" => hex(scheme.background()),
+                "foreground" => hex(scheme.foreground()),
+            }
+            .into()
+        }
+        "macro" => {
+            let step = |(name, args): &(String, Value)| {
+                map! { "command" => name.as_str(), "args" => args.clone() }.into()
+            };
+            list(&app.macros.steps, step)
+        }
+        "plugin_status" => {
+            app.plugins.status = a.get(0).as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+            app.redraw = true;
+            Value::Null
+        }
+        _ => return Err("there is no such function".into()),
+    })
+}
+
+fn hex(c: remex_theme::Color) -> String {
+    let n = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", n(c.r), n(c.g), n(c.b))
+}
+
+fn syntax_value(s: &remex_syntax::SyntaxInfo) -> Value {
+    map! {
+        "path" => s.path.as_str(), "name" => s.name.as_str(), "scope" => s.scope.as_str(), "hidden" => s.hidden
+    }
+    .into()
+}
+
+/// Matching nothing counts as 0, and the least match as 1.
+fn score(scopes: ScopeStack, selector: &str) -> Value {
+    let score = Selector::new(selector).score(scopes);
+    Value::Int(score.map_or(0, |s| (s as i64).max(1)))
+}
+
+/// Settings of files such as `Preferences.sublime-settings`.
+fn settings_call(app: &mut App, method: &str, a: &Args) -> Res {
+    let name = a.str(0)?.to_owned();
+    Ok(match method {
+        "load" => Value::Object((*app.prefs.settings_file(&name)).clone()),
+        "get" => app.prefs.settings_file(&name).get(a.str(1)?).cloned().unwrap_or_else(|| a.get(2).clone()),
+        // Name and changes, where null removes a key.
+        "save" => {
+            let path = app.prefs.paths.user().join(&name);
+            let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{\n}\n".into());
+            for (k, v) in a.get(1).as_object().iter().flat_map(|m| m.iter()) {
+                let v = Some(v).filter(|v| !v.is_null());
+                text = json::set_key(&text, k, v).map_err(|e| format!("{name}: {e}"))?;
+            }
+            std::fs::create_dir_all(app.prefs.paths.user()).map_err(|e| e.to_string())?;
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            app.file_written(&path);
+            Value::Null
+        }
+        _ => return Err("there is no such function".into()),
+    })
+}
+
+fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &str, a: &Args) -> Res {
+    let win = app.window(w).expect("checked by the caller");
+    Ok(match method {
+        "active_view" => id_of_view(win.active_view()),
+        "focused_view" => id_of_view(win.focused_view()),
+        "views" => list(win.tabs(), |v| (v.0 as i64).into()),
+        "num_groups" => win.groups.len().into(),
+        "active_group" => win.active_group.into(),
+        "views_in_group" => {
+            list(win.groups.get(a.index(0)).map_or(&[][..], |g| &g.tabs), |v| (v.0 as i64).into())
+        }
+        "active_view_in_group" => id_of_view(win.groups.get(a.index(0)).and_then(|g| g.active)),
+        "transient_view_in_group" => id_of_view(win.groups.get(a.index(0)).and_then(|g| g.transient)),
+        "focus_group" => {
+            if let Some(v) = win.groups.get(a.index(0)).map(|g| g.active) {
+                match v {
+                    Some(v) => app.activate(w, v),
+                    None => app.window_mut(w).expect("known").active_group = a.index(0),
+                }
+            }
+            Value::Null
+        }
+        "focus_view" => {
+            let v = ViewId(a.index(0) as u64);
+            if app.window_of(v) == Some(w) {
+                app.activate(w, v);
+                app.focus_tabs(w);
+            }
+            Value::Null
+        }
+        "get_view_index" => {
+            let v = ViewId(a.index(0) as u64);
+            let found = win.group_of(v);
+            let at = found.and_then(|g| win.groups[g].tabs.iter().position(|t| *t == v));
+            let n = |i: Option<usize>| i.map_or(Value::Int(-1), Value::from);
+            vec![n(found), n(at)].into()
+        }
+        "set_view_index" => {
+            let v = ViewId(a.index(0) as u64);
+            let group = a.index(1).min(win.groups.len() - 1);
+            if win.group_of(v).is_some() {
+                crate::cmd_window::move_view(app, w, v, group);
+                let tabs = &mut app.window_mut(w).expect("known").groups[group].tabs;
+                if let Some(from) = tabs.iter().position(|t| *t == v) {
+                    tabs.remove(from);
+                    let to = a.index(2).min(tabs.len());
+                    tabs.insert(to, v);
+                }
+                app.redraw = true;
+            }
+            Value::Null
+        }
+        "new_file" => {
+            let v = app.new_file(w);
+            if !a.text(0).is_empty() {
+                let syntax = a.text(0).to_owned();
+                app.set_syntax(v, &syntax);
+            }
+            id_of_view(Some(v))
+        }
+        // Path, and flags: 1 has a position, 4 transient, 16 beside, 64 new.
+        "open_file" => {
+            let flags = a.int(1, 0);
+            let (path, at) = match flags & 1 {
+                0 => (a.str(0)?, None),
+                _ => parse_position(a.str(0)?),
+            };
+            let open = OpenFlags {
+                transient: flags & 4 != 0,
+                side_by_side: flags & 16 != 0,
+                new_view: flags & 64 != 0,
+                ..OpenFlags::default()
+            };
+            let v = app.open_file(w, Path::new(path), open);
+            if let (Some(v), Some((line, col))) = (v, at) {
+                app.go_to(v, line, col);
+            }
+            id_of_view(v)
+        }
+        "find_open_file" => {
+            let path = Path::new(a.str(0)?);
+            id_of_view(win.tabs().find(|v| app.buffer(*v).file.as_deref() == Some(path)))
+        }
+        "run_command" => {
+            let name = a.str(0)?.to_owned();
+            app.run_in(Some(w), None, &name, a.get(1)).into()
+        }
+        "folders" => list(&win.side_bar.folders, |f| path_value(&f.path)),
+        "project_file_name" => win.project_file.as_deref().map(path_value).into(),
+        "project_data" => {
+            let mut data = win.project.clone();
+            data.insert("folders", list(&win.side_bar.folders, |f| f.to_value()));
+            data.into()
+        }
+        "set_project_data" => {
+            let base = win.project_file.as_ref().and_then(|p| p.parent()).map(Path::to_owned);
+            let mut data = a.get(0).as_object().cloned().unwrap_or_default();
+            let folders = data.remove("folders").unwrap_or_default();
+            let folders = folders
+                .items()
+                .iter()
+                .filter_map(|f| crate::sidebar::Folder::from_value(f, base.as_deref()))
+                .collect();
+            let win = app.window_mut(w).expect("known");
+            win.project = data;
+            win.side_bar.folders = folders;
+            app.folders_changed(w);
+            if let Some(p) = app.window(w).and_then(|w| w.project_file.clone()) {
+                app.save_project(w, &p);
+            }
+            Value::Null
+        }
+        "extract_variables" => crate::exec::variables(app, w).into_iter().collect::<Map>().into(),
+        "status_message" => {
+            app.status(Some(w), a.text(0));
+            Value::Null
+        }
+        "create_output_panel" => {
+            let name = format!("output.{}", a.str(0)?);
+            let v = app.widget(w, &name);
+            app.set_text(v, "");
+            id_of_view(Some(v))
+        }
+        "find_output_panel" => id_of_view(win.widgets.get(&format!("output.{}", a.str(0)?)).copied()),
+        "destroy_output_panel" => {
+            let name = format!("output.{}", a.str(0)?);
+            if win.panel.as_deref() == Some(&name) {
+                crate::cmd_window::hide_panel(app, w, false);
+            }
+            if let Some(v) = app.window_mut(w).and_then(|w| w.widgets.remove(&name)) {
+                app.close_view(v);
+            }
+            Value::Null
+        }
+        "active_panel" => win.panel.as_deref().into(),
+        "panels" => {
+            let outputs = win.widgets.keys().filter(|k| k.starts_with("output."));
+            strings(
+                ["console", "find", "replace", "find_in_files"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .chain(outputs.cloned()),
+            )
+        }
+        // Items, selected index, placeholder, and what gets the index chosen
+        // or -1, and the index highlighted.
+        "show_quick_panel" => {
+            let items: Vec<Item> = a.get(0).items().iter().map(quick_item).collect();
+            let pick = a.callback(3).map(|id| Rc::new(later(back, id)));
+            let cancel = pick.clone();
+            let placeholder = a.text(2).to_owned();
+            let watch = a.callback(4).map(|id| later(back, id));
+            quick::show_with(
+                app,
+                w,
+                &placeholder,
+                items,
+                a.index(1),
+                Box::new(move |app, i| {
+                    if let Some(f) = pick {
+                        f(app, vec![i.into()]);
+                    }
+                }),
+                watch.map(|f| Rc::new(move |app: &mut App, i: usize| f(app, vec![i.into()])) as _),
+                Some(Box::new(move |app| {
+                    if let Some(f) = cancel {
+                        f(app, vec![Value::Int(-1)]);
+                    }
+                })),
+            );
+            Value::Null
+        }
+        // Caption, text, and what gets the text at the end, each change, and
+        // when it is cancelled.
+        "show_input_panel" => {
+            let f = |i: usize| a.callback(i).map(|id| later(back, id));
+            let (done, change, cancel) = (f(2), f(3), f(4));
+            let (caption, text) = (a.text(0).to_owned(), a.text(1).to_owned());
+            quick::input_with(
+                app,
+                w,
+                &caption,
+                &text,
+                Box::new(move |app, text| {
+                    if let Some(f) = done {
+                        f(app, vec![text.into()]);
+                    }
+                }),
+                change.map(|f| Rc::new(move |app: &mut App, text: String| f(app, vec![text.into()])) as _),
+                Some(Box::new(move |app| {
+                    if let Some(f) = cancel {
+                        f(app, vec![]);
+                    }
+                })),
+            );
+            id_of_view(app.window(w).and_then(|w| w.overlay.as_ref()).map(|o| o.input))
+        }
+        "layout" => win.layout.to_value(),
+        "set_layout" => {
+            let layout = Layout::from_value(a.get(0)).ok_or("not a layout")?;
+            app.window_mut(w).expect("known").set_layout(layout);
+            app.redraw = true;
+            Value::Null
+        }
+        "is_sidebar_visible" => win.side_bar_visible.into(),
+        "is_minimap_visible" => win.minimap_visible.into(),
+        "is_status_bar_visible" => win.status_bar_visible.into(),
+        "get_tabs_visible" => win.tabs_visible.into(),
+        "set_visible" => {
+            let on = a.bool(1, true);
+            let win = app.window_mut(w).expect("known");
+            match a.str(0)? {
+                "sidebar" => win.side_bar_visible = on,
+                "minimap" => win.minimap_visible = on,
+                "status_bar" => win.status_bar_visible = on,
+                "tabs" => win.tabs_visible = on,
+                _ => return Err("nothing has that name".into()),
+            }
+            app.redraw = true;
+            Value::Null
+        }
+        "bring_to_front" => {
+            app.effects.push(Effect::BringToFront(w));
+            Value::Null
+        }
+        "close" => {
+            app.close_window(w);
+            Value::Null
+        }
+        // Name, and whether definitions or uses are wanted.
+        "lookup_symbol" => {
+            let found = app.index.find(a.str(0)?, a.bool(1, true));
+            list(&found, |l| {
+                map! { "path" => path_value(&l.path), "row" => l.line, "col" => l.column }.into()
+            })
+        }
+        _ => return Err("there is no such function".into()),
+    })
+}
+
+fn quick_item(v: &Value) -> Item {
+    let lines = |v: &Value| -> Vec<String> { v.items().iter().filter_map(Value::to_text).collect() };
+    match v {
+        Value::Object(_) => Item {
+            label: v.str("trigger").unwrap_or("").into(),
+            details: match v.get("details") {
+                Some(d @ Value::Array(_)) => crate::complete::strip_tags(&lines(d).join("  ")),
+                d => crate::complete::strip_tags(d.and_then(Value::as_str).unwrap_or("")),
+            },
+            annotation: v.str("annotation").unwrap_or("").into(),
+            kind: v.get("kind").map_or(Kind::Ambiguous, crate::complete::kind_of),
+        },
+        Value::Array(_) => {
+            let mut all = lines(v);
+            let label = if all.is_empty() { String::new() } else { all.remove(0) };
+            Item { details: all.join("  "), ..Item::new(label) }
+        }
+        v => Item::new(v.to_text().unwrap_or_default()),
+    }
+}
+
+pub mod class {
+    pub const WORD_START: i64 = 1;
+    pub const WORD_END: i64 = 2;
+    pub const PUNCTUATION_START: i64 = 4;
+    pub const PUNCTUATION_END: i64 = 8;
+    pub const SUB_WORD_START: i64 = 16;
+    pub const SUB_WORD_END: i64 = 32;
+    pub const LINE_START: i64 = 64;
+    pub const LINE_END: i64 = 128;
+    pub const EMPTY_LINE: i64 = 256;
+}
+
+/// What a position is, as flags. Separators can be replaced.
+fn classify(rope: &Rope, at: usize, separators: &str) -> i64 {
+    // 0 is space, 1 punctuation, and 2 a word.
+    let kind = |c: Option<char>| match c {
+        None => 0,
+        Some(c) if c.is_whitespace() => 0,
+        Some(c) if separators.contains(c) => 1,
+        Some(_) => 2,
+    };
+    let (before, after) = (rope.char_before(at), rope.char_at(at));
+    let (l, r) = (kind(before), kind(after));
+    let mut out = 0;
+    let mut add = |on: bool, flag: i64| out |= if on { flag } else { 0 };
+    add(l != 2 && r == 2, class::WORD_START);
+    add(l == 2 && r != 2, class::WORD_END);
+    add(l != 1 && r == 1, class::PUNCTUATION_START);
+    add(l == 1 && r != 1, class::PUNCTUATION_END);
+    let hump = l == 2 && r == 2 && {
+        let (b, a) = (before.unwrap_or(' '), after.unwrap_or(' '));
+        !b.is_uppercase() && a.is_uppercase() || b == '_' && a != '_' || a == '_' && b != '_'
+    };
+    add(hump && after != Some('_'), class::SUB_WORD_START);
+    add(hump && before != Some('_'), class::SUB_WORD_END);
+    let (first, last) = (matches!(before, None | Some('\n')), matches!(after, None | Some('\n')));
+    add(first, class::LINE_START);
+    add(last, class::LINE_END);
+    add(first && last, class::EMPTY_LINE);
+    out
+}
+
+fn separators(app: &App, v: ViewId, given: &str) -> String {
+    match given {
+        "" => app
+            .view(v)
+            .settings
+            .str("word_separators")
+            .unwrap_or("./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?")
+            .into(),
+        s => s.to_owned(),
+    }
+}
+
+/// The next position of a class, or the end of the text.
+fn find_class(rope: &Rope, mut at: usize, forward: bool, classes: i64, separators: &str) -> usize {
+    loop {
+        let next = if forward { rope.next_char(at) } else { rope.prev_char(at) };
+        if next == at {
+            return at;
+        }
+        at = next;
+        if classify(rope, at, separators) & classes != 0 {
+            return at;
+        }
+    }
+}
+
+/// Changes text as one step, or as part of the command that is running.
+fn change(app: &mut App, v: ViewId, changes: Vec<(Range<usize>, Vec<u8>)>) {
+    let f = |app: &mut App| {
+        app.edit(v, &changes);
+        true
+    };
+    if app.buffer(v).is_in_step() {
+        f(app);
+    } else {
+        app.step(v, "", &Value::Null, f);
+    }
+}
+
+fn finder(pattern: &str, flags: i64) -> Result<Finder, String> {
+    Finder::new(pattern, FindFlags { regex: flags & 1 == 0, case: flags & 2 == 0, word: flags & 4 != 0 })
+}
+
+fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a: &Args) -> Res {
+    let rope = app.rope(v);
+    let at = |i: usize| byte(&rope, a.int(i, 0));
+    let point = |b: usize| Value::from(rope.byte_to_char(b));
+    let both = |r: Range<usize>| from_range(&rope, &r);
+    Ok(match method {
+        "buffer_id" => (app.buffer(v).id.0 as i64).into(),
+        "window" => {
+            let owner = |w: &&crate::window::Window| w.widgets.values().any(|x| *x == v);
+            id_of_window(app.window_of(v).or_else(|| app.windows.iter().find(owner).map(|w| w.id)))
+        }
+        "file_name" => app.buffer(v).file.as_deref().map(path_value).into(),
+        "name" => app.buffer(v).name.as_str().into(),
+        "set_name" => {
+            app.buffer_mut(v).name = a.text(0).to_owned();
+            app.redraw = true;
+            Value::Null
+        }
+        "element" => app.view(v).element.as_deref().into(),
+        "is_dirty" => app.buffer(v).is_dirty().into(),
+        "is_loading" => false.into(),
+        "is_read_only" => app.buffer(v).read_only.into(),
+        "set_read_only" => {
+            app.buffer_mut(v).read_only = a.bool(0, true);
+            Value::Null
+        }
+        "is_scratch" => app.buffer(v).scratch.into(),
+        "set_scratch" => {
+            app.buffer_mut(v).scratch = a.bool(0, true);
+            app.redraw = true;
+            Value::Null
+        }
+        "encoding" => app.buffer(v).encoding.name().into(),
+        "set_encoding" => {
+            app.buffer_mut(v).encoding = Encoding::from_name(a.str(0)?).ok_or("unknown encoding")?;
+            Value::Null
+        }
+        "line_endings" => app.buffer(v).line_ending.name().into(),
+        "set_line_endings" => {
+            app.buffer_mut(v).line_ending = LineEnding::from_name(a.str(0)?).ok_or("unknown line ending")?;
+            Value::Null
+        }
+        "size" => rope.char_len().into(),
+        "change_count" => (app.buffer(v).change_count as i64).into(),
+        "substr" => {
+            let r = region(&rope, a.get(0))?;
+            let single = !matches!(a.get(0), Value::Array(_));
+            let range = if single { r.a..rope.next_char(r.a) } else { r.range() };
+            rope.text(range).into()
+        }
+        "insert" => {
+            let (at, text) = (at(0), a.str(1)?);
+            change(app, v, vec![(at..at, text.as_bytes().to_vec())]);
+            text.chars().count().into()
+        }
+        "replace" => {
+            let r = region(&rope, a.get(0))?;
+            change(app, v, vec![(r.range(), a.str(1)?.as_bytes().to_vec())]);
+            Value::Null
+        }
+        "erase" => {
+            change(app, v, vec![(region(&rope, a.get(0))?.range(), vec![])]);
+            Value::Null
+        }
+        "sel" => list(&*app.view(v).selection, |r| from_region(&rope, r)),
+        "set_sel" => {
+            let new = regions(&rope, a.get(0))?;
+            if app.buffer(v).is_in_step() {
+                app.select(v, new);
+            } else {
+                app.step(v, "", &Value::Null, |app| {
+                    app.select(v, new);
+                    true
+                });
+            }
+            app.redraw = true;
+            Value::Null
+        }
+        "line" | "full_line" => {
+            let r = region(&rope, a.get(0))?;
+            let mut end = rope.line_end(r.end());
+            if method == "full_line" {
+                end = rope.next_char(end);
+            }
+            both(rope.line_start(r.begin())..end)
+        }
+        "lines" | "split_by_newlines" => {
+            let r = region(&rope, a.get(0))?;
+            let whole = method == "lines";
+            let mut out = Vec::new();
+            let (first, last) = (rope.byte_to_line(r.begin()), rope.byte_to_line(r.end()));
+            for line in first..=last {
+                let start = rope.line_to_byte(line);
+                let (mut s, mut e) = (start, rope.line_end(start));
+                if !whole {
+                    (s, e) = (s.max(r.begin()), e.min(r.end()));
+                }
+                out.push(both(s..e));
+            }
+            out.into()
+        }
+        "word" => {
+            let r = region(&rope, a.get(0))?;
+            let o = &app.view(v).options;
+            let (l, e) = (motion::word_at(&rope, r.begin(), o), motion::word_at(&rope, r.end(), o));
+            both(if r.is_empty() { l } else { l.start.min(r.begin())..e.end.max(r.end()) })
+        }
+        "classify" => classify(&rope, at(0), &separators(app, v, "")).into(),
+        "find_by_class" => {
+            let s = separators(app, v, a.text(3));
+            point(find_class(&rope, at(0), a.bool(1, true), a.int(2, 0), &s))
+        }
+        "expand_by_class" => {
+            let r = region(&rope, a.get(0))?;
+            let (classes, s) = (a.int(1, 0), separators(app, v, a.text(2)));
+            let is = |at: usize| classify(&rope, at, &s) & classes != 0;
+            let start = if is(r.begin()) && !r.is_empty() {
+                r.begin()
+            } else {
+                find_class(&rope, r.begin(), false, classes, &s)
+            };
+            let end = if is(r.end()) && !r.is_empty() {
+                r.end()
+            } else {
+                find_class(&rope, r.end(), true, classes, &s)
+            };
+            both(start..end)
+        }
+        "rowcol" => {
+            let at = at(0);
+            let (line, start) = (rope.byte_to_line(at), rope.line_start(at));
+            vec![line.into(), (rope.byte_to_char(at) - rope.byte_to_char(start)).into()].into()
+        }
+        // The same with columns in bytes or in units of UTF-16.
+        "rowcol_utf8" | "rowcol_utf16" => {
+            let at = at(0);
+            let start = rope.line_start(at);
+            let col = match method {
+                "rowcol_utf8" => at - start,
+                _ => rope.text(start..at).encode_utf16().count(),
+            };
+            vec![rope.byte_to_line(at).into(), col.into()].into()
+        }
+        "text_point" => {
+            let row = a.index(0);
+            if row >= rope.line_count() {
+                return Ok(rope.char_len().into());
+            }
+            let start = rope.byte_to_char(rope.line_to_byte(row));
+            let at = (start + a.index(1)).min(rope.char_len());
+            // Columns beyond the end of a line lead to its end, if asked.
+            let end = rope.byte_to_char(rope.line_end(rope.line_to_byte(row)));
+            if a.bool(2, false) { at.min(end) } else { at }.into()
+        }
+        "text_point_utf8" | "text_point_utf16" => {
+            if a.index(0) >= rope.line_count() {
+                return Ok(rope.char_len().into());
+            }
+            let start = rope.line_to_byte(a.index(0));
+            let end = rope.line_end(start);
+            if method == "text_point_utf8" {
+                return Ok(point(rope.floor_char((start + a.index(1)).min(end))));
+            }
+            let mut left = a.index(1);
+            let line = rope.text(start..end);
+            let before = line.chars().take_while(|c| {
+                let fits = left >= c.len_utf16();
+                left = left.saturating_sub(c.len_utf16());
+                fits
+            });
+            (rope.byte_to_char(start) + before.count()).into()
+        }
+        // Pattern, start, and flags: 1 literal, 2 ignore case, 4 whole words,
+        // 8 backwards, 16 around the end.
+        "find" => {
+            let (from, flags) = (at(1), a.int(2, 0));
+            let f = finder(a.str(0)?, flags)?;
+            let (all, around) = (0..rope.len(), flags & 16 != 0);
+            let found = if flags & 8 != 0 {
+                f.prev(&rope, 0..from).or_else(|| f.prev(&rope, all).filter(|_| around))
+            } else {
+                f.next(&rope, from..rope.len()).or_else(|| f.next(&rope, all).filter(|_| around))
+            };
+            found.map(both).into()
+        }
+        // Pattern, flags, format for what is extracted, and region.
+        "find_all" => {
+            let f = finder(a.str(0)?, a.int(1, 0))?;
+            let within = match a.get(3) {
+                Value::Null => 0..rope.len(),
+                r => region(&rope, r)?.range(),
+            };
+            let found = f.all(&rope, within, 1_000_000);
+            let ranges = list(&found, |r| both(r.clone()));
+            match a.get(2).as_str() {
+                Some(format) => {
+                    vec![ranges, list(&found, |r| f.replacement(&rope, r, format, false).into())].into()
+                }
+                None => ranges,
+            }
+        }
+        "visible_region" => both(app.view(v).visible_range(&rope)),
+        "show" | "show_at_center" => {
+            let r = region(&rope, a.get(0))?;
+            app.view_mut(v).show(&rope, r.b, method == "show_at_center");
+            app.redraw = true;
+            Value::Null
+        }
+        "viewport_position" => {
+            let (x, y) = app.view(v).scroll;
+            vec![f64::from(x).into(), y.into()].into()
+        }
+        "set_viewport_position" => {
+            let n = |i: usize| a.get(0).items().get(i).and_then(Value::as_f64).unwrap_or(0.0);
+            let view = app.view_mut(v);
+            view.scroll = (n(0) as f32, n(1));
+            if !a.bool(1, true) {
+                view.shown_y = view.scroll.1;
+            }
+            view.clamp_scroll();
+            app.redraw = true;
+            Value::Null
+        }
+        "viewport_extent" => {
+            let (w, h) = app.view(v).size;
+            vec![f64::from(w).into(), f64::from(h).into()].into()
+        }
+        "layout_extent" => {
+            let view = app.view(v);
+            let height = view.row_count() as f64 * f64::from(view.line_height());
+            vec![f64::from(view.content_width()).into(), height.into()].into()
+        }
+        "line_height" => f64::from(app.view(v).line_height()).into(),
+        "em_width" => f64::from(app.view(v).measure().em()).into(),
+        "text_to_layout" => {
+            let (row, x) = app.view(v).locate(&rope, at(0));
+            vec![f64::from(x).into(), (row as f64 * f64::from(app.view(v).line_height())).into()].into()
+        }
+        "layout_to_text" => {
+            let n = |i: usize| a.get(0).items().get(i).and_then(Value::as_f64).unwrap_or(0.0);
+            let view = app.view(v);
+            let row = (n(1).max(0.0) / f64::from(view.line_height())) as usize;
+            point(view.hit_row(&rope, row.min(view.row_count() - 1), n(0) as f32, false))
+        }
+        "scope_name" => format!("{} ", scope_string(app.buffer_mut(v).scope_at(at(0)))).into(),
+        "match_selector" => {
+            let scopes = app.buffer_mut(v).scope_at(at(0));
+            Selector::new(a.str(1)?).matches(scopes).into()
+        }
+        "score_selector" => score(app.buffer_mut(v).scope_at(at(0)), a.str(1)?),
+        "extract_scope" => {
+            let at = at(0);
+            let scopes = app.buffer_mut(v).scope_at(at);
+            let (first, last) = (rope.byte_to_line(at).saturating_sub(200), rope.byte_to_line(at) + 200);
+            let last = last.min(rope.line_count() - 1);
+            let start = rope.line_to_byte(first);
+            let depth = scope_names(scopes).len();
+            let inside = |s: ScopeStack| scope_names(s).get(..depth) == Some(&scope_names(scopes)[..]);
+            let (mut from, mut found) = (start, at..at);
+            for (end, s) in app.buffer_mut(v).scopes_in(start..rope.line_end(rope.line_to_byte(last))) {
+                if !inside(s) {
+                    if from > at {
+                        break;
+                    }
+                    found = end..end;
+                } else {
+                    found = (if found.is_empty() { from } else { found.start })..end;
+                }
+                from = end;
+                if !inside(s) && from > at {
+                    break;
+                }
+            }
+            both(found)
+        }
+        "find_by_selector" => {
+            let selector = Selector::new(a.str(0)?);
+            let mut out: Vec<Range<usize>> = Vec::new();
+            let mut from = 0;
+            for (end, s) in app.buffer_mut(v).scopes_in(0..rope.len()) {
+                if selector.matches(s) {
+                    match out.last_mut() {
+                        Some(last) if last.end == from => last.end = end,
+                        _ => out.push(from..end),
+                    }
+                }
+                from = end;
+            }
+            list(out, both)
+        }
+        "extract_tokens_with_scopes" => {
+            let r = region(&rope, a.get(0))?;
+            let line = rope.line_start(r.begin());
+            let mut from = line;
+            let mut out = Vec::new();
+            for (end, s) in app.buffer_mut(v).scopes_in(line..r.end().max(rope.next_char(r.begin()))) {
+                if end > r.begin() {
+                    out.push(vec![both(from..end), format!("{} ", scope_string(s)).into()].into());
+                }
+                from = end;
+            }
+            Value::Array(out)
+        }
+        "indentation_level" | "indented_region" => {
+            let o = &app.view(v).options;
+            let columns = |line: usize| {
+                let start = rope.line_to_byte(line);
+                let text = rope.text(start..rope.line_end(start));
+                (!text.trim().is_empty()).then(|| motion::indent_columns(&text, o.tab_size))
+            };
+            let line = rope.byte_to_line(at(0));
+            let level = columns(line).unwrap_or(0);
+            if method == "indentation_level" {
+                return Ok((level / o.tab_size.max(1)).into());
+            }
+            let deep = |l: usize| columns(l).is_none_or(|c| c >= level);
+            let (mut first, mut last) = (line, line);
+            while first > 0 && deep(first - 1) {
+                first -= 1;
+            }
+            while last + 1 < rope.line_count() && deep(last + 1) {
+                last += 1;
+            }
+            both(rope.line_to_byte(first)..rope.next_char(rope.line_end(rope.line_to_byte(last))))
+        }
+        "meta_info" => {
+            let scopes = app.buffer_mut(v).scope_at(at(1));
+            app.prefs.metadata.get(a.str(0)?, scopes).cloned().unwrap_or_default()
+        }
+        "syntax" => app.prefs.syntaxes.by_path(app.buffer(v).syntax()).map(syntax_value).into(),
+        "assign_syntax" => {
+            let name = a.str(0)?;
+            let path = match name.strip_prefix("scope:") {
+                Some(scope) => app.prefs.syntaxes.by_scope(scope).map(|s| s.path.clone()),
+                None => Some(name.to_owned()),
+            };
+            app.set_syntax(v, &path.ok_or("unknown syntax")?);
+            Value::Null
+        }
+        "symbols" => list(app.symbols(v), |(name, s)| {
+            let kind = Kind::of_scope(&scope_names(s.scope));
+            let start = rope.line_to_byte(s.line.min(rope.line_count() - 1));
+            let kind = crate::complete::kind_number(kind);
+            vec![both(start..rope.line_end(start)), name.into(), kind.into()].into()
+        }),
+        "get_setting" => app.view(v).settings.get(a.str(0)?).cloned().unwrap_or_else(|| a.get(1).clone()),
+        "has_setting" => app.view(v).settings.get(a.str(0)?).is_some().into(),
+        "set_setting" => {
+            let key = a.str(0)?.to_owned();
+            app.view_mut(v).settings.set(&key, a.get(1).clone());
+            app.view_setting_changed(v, &key);
+            Value::Null
+        }
+        "erase_setting" => {
+            let key = a.str(0)?.to_owned();
+            app.view_mut(v).settings.erase(&key);
+            app.view_setting_changed(v, &key);
+            Value::Null
+        }
+        "settings" => Value::Object(Settings::flatten(&app.view(v).settings)),
+        // Key, regions, scope, icon, flags, annotations.
+        "add_regions" => {
+            let set = RegionSet {
+                regions: regions(&rope, a.get(1))?,
+                scope: a.text(2).to_owned(),
+                icon: a.text(3).to_owned(),
+                flags: a.int(4, 0) as u32,
+                annotations: (a.get(5).items().iter())
+                    .filter_map(Value::as_str)
+                    .map(crate::complete::strip_tags)
+                    .collect(),
+            };
+            app.view_mut(v).regions.insert(a.str(0)?.to_owned(), set);
+            app.redraw = true;
+            Value::Null
+        }
+        "get_regions" => {
+            let set = app.view(v).regions.get(a.str(0)?);
+            list(set.map_or(&[][..], |s| &s.regions), |r| from_region(&rope, r))
+        }
+        "erase_regions" => {
+            app.redraw |= app.view_mut(v).regions.remove(a.str(0)?).is_some();
+            Value::Null
+        }
+        "set_status" => {
+            let (key, text) = (a.str(0)?.to_owned(), a.text(1).to_owned());
+            let status = &mut app.view_mut(v).status;
+            match text.is_empty() {
+                true => drop(status.remove(&key)),
+                false => drop(status.insert(key, text)),
+            }
+            app.redraw = true;
+            Value::Null
+        }
+        "get_status" => app.view(v).status.get(a.str(0)?).map_or("", |s| s).into(),
+        "erase_status" => {
+            app.redraw |= app.view_mut(v).status.remove(a.str(0)?).is_some();
+            Value::Null
+        }
+        "fold" | "unfold" => {
+            let given = match a.get(0) {
+                Value::Array(r) if r.first().is_some_and(|x| matches!(x, Value::Array(_))) => {
+                    regions(&rope, a.get(0))?
+                }
+                r => vec![region(&rope, r)?],
+            };
+            let ranges: Vec<_> = given.iter().map(Region::range).collect();
+            app.redraw = true;
+            match method {
+                "fold" => app.view_mut(v).fold(&rope, ranges).into(),
+                _ => list(app.view_mut(v).unfold(&rope, &ranges), both),
+            }
+        }
+        "folded_regions" => list(app.view(v).folds(), |r| both(r.clone())),
+        // Content, place, width, height, and what gets links and the end.
+        "show_popup" => {
+            app.hide_popup();
+            let place = a.int(1, -1);
+            let place = if place < 0 { app.view(v).selection.first().b } else { byte(&rope, place) };
+            let size = |i: usize, default: f64| a.get(i).as_f64().unwrap_or(default) as f32;
+            let navigate = a.callback(4).map(|id| later(back, id));
+            let hide = a.callback(5).map(|id| later(back, id));
+            app.popup = Some(Popup {
+                view: v,
+                at: place,
+                html: a.text(0).to_owned(),
+                max_width: size(2, 320.0),
+                max_height: size(3, 240.0),
+                on_navigate: navigate
+                    .map(|f| Rc::new(move |app: &mut App, href: &str| f(app, vec![href.into()])) as _),
+                on_hide: hide.map(|f| Rc::new(move |app: &mut App| f(app, vec![])) as _),
+            });
+            app.redraw = true;
+            Value::Null
+        }
+        "update_popup" => {
+            if let Some(p) = app.popup.as_mut().filter(|p| p.view == v) {
+                p.html = a.text(0).to_owned();
+                app.redraw = true;
+            }
+            Value::Null
+        }
+        "hide_popup" => {
+            app.hide_popup();
+            Value::Null
+        }
+        "is_popup_visible" => app.popup.as_ref().is_some_and(|p| p.view == v).into(),
+        "is_auto_complete_visible" => app.completions.is_visible(v).into(),
+        "run_command" => {
+            let name = a.str(0)?.to_owned();
+            app.run_in(app.window_of(v), Some(v), &name, a.get(1)).into()
+        }
+        "overwrite_status" => app.view(v).overwrite.into(),
+        "set_overwrite_status" => {
+            app.view_mut(v).overwrite = a.bool(0, true);
+            app.redraw = true;
+            Value::Null
+        }
+        "command_history" => match app.buffer(v).history(a.int(0, 0)) {
+            Some((name, args, repeat)) => vec![name.into(), args, repeat.into()].into(),
+            None => vec![Value::Null, Value::Null, Value::Int(0)].into(),
+        },
+        "retarget" => {
+            app.buffer_mut(v).file = Some(PathBuf::from(a.str(0)?));
+            app.redraw = true;
+            Value::Null
+        }
+        "clones" => {
+            list(app.views_of(app.buffer(v).id).into_iter().filter(|x| *x != v), |x| (x.0 as i64).into())
+        }
+        "close" => {
+            let dirty = app.buffer(v).is_dirty() && !app.buffer(v).scratch;
+            match dirty {
+                true => app.close_views(vec![v], Box::new(|_| {})),
+                false => app.close_view(v),
+            }
+            (!dirty).into()
+        }
+        _ => return Err("there is no such function".into()),
+    })
+}

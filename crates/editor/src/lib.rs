@@ -1,6 +1,7 @@
 //! The editor without its user interface: buffers, views, windows and all
 //! commands. Everything runs on one thread and can be tested without a screen.
 
+pub mod api;
 pub mod app;
 pub mod buffer;
 mod cmd_app;

@@ -37,6 +37,7 @@ type Pick = Box<dyn FnOnce(&mut App, usize)>;
 type Watch = Rc<dyn Fn(&mut App, usize)>;
 type Cancel = Box<dyn FnOnce(&mut App)>;
 type Enter = Box<dyn FnOnce(&mut App, String)>;
+type Change = Rc<dyn Fn(&mut App, String)>;
 
 pub enum OverlayMode {
     /// Files, and after `@`, `#` or `:` symbols, words and lines.
@@ -55,6 +56,7 @@ pub enum OverlayMode {
     Input {
         caption: String,
         enter: Option<Enter>,
+        change: Option<Change>,
         cancel: Option<Cancel>,
     },
 }
@@ -127,7 +129,19 @@ pub fn show_with(
 }
 
 pub fn input(app: &mut App, w: WindowId, caption: &str, text: &str, enter: Enter, cancel: Option<Cancel>) {
-    let mode = OverlayMode::Input { caption: caption.to_owned(), enter: Some(enter), cancel };
+    input_with(app, w, caption, text, enter, None, cancel);
+}
+
+pub fn input_with(
+    app: &mut App,
+    w: WindowId,
+    caption: &str,
+    text: &str,
+    enter: Enter,
+    change: Option<Change>,
+    cancel: Option<Cancel>,
+) {
+    let mode = OverlayMode::Input { caption: caption.to_owned(), enter: Some(enter), change, cancel };
     open(app, w, caption, vec![], mode, text);
     if let Some(v) = app.window(w).and_then(|w| w.overlay.as_ref()).map(|o| o.input) {
         app.select(v, vec![Region::new(0, text.len())]);
@@ -197,6 +211,12 @@ fn split_goto(text: &str) -> (&str, Option<(char, &str)>) {
 pub fn input_changed(app: &mut App, v: ViewId, modified: bool) {
     let w = app.windows.iter().find(|w| w.overlay.as_ref().is_some_and(|o| o.input == v)).map(|w| w.id);
     if let Some(w) = w.filter(|_| modified) {
+        if let Some(OverlayMode::Input { change: Some(f), .. }) =
+            app.window(w).and_then(|w| w.overlay.as_ref()).map(|o| &o.mode)
+        {
+            let f = f.clone();
+            return f(app, app.text(v));
+        }
         refilter(app, w);
         highlighted(app, w);
     }
@@ -506,6 +526,9 @@ pub fn show_commands(app: &mut App, w: WindowId, text: &str) {
         for c in v.items() {
             let (Some(caption), Some(command)) = (c.str("caption"), c.str("command")) else { continue };
             let args = c.get("args").cloned().unwrap_or_default();
+            if !app.is_enabled(command, &args) {
+                continue;
+            }
             let mut item = Item::new(caption);
             item.annotation = app.prefs.keymap.keys_for(command, &args).unwrap_or_default();
             found.push((item, (command.to_owned(), args)));

@@ -24,6 +24,8 @@ pub enum Event {
     PreCloseWindow(WindowId),
     PostCommand(Option<ViewId>, String, Value),
     PackagesChanged,
+    /// Of one view, or of files.
+    SettingsChanged(Option<ViewId>),
     Exit,
 }
 
@@ -46,6 +48,7 @@ impl Event {
             Event::PreCloseWindow(_) => "on_pre_close_window",
             Event::PostCommand(..) => "on_post_command",
             Event::PackagesChanged => "on_packages_changed",
+            Event::SettingsChanged(_) => "on_settings_changed",
             Event::Exit => "on_exit",
         }
     }
@@ -63,7 +66,7 @@ impl Event {
             | Event::Modified(v)
             | Event::SelectionModified(v)
             | Event::Hover(v, ..) => Some(*v),
-            Event::PostCommand(v, ..) => *v,
+            Event::PostCommand(v, ..) | Event::SettingsChanged(v) => *v,
             _ => None,
         }
     }
@@ -129,6 +132,13 @@ impl App {
         args: &Value,
     ) -> bool {
         self.hosts().iter().any(|h| h.run_window(self, window, name, args))
+    }
+
+    /// Whether a command makes sense now. Commands without a plugin that
+    /// knows better always do.
+    pub fn is_enabled(&mut self, name: &str, args: &Value) -> bool {
+        let view = self.active_window.and_then(|w| self.window(w)?.active_view());
+        self.hosts().iter().find_map(|h| h.is_enabled(self, view, name, args)).unwrap_or(true)
     }
 
     pub(crate) fn plugins_context(&mut self, view: ViewId, c: &Condition) -> Option<bool> {

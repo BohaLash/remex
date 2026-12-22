@@ -310,6 +310,21 @@ impl Buffer {
         }
     }
 
+    /// Is a command changing the text right now?
+    pub fn is_in_step(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// A command that changed the text: 0 is the last one, negative numbers
+    /// are older, and positive ones were undone. With its repetitions.
+    pub fn history(&self, index: i64) -> Option<(String, Value, usize)> {
+        let step = match index {
+            i if i > 0 => self.redo.iter().rev().nth(i as usize - 1),
+            i => self.undo.iter().rev().nth(i.unsigned_abs() as usize),
+        }?;
+        Some((step.command.clone(), step.args.clone(), step.repeat))
+    }
+
     pub fn end(&mut self, selection: &Selection) {
         let Some(g) = &mut self.group else { return };
         g.depth -= 1;

@@ -221,12 +221,7 @@ impl App {
     }
 
     fn run_key_command(&mut self, command: &str, args: &Value) {
-        let view = self.focused_view();
         self.run(command, args);
-        if self.plugins.hosts.is_empty() {
-            return;
-        }
-        self.emit(crate::plugin::Event::PostCommand(view, command.to_owned(), args.clone()));
     }
 
     /// Inserts typed text, for keys without a binding.

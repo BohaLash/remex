@@ -326,8 +326,8 @@ fn completions_and_popups() {
 
 #[test]
 fn menus() {
-    let s = Screen::new("ui-menus");
-    let main = menu::load(&s.t.app, "Main");
+    let mut s = Screen::new("ui-menus");
+    let main = menu::load(&mut s.t.app, "Main");
     let names: Vec<&str> = main.iter().map(|m| &m.caption[..]).collect();
     assert!(names.contains(&"File") && names.contains(&"Goto"), "{names:?}");
     fn all<'a>(list: &'a [menu::MenuItem], out: &mut Vec<&'a menu::MenuItem>) {
@@ -343,13 +343,12 @@ fn menus() {
     let save = items.iter().find(|m| m.command == "save").unwrap();
     assert!(save.key.is_some());
     // Items for text go to the view with the focus.
-    let mut s = s;
     let v = s.t.open("", "«abc»");
     let upper = items.iter().find(|m| m.command == "upper_case").unwrap();
     menu::activate(&mut s.t.app, Some(s.t.w), upper);
     assert_eq!(s.t.app.text(v), "ABC");
     for name in ["Context", "Tab Context", "Side Bar", "Encoding", "Indentation", "Line Endings"] {
-        assert!(!menu::load(&s.t.app, name).is_empty(), "{name}");
+        assert!(!menu::load(&mut s.t.app, name).is_empty(), "{name}");
     }
     let _ = (Value::Null, Rect::default());
 }

@@ -29,7 +29,7 @@ impl MenuItem {
 }
 
 /// Merges the menu files of a name from all packages.
-pub fn load(app: &App, name: &str) -> Vec<MenuItem> {
+pub fn load(app: &mut App, name: &str) -> Vec<MenuItem> {
     let mut out = Vec::new();
     for path in app.prefs.packages.named(&format!("{name}.sublime-menu")) {
         if let Some(v) = app.prefs.packages.read_json(&path) {
@@ -38,7 +38,18 @@ pub fn load(app: &App, name: &str) -> Vec<MenuItem> {
     }
     let mut out: Vec<MenuItem> = out.into_iter().flat_map(|m| expand(app, m)).collect();
     tidy(&mut out);
+    disable(app, &mut out);
     out
+}
+
+/// Asks plugins which of their commands make sense now.
+fn disable(app: &mut App, items: &mut [MenuItem]) {
+    for m in items {
+        if m.children.is_empty() && !m.command.is_empty() {
+            m.disabled |= !app.is_enabled(&m.command, &m.args);
+        }
+        disable(app, &mut m.children);
+    }
 }
 
 fn merge(into: &mut Vec<MenuItem>, items: &[Value]) {

@@ -474,13 +474,15 @@ impl App {
         let Ok(rel) = path.strip_prefix(self.prefs.paths.packages()) else { return };
         let rel = format!("Packages/{}", rel.to_string_lossy());
         let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+        if rel.split('/').any(|d| d.starts_with(".") || matches!(d, "__pycache__" | "node_modules")) {
+            return;
+        }
+        let known = self.prefs.packages.contains(&rel);
         match ext.as_str() {
+            // Files that come or go change the list of all files.
+            _ if known != path.is_file() => self.reload_packages(),
             "sublime-settings" | "sublime-color-scheme" | "tmTheme" | "sublime-theme" => {
-                if !self.prefs.packages.find(|p| p == rel).is_empty() {
-                    self.reload_settings();
-                } else {
-                    self.reload_packages();
-                }
+                self.reload_settings()
             }
             "sublime-keymap"
             | "sublime-syntax"

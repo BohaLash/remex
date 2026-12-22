@@ -130,11 +130,7 @@ pub fn from_value(v: &Value) -> Option<Completion> {
     }
     let trigger = v.str("trigger")?;
     let (trigger, note) = trigger.split_once('\t').unwrap_or((trigger, ""));
-    let kind = match v.get("kind") {
-        Some(Value::Str(k)) => kind_named(k),
-        Some(Value::Array(k)) => k.first().and_then(Value::as_str).map_or(Kind::Ambiguous, kind_named),
-        _ => Kind::Ambiguous,
-    };
+    let kind = v.get("kind").map_or(Kind::Ambiguous, kind_of);
     Some(Completion {
         trigger: trigger.into(),
         contents: v.str("contents").unwrap_or(trigger).into(),
@@ -143,6 +139,32 @@ pub fn from_value(v: &Value) -> Option<Completion> {
         details: strip_tags(v.str("details").unwrap_or("")),
         kind,
     })
+}
+
+const KINDS: [Kind; 9] = [
+    Kind::Ambiguous,
+    Kind::Keyword,
+    Kind::Type,
+    Kind::Function,
+    Kind::Namespace,
+    Kind::Navigation,
+    Kind::Markup,
+    Kind::Variable,
+    Kind::Snippet,
+];
+
+/// Reads a kind given by name or number, alone or with a letter and a text.
+pub fn kind_of(v: &Value) -> Kind {
+    match v {
+        Value::Str(k) => kind_named(k),
+        Value::Int(i) => KINDS.get(*i as usize).copied().unwrap_or_default(),
+        Value::Array(k) => k.first().map_or(Kind::Ambiguous, kind_of),
+        _ => Kind::Ambiguous,
+    }
+}
+
+pub fn kind_number(k: Kind) -> i64 {
+    KINDS.iter().position(|x| *x == k).unwrap_or(0) as i64
 }
 
 fn kind_named(name: &str) -> Kind {

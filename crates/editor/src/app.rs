@@ -389,6 +389,7 @@ impl App {
         }
         v.settings_changed(&b.rope);
         self.redraw = true;
+        self.emit(Event::SettingsChanged(Some(view)));
     }
 
     /// To be called after a setting of the view itself was changed.
@@ -401,6 +402,7 @@ impl App {
         let (v, b) = self.both(view);
         v.settings_changed(&b.rope);
         self.redraw = true;
+        self.emit(Event::SettingsChanged(Some(view)));
     }
 
     /// Settings files changed on disk.
@@ -410,6 +412,7 @@ impl App {
             self.refresh_settings(v);
         }
         self.effects.push(Effect::ThemeChanged);
+        self.emit(Event::SettingsChanged(None));
     }
 
     pub fn set_syntax(&mut self, view: ViewId, path: &str) {
@@ -617,6 +620,9 @@ impl App {
         }
         self.redraw = true;
         self.depth -= 1;
+        if done && self.depth == 0 {
+            self.emit(Event::PostCommand(view, name, args));
+        }
         done
     }
 
@@ -637,11 +643,19 @@ impl App {
 
     /// Runs a text command as one undo step.
     pub fn run_text(&mut self, view: ViewId, name: &str, args: &Value) -> bool {
+        self.step(view, name, args, |app| {
+            crate::cmd_text::run(app, view, name, args) || app.plugins_run_text(view, name, args)
+        })
+    }
+
+    /// Makes whatever `f` does to the text one undo step, and tells everyone
+    /// about the changes. Nothing happened if `f` returns `false`.
+    pub fn step(&mut self, view: ViewId, name: &str, args: &Value, f: impl FnOnce(&mut App) -> bool) -> bool {
         let v = self.view(view);
         let before = v.selection.clone();
         let (count, buffer) = (self.buffer(view).change_count, v.buffer);
         self.buffer_mut(view).begin(name, args, &before);
-        let done = crate::cmd_text::run(self, view, name, args) || self.plugins_run_text(view, name, args);
+        let done = f(self);
         let Some(v) = self.views.get(&view) else {
             if let Some(b) = self.buffers.get_mut(&buffer) {
                 b.end(&before);

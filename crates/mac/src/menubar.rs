@@ -52,7 +52,7 @@ fn load() {
         ITEMS.with(|i| i.borrow_mut().retain(|x| x.0.is_some()));
     }
     // Check marks may have changed at any time.
-    if let Some(m) = with(|s| menu::load(&s.app, "Main")) {
+    if let Some(m) = with(|s| menu::load(&mut s.app, "Main")) {
         MAIN.with(|x| x.replace(m));
     }
 }
@@ -165,7 +165,7 @@ pub fn activate(tag: isize) {
 
 /// Shows a context menu and waits until it is closed.
 pub fn pop_up(mtm: MainThreadMarker, window: WindowId, name: &str, view: &RemexView, at: NSPoint) {
-    let Some((items, delegate)) = with(|s| (menu::load(&s.app, name), s.delegate())) else { return };
+    let Some((items, delegate)) = with(|s| (menu::load(&mut s.app, name), s.delegate())) else { return };
     if items.is_empty() {
         return;
     }

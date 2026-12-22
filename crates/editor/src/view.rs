@@ -96,6 +96,8 @@ pub struct View {
     pub overwrite: bool,
     /// Size of the text area in pixels.
     pub size: (f32, f32),
+    /// Where the text area is in the window.
+    pub origin: (f32, f32),
     /// What is scrolled to, in pixels; `y` may move there gradually.
     pub scroll: (f32, f64),
     pub shown_y: f64,
@@ -140,6 +142,7 @@ impl View {
             status: BTreeMap::new(),
             overwrite: false,
             size: (800.0, 600.0),
+            origin: (0.0, 0.0),
             scroll: (0.0, 0.0),
             shown_y: 0.0,
             fields: vec![],

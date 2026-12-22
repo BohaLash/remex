@@ -127,8 +127,7 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
-            let control = e.modifierFlags().contains(NSEventModifierFlags::Control);
-            self.press(e, if control { Button::Right } else { Button::Left });
+            self.press(e, Button::Left);
         }
 
         #[unsafe(method(rightMouseDown:))]
@@ -138,7 +137,12 @@ define_class!(
 
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, e: &NSEvent) {
-            self.press(e, Button::Middle);
+            self.press(e, other_button(e));
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, e: &NSEvent) {
+            self.release(e);
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -184,7 +188,7 @@ define_class!(
                 (x, y) = (x * 18.0, y * 18.0);
             }
             if x != 0.0 || y != 0.0 {
-                self.ui(|app, ui| ui.scroll(app, at, x, y));
+                self.ui(|app, ui| ui.scroll(app, at, x, y, keys::modifiers(e.modifierFlags())));
             }
         }
 
@@ -467,7 +471,10 @@ impl RemexView {
             ui.mouse_down(app, at, button, clicks, held);
         });
         crate::tabs::pressed(self.ivars().window);
-        let Some(w) = self.window().filter(|_| title && button == Button::Left) else { return };
+        let Some(w) = self.window().filter(|_| title && button == Button::Left && held & mods::CTRL == 0)
+        else {
+            return;
+        };
         match clicks {
             1 => w.performWindowDragWithEvent(e),
             2 if plain => shell::title_bar_clicked_twice(&w),
@@ -542,5 +549,14 @@ impl RemexView {
     fn has_input_method(&self) -> bool {
         let source = self.inputContext().and_then(|c| c.selectedKeyboardInputSource());
         source.is_some_and(|s| s.to_string().starts_with("com.apple.inputmethod"))
+    }
+}
+
+/// The third button and those after it.
+fn other_button(e: &NSEvent) -> Button {
+    match e.buttonNumber() {
+        3 => Button::Back,
+        4 => Button::Forward,
+        _ => Button::Middle,
     }
 }

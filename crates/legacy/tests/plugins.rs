@@ -786,6 +786,27 @@ fn builds_and_numbers_with_names() {
 }
 
 #[test]
+fn commands_know_where_the_mouse_is() {
+    let code = "import sublime_plugin\n\
+        class ClickedCommand(sublime_plugin.TextCommand):\n    def want_event(self): return True\n\
+        \x20   def run(self, edit, by, event):\n        at = (event['x'], event['y'])\n\
+        \x20       print('at', self.view.window_to_text(at), self.view.text_to_window(4), event['modifier_keys'])\n\
+        \x20       self.view.run_command('drag_select', {'event': event, 'by': by})\n\
+        class PlainCommand(sublime_plugin.TextCommand):\n    def run(self, edit): print('plain')\n";
+    let Some(mut l) = with("mouse", code) else { return };
+    let v = l.t.open("", "one two\nthree");
+    l.t.app.view_mut(v).origin = (100.0, 50.0);
+    let args = r#"{"by": "words", "event": {"x": 151, "y": 51, "modifier_keys": {"alt": true}}}"#;
+    l.run("clicked", args);
+    l.until("the click", |l| l.t.app.drag_select.is_some());
+    l.until("its place", |l| l.said("at 5 (140.0, 50.0) {'alt': True}"));
+    let (view, args) = l.t.app.drag_select.take().unwrap();
+    assert_eq!((view, args.str("by")), (v, Some("words")));
+    l.run("plain", r#"{"event": {}}"#);
+    l.until("no event", |l| l.said("plain"));
+}
+
+#[test]
 fn new_windows_have_a_view() {
     let code = "import sublime, sublime_plugin\n\
         def show(at):\n    w = sublime.active_window()\n    v = w.active_view()\n\

@@ -2,6 +2,7 @@
 
 use crate::keymap::{Keymap, platform_name};
 use crate::metadata::Metadata;
+use crate::mousemap::Mousemap;
 use remex_config::{Map, Packages, Settings, Value};
 use remex_syntax::{SyntaxInfo, SyntaxSet};
 use remex_theme::{ColorScheme, Theme};
@@ -72,6 +73,7 @@ pub struct Prefs {
     pub syntaxes: Arc<SyntaxSet>,
     pub metadata: Arc<Metadata>,
     pub keymap: Keymap,
+    pub mousemap: Mousemap,
     files: RefCell<HashMap<String, Arc<Map>>>,
     schemes: SchemeCache,
     themes: RefCell<HashMap<String, Rc<Theme>>>,
@@ -94,6 +96,7 @@ impl Prefs {
             p = Prefs::with_packages(paths, bundle, packages);
         }
         p.keymap = Keymap::load(&p.packages);
+        p.mousemap = Mousemap::load(&p.packages);
         p
     }
 
@@ -106,6 +109,7 @@ impl Prefs {
             syntaxes,
             metadata: Arc::default(),
             keymap: Keymap::default(),
+            mousemap: Mousemap::default(),
             files: RefCell::default(),
             schemes: RefCell::default(),
             themes: RefCell::default(),
@@ -121,6 +125,7 @@ impl Prefs {
             packages: self.packages,
             syntaxes: self.syntaxes,
             keymap: self.keymap,
+            mousemap: self.mousemap,
             files: self.files.into_inner(),
             session,
         }
@@ -134,6 +139,7 @@ impl Prefs {
             syntaxes: p.syntaxes,
             metadata: Arc::default(),
             keymap: p.keymap,
+            mousemap: p.mousemap,
             files: RefCell::new(p.files),
             schemes: RefCell::default(),
             themes: RefCell::default(),

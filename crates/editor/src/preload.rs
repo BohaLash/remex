@@ -3,6 +3,7 @@
 
 use crate::highlight::Highlighter;
 use crate::keymap::Keymap;
+use crate::mousemap::Mousemap;
 use crate::prefs::{Bundle, Paths, Prefs};
 use crate::project::SESSION;
 use remex_config::{Map, Packages, Value, json};
@@ -21,6 +22,7 @@ pub struct Preloaded {
     pub(crate) packages: Arc<Packages>,
     pub(crate) syntaxes: Arc<SyntaxSet>,
     pub(crate) keymap: Keymap,
+    pub(crate) mousemap: Mousemap,
     pub(crate) files: HashMap<String, Arc<Map>>,
     pub session: Option<Value>,
 }

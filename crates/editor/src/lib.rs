@@ -28,6 +28,7 @@ pub mod keymap;
 pub mod layout;
 pub mod metadata;
 pub mod motion;
+pub mod mousemap;
 pub mod page;
 pub mod phantom;
 pub mod plugin;

@@ -1605,20 +1605,20 @@ class View(_Thing):
         return tuple(self._do("text_to_layout", tp))
 
     def text_to_window(self, tp):
-        x, y = self.text_to_layout(tp)
-        left, top = self.viewport_position()
-        return (x - left, y - top)
+        return self.layout_to_window(self.text_to_layout(tp))
 
     def layout_to_text(self, xy):
         return self._do("layout_to_text", list(xy))
 
     def layout_to_window(self, xy):
         left, top = self.viewport_position()
-        return (xy[0] - left, xy[1] - top)
+        x, y = self._do("window_position")
+        return (xy[0] - left + x, xy[1] - top + y)
 
     def window_to_layout(self, xy):
         left, top = self.viewport_position()
-        return (xy[0] + left, xy[1] + top)
+        x, y = self._do("window_position")
+        return (xy[0] + left - x, xy[1] + top - y)
 
     def window_to_text(self, xy):
         return self.layout_to_text(self.window_to_layout(xy))

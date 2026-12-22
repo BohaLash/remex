@@ -191,6 +191,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         "next_modification" => crate::cmd_diff::go(app, v, true),
         "prev_modification" => crate::cmd_diff::go(app, v, false),
         "revert_hunk" | "revert_modification" => crate::cmd_diff::revert(app, v),
+        "drag_select" => app.drag_select = Some((v, args.clone())),
         "toggle_overwrite" => app.view_mut(v).overwrite ^= true,
         "set_setting" => {
             let Some(key) = args.str("setting").map(str::to_owned) else { return true };

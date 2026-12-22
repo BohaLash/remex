@@ -4,7 +4,7 @@
 mod common;
 
 use common::Test;
-use remex_config::Value;
+use remex_config::{Value, json};
 use remex_editor::keymap::mods;
 use remex_editor::{Region, ViewId};
 use remex_theme::Image;
@@ -123,6 +123,52 @@ impl Screen {
 const ADD: u8 = if cfg!(target_os = "macos") { mods::SUPER } else { mods::CTRL };
 
 #[test]
+fn packages_map_the_mouse() {
+    let mut s = Screen::new("ui-mousemap");
+    let map = r#"[
+        {"button": "button1", "count": 2, "modifiers": [], "press_command": "drag_select",
+            "press_args": {"by": "lines"}, "command": "upper_case"},
+        {"button": "button1", "modifiers": ["alt"], "press_command": "insert",
+            "press_args": {"characters": "!"}},
+        {"button": "button1", "modifiers": ["shift"], "command": "lower_case",
+            "context": [{"key": "selector", "operand": "source.python"}]},
+        {"button": "scroll_up", "modifiers": ["ctrl"], "command": "insert", "args": {"characters": "+"}}
+    ]"#;
+    s.t.file("Packages/User/Default.sublime-mousemap", map);
+    s.t.file("Packages/User/Default (Other).sublime-mousemap", r#"[{"button": "button1"}]"#);
+    s.t.app.reload_packages();
+    let v = s.t.open("", "one two\nthree four\nfive");
+    s.t.app.buffer_mut(v).name = "tab".into();
+    let at = s.find("two");
+    s.click(at, 1, 0);
+    s.t.expect("one |two\nthree four\nfive");
+    // The command comes when the button goes up.
+    s.press(at, 2, 0);
+    s.t.expect("«one two\n»three four\nfive");
+    s.release(at);
+    s.t.expect("«ONE TWO\n»three four\nfive");
+    let at = s.find("four");
+    s.click(at, 1, 0);
+    s.click(at, 1, mods::ALT);
+    s.t.expect("ONE TWO\nthree !|four\nfive");
+    // Conditions that are not met leave the click as it is.
+    s.t.app.set_syntax(v, "Packages/Text/Plain text.tmLanguage");
+    let at = s.find("three");
+    s.click(at, 1, mods::SHIFT);
+    s.t.expect("ONE TWO\n«three !»four\nfive");
+    s.ui.scroll(&mut s.t.app, at, 0.0, 9.0, mods::CTRL);
+    s.t.expect("ONE TWO\n«three !»four\nfive");
+    s.ui.scroll(&mut s.t.app, at, 0.0, 9.0, mods::CTRL);
+    s.t.expect("ONE TWO\n+|four\nfive");
+    // A command can take over what the mouse does, here one for whole words.
+    let at = s.find("four");
+    let event = format!(r#"{{"by": "words", "event": {{"x": {}, "y": {}}}}}"#, at.0, at.1);
+    s.t.app.run("drag_select", &json::parse(&event).unwrap());
+    s.draw();
+    s.t.expect("ONE TWO\n+«four»\nfive");
+}
+
+#[test]
 fn clicks_in_text() {
     let mut s = Screen::new("ui-clicks");
     let v = s.t.open("", "one two\nthree four\nfive");
@@ -185,7 +231,7 @@ fn numbers_and_minimap() {
     let at = s.find("line 3");
     s.click((at.0 - 30.0, at.1), 1, 0);
     assert_eq!(s.t.app.view(v).selection.first().range(), 14..21);
-    s.ui.scroll(&mut s.t.app, at, 0.0, -400.0);
+    s.ui.scroll(&mut s.t.app, at, 0.0, -400.0, 0);
     s.draw();
     assert!((s.t.app.view(v).scroll.1 - 400.0).abs() < 1.0);
     // The bottom of the minimap leads to the end.
@@ -638,11 +684,11 @@ fn with_tabs(name: &str, count: usize) -> Screen {
 fn tabs_scroll_from_everywhere() {
     let mut s = with_tabs("tab-scroll", 40);
     // The wheel moves the tabs evenly, whatever is below the mouse.
-    s.ui.scroll(&mut s.t.app, (500.0, 15.0), 9999.0, 0.0);
+    s.ui.scroll(&mut s.t.app, (500.0, 15.0), 9999.0, 0.0, 0);
     s.draw();
     let mut last = s.ui.tabs_start();
     for _ in 0..60 {
-        s.ui.scroll(&mut s.t.app, (500.0, 15.0), -7.0, 0.0);
+        s.ui.scroll(&mut s.t.app, (500.0, 15.0), -7.0, 0.0, 0);
         s.draw();
         let x = s.ui.tabs_start();
         assert_eq!(x, last - 7.0);

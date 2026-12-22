@@ -10,6 +10,19 @@ pub mod mods {
     pub const SHIFT: u8 = 8;
 }
 
+/// The bit of a modifier.
+pub(crate) fn mods_of(name: &str) -> Option<u8> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "super" | "command" | "cmd" | "win" => mods::SUPER,
+        "ctrl" | "control" => mods::CTRL,
+        "alt" | "option" => mods::ALT,
+        "shift" => mods::SHIFT,
+        "primary" if cfg!(target_os = "macos") => mods::SUPER,
+        "primary" => mods::CTRL,
+        _ => return None,
+    })
+}
+
 /// A key with modifiers. `name` is a character or a name like `escape`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -27,15 +40,7 @@ impl Key {
         let mut rest = text;
         // A plus sign may be the key itself.
         while let Some((name, after)) = rest.split_once('+').filter(|(n, a)| !n.is_empty() && !a.is_empty()) {
-            m |= match name.to_ascii_lowercase().as_str() {
-                "super" | "command" | "cmd" | "win" => mods::SUPER,
-                "ctrl" | "control" => mods::CTRL,
-                "alt" | "option" => mods::ALT,
-                "shift" => mods::SHIFT,
-                "primary" if cfg!(target_os = "macos") => mods::SUPER,
-                "primary" => mods::CTRL,
-                _ => return None,
-            };
+            m |= mods_of(name)?;
             rest = after;
         }
         let lower = rest.to_ascii_lowercase();
@@ -158,16 +163,34 @@ pub fn platform_name() -> &'static str {
     }
 }
 
+/// The files with bindings that apply on this platform.
+pub(crate) fn own_files(packages: &Packages, extension: &str) -> Vec<String> {
+    let names = [format!("Default.{extension}"), format!("Default ({}).{extension}", platform_name())];
+    let mut files = packages.with_extension(extension);
+    files.retain(|f| names.iter().any(|n| f.rsplit('/').next() == Some(n)));
+    files
+}
+
+/// The context of a binding, or nothing if one of its operators is unknown.
+pub(crate) fn conditions(binding: &Value) -> Option<Vec<Condition>> {
+    let mut context = Vec::new();
+    for c in binding.get("context").map_or(&[][..], Value::items) {
+        let Some(key) = c.str("key") else { continue };
+        context.push(Condition {
+            key: key.to_owned(),
+            op: Op::parse(c.str("operator").unwrap_or("equal"))?,
+            operand: c.get("operand").cloned().unwrap_or(Value::Bool(true)),
+            match_all: c.bool("match_all").unwrap_or(false),
+        });
+    }
+    Some(context)
+}
+
 impl Keymap {
     /// Reads all key bindings that apply on this platform.
     pub fn load(packages: &Packages) -> Keymap {
-        let own = format!("Default ({}).sublime-keymap", platform_name());
         let mut k = Keymap::default();
-        for path in packages.with_extension("sublime-keymap") {
-            let file = path.rsplit('/').next().unwrap_or("");
-            if file != "Default.sublime-keymap" && file != own {
-                continue;
-            }
+        for path in own_files(packages, "sublime-keymap") {
             packages.read_json(&path).iter().flat_map(Value::items).for_each(|v| k.add(v));
         }
         k
@@ -177,17 +200,7 @@ impl Keymap {
         let keys: Option<Vec<Key>> =
             v.get("keys").map_or(&[][..], Value::items).iter().map(|k| Key::parse(k.as_str()?)).collect();
         let (Some(keys), Some(command)) = (keys.filter(|k| !k.is_empty()), v.str("command")) else { return };
-        let mut context = Vec::new();
-        for c in v.get("context").map_or(&[][..], Value::items) {
-            let Some(key) = c.str("key") else { continue };
-            let Some(op) = Op::parse(c.str("operator").unwrap_or("equal")) else { return };
-            context.push(Condition {
-                key: key.to_owned(),
-                op,
-                operand: c.get("operand").cloned().unwrap_or(Value::Bool(true)),
-                match_all: c.bool("match_all").unwrap_or(false),
-            });
-        }
+        let Some(context) = conditions(v) else { return };
         self.by_first.entry(keys[0].clone()).or_default().push(self.bindings.len());
         self.bindings.push(Binding {
             keys,

@@ -535,6 +535,7 @@ impl App {
                 self.reload_settings()
             }
             "sublime-keymap"
+            | "sublime-mousemap"
             | "sublime-syntax"
             | "tmLanguage"
             | "sublime-snippet"

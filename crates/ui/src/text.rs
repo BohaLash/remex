@@ -392,6 +392,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
     // Sizes may have changed since the last frame.
     {
         let (view, b) = app.both(v);
+        view.origin = (text.x, text.y);
         if view.size != (text.w, r.h) {
             let had = view.size;
             view.size = (text.w, r.h);

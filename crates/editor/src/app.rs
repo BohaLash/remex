@@ -124,6 +124,8 @@ pub struct App {
     pub windows: Vec<Window>,
     pub active_window: Option<WindowId>,
     pub effects: Vec<Effect>,
+    /// A command asks to select with the mouse, with these arguments.
+    pub drag_select: Option<(ViewId, Value)>,
     pub plugins: Plugins,
     pub find: FindState,
     pub histories: HashMap<String, Vec<String>>,
@@ -172,6 +174,7 @@ impl App {
             windows: vec![],
             active_window: None,
             effects: vec![],
+            drag_select: None,
             plugins: Plugins::default(),
             find: FindState {
                 pattern: String::new(),

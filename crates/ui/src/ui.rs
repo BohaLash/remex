@@ -58,11 +58,29 @@ pub enum Target {
     Outside,
 }
 
+/// How far the wheel turns for one command, in points.
+const WHEEL_STEP: f32 = 18.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
+}
+
+impl Button {
+    /// The name in mouse maps ends with this number.
+    fn number(self) -> usize {
+        match self {
+            Button::Left => 1,
+            Button::Right => 2,
+            Button::Middle => 3,
+            Button::Back => 4,
+            Button::Forward => 5,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,6 +207,12 @@ pub struct Ui {
     /// The link under the mouse that has a title, and since when it is.
     tip: Option<(std::rc::Rc<crate::html::Link>, Instant)>,
     drag: Option<Drag>,
+    /// A button is held, with these keys.
+    held: Option<(Button, u8)>,
+    /// What runs when the button goes up.
+    on_release: Option<(ViewId, String, Value)>,
+    /// Steps of the wheel that no command got yet.
+    wheel: f32,
     pub(crate) views: HashMap<ViewId, ViewCache>,
     /// Something moves by itself and needs the next frame.
     pub(crate) moving: bool,
@@ -237,6 +261,9 @@ impl Ui {
             mouse: None,
             tip: None,
             drag: None,
+            held: None,
+            on_release: None,
+            wheel: 0.0,
             views: HashMap::new(),
             moving: false,
             scrolling: false,
@@ -369,6 +396,7 @@ impl Ui {
     }
 
     fn frame(&mut self, app: &mut App, backend: &dyn Backend, seconds: f32) {
+        self.asked_select(app);
         (self.moving, self.scrolling) = (false, false);
         self.wake = None;
         self.carets = None;
@@ -579,6 +607,8 @@ impl Ui {
 
     pub fn mouse_down(&mut self, app: &mut App, at: (f32, f32), button: Button, clicks: usize, held: u8) {
         self.mouse = Some(at);
+        self.held = Some((button, held));
+        self.on_release = None;
         app.active_window = Some(self.window);
         app.redraw = true;
         app.pending_keys.clear();
@@ -594,6 +624,20 @@ impl Ui {
             || matches!(target, Target::Text(v) if app.window(w).is_some_and(|w| w.overlay.as_ref().is_some_and(|o| o.input == v)));
         if !in_overlay && app.window(w).is_some_and(|w| w.overlay.is_some()) {
             app.run_in(Some(w), None, "hide_overlay", &Value::Null);
+            return;
+        }
+        if let Target::Text(v) = target {
+            self.focus(app, v);
+            if self.press_mapped(app, v, at, button, clicks, held) {
+                return;
+            }
+        }
+        // A click with the control key is one with the right button on macOS.
+        let right = cfg!(target_os = "macos") && button == Button::Left && held & mods::CTRL != 0;
+        let button = if right { Button::Right } else { button };
+        if matches!(button, Button::Back | Button::Forward) {
+            let name = if button == Button::Back { "prev_view" } else { "next_view" };
+            app.run_in(Some(w), None, name, &Value::Null);
             return;
         }
         match target {
@@ -673,6 +717,7 @@ impl Ui {
                     app.activate(w, v);
                     app.effects.push(remex_editor::Effect::ContextMenu(w, "Tab Context".into()));
                 }
+                Button::Back | Button::Forward => {}
             },
             Target::TabClose(v) => app.close_views(vec![v], Box::new(|_| {})),
             Target::Tabs(g) => {
@@ -779,6 +824,67 @@ impl Ui {
         app.redraw = true;
     }
 
+    /// Does what a package wants for this click, if any does.
+    fn press_mapped(
+        &mut self,
+        app: &mut App,
+        v: ViewId,
+        at: (f32, f32),
+        button: Button,
+        clicks: usize,
+        held: u8,
+    ) -> bool {
+        let Some(b) = app.mouse_binding(&format!("button{}", button.number()), held, clicks) else {
+            return false;
+        };
+        self.on_release = b.release.map(|(name, args)| (v, name, args));
+        match b.press {
+            Some((name, args)) if name == "drag_select" => self.start_select(app, v, at, &args),
+            Some((name, args)) => self.run_with_event(app, v, at, &name, args),
+            None => {}
+        }
+        self.asked_select(app);
+        true
+    }
+
+    /// Runs a command that can ask where the mouse is.
+    fn run_with_event(&self, app: &mut App, v: ViewId, at: (f32, f32), name: &str, args: Value) {
+        let (button, held) = self.held.unwrap_or((Button::Left, 0));
+        let mut keys = Map::new();
+        let primary = if cfg!(target_os = "macos") { mods::SUPER } else { mods::CTRL };
+        for (bit, name) in [
+            (primary, "primary"),
+            (mods::SUPER, "super"),
+            (mods::CTRL, "ctrl"),
+            (mods::ALT, "alt"),
+            (mods::SHIFT, "shift"),
+        ] {
+            if held & bit != 0 {
+                keys.insert(name, true);
+            }
+        }
+        let mut event = Map::new();
+        event.insert("button", button.number() as i64);
+        event.insert("x", f64::from(at.0));
+        event.insert("y", f64::from(at.1));
+        event.insert("modifier_keys", Value::Object(keys));
+        let mut args = if let Value::Object(m) = args { m } else { Map::new() };
+        args.insert("event", Value::Object(event));
+        app.run_in(Some(self.window), Some(v), name, &Value::Object(args));
+    }
+
+    /// Selects with the mouse if a command asked for it.
+    fn asked_select(&mut self, app: &mut App) {
+        let shown = |v: &ViewId| self.hits.iter().any(|h| h.1 == Target::Text(*v));
+        let Some((v, args)) = app.drag_select.take_if(|d| shown(&d.0)) else { return };
+        let number = |k: &str| Some(args.get("event")?.get(k)?.as_f64()? as f32);
+        let Some(at) = number("x").zip(number("y")).or(self.mouse) else { return };
+        self.start_select(app, v, at, &args);
+        if self.held.is_none() {
+            self.drag = None;
+        }
+    }
+
     fn press_text(
         &mut self,
         app: &mut App,
@@ -788,10 +894,8 @@ impl Ui {
         clicks: usize,
         held: u8,
     ) {
-        self.focus(app, v);
         let pos = self.text_at(app, v, at);
-        let selection = app.view(v).selection.clone();
-        let on_selection = selection.iter().any(|r| !r.is_empty() && r.begin() <= pos && pos < r.end());
+        let on_selection = is_selected(app, v, pos);
         if button == Button::Right {
             if !on_selection {
                 app.select(v, vec![Region::caret(pos)]);
@@ -809,30 +913,52 @@ impl Ui {
             app.run_in(Some(self.window), None, "open_result", &Value::Null);
             return;
         }
-        let r = self.text_rect(app, v);
         let column = held & mods::ALT != 0 || button == Button::Middle;
+        let by = match clicks {
+            _ if column => "columns",
+            0 | 1 => "characters",
+            2 => "words",
+            _ => "lines",
+        };
         // The command key adds a cursor on macOS, elsewhere it is control.
         let add = held & (if cfg!(target_os = "macos") { mods::SUPER } else { mods::CTRL }) != 0;
-        let subtract = add && held & mods::SHIFT != 0 && on_selection;
-        if column {
+        let shift = held & mods::SHIFT != 0;
+        let mut args = Map::new();
+        args.insert("by", by);
+        args.insert("additive", add);
+        args.insert("subtractive", add && shift && on_selection && !column);
+        args.insert("extend", shift && !add);
+        self.start_select(app, v, at, &Value::Object(args));
+    }
+
+    /// Starts to select text, like the command `drag_select`.
+    fn start_select(&mut self, app: &mut App, v: ViewId, at: (f32, f32), args: &Value) {
+        let flag = |name| args.bool(name).unwrap_or(false);
+        let subtract = flag("subtractive");
+        let add = flag("additive") || subtract;
+        let pos = self.text_at(app, v, at);
+        let selection = app.view(v).selection.clone();
+        let r = self.text_rect(app, v);
+        let by = match args.str("by").unwrap_or("characters") {
+            "columns" => None,
+            "words" => Some(By::Words),
+            "lines" => Some(By::Lines),
+            _ => Some(By::Characters),
+        };
+        let Some(by) = by else {
             let from = (at.0 - r.x + app.view(v).scroll.0, f64::from(at.1 - r.y) + app.view(v).shown_y);
             let before = if add { selection.to_vec() } else { vec![] };
             self.drag = Some(Drag::Columns { view: v, from, before });
             return self.mouse_move(app, at);
-        }
-        let by = match clicks {
-            0 | 1 => By::Characters,
-            2 => By::Words,
-            _ => By::Lines,
         };
-        let drags = app.view(v).settings.bool("drag_text", true) && on_selection && clicks == 1 && !add;
-        if drags && held == 0 {
+        let extend = flag("extend");
+        let simple = by == By::Characters && !add && !extend;
+        if simple && app.view(v).settings.bool("drag_text", true) && is_selected(app, v, pos) {
             self.drag = Some(Drag::Text { view: v, moved: false });
             return;
         }
-        let extend = held & mods::SHIFT != 0 && !add;
         let mut before = if add { selection.to_vec() } else { vec![] };
-        if add && clicks > 1 {
+        if add && by != By::Characters {
             // The first click of a double click added a caret there.
             before.retain(|r| !(r.is_empty() && r.b == pos));
         }
@@ -1170,6 +1296,27 @@ impl Ui {
                 app.select(view, vec![Region::caret(to)])
             }
         }
+        if let Some((v, name, args)) = self.on_release.take().filter(|r| app.views.contains_key(&r.0)) {
+            self.run_with_event(app, v, at, &name, args);
+        }
+        self.held = None;
+    }
+
+    /// Runs what a package wants for the wheel, if any does.
+    fn scroll_mapped(&mut self, app: &mut App, v: ViewId, at: (f32, f32), delta: f32, held: u8) -> bool {
+        let Some(b) = app.mouse_binding(if delta > 0.0 { "scroll_up" } else { "scroll_down" }, held, 1)
+        else {
+            self.wheel = 0.0;
+            return false;
+        };
+        self.wheel += delta;
+        if self.wheel.abs() >= WHEEL_STEP {
+            self.wheel = 0.0;
+            if let Some((name, args)) = b.press.or(b.release) {
+                self.run_with_event(app, v, at, &name, args);
+            }
+        }
+        true
     }
 
     /// Puts the selected text somewhere else.
@@ -1202,7 +1349,7 @@ impl Ui {
     }
 
     /// Scrolls whatever is at the mouse.
-    pub fn scroll(&mut self, app: &mut App, at: (f32, f32), dx: f32, dy: f32) {
+    pub fn scroll(&mut self, app: &mut App, at: (f32, f32), dx: f32, dy: f32, held: u8) {
         self.mouse = Some(at);
         app.redraw = true;
         let in_list = |t: &Target| {
@@ -1215,6 +1362,12 @@ impl Ui {
             )
         };
         let target = self.target(at).map(|t| t.1);
+        if let Some(Target::Text(v)) = target
+            // The shift key makes the wheel scroll to the side.
+            && self.scroll_mapped(app, v, at, if dy == 0.0 { dx } else { dy }, held)
+        {
+            return;
+        }
         let speed = app.prefs.global().float("scroll_speed", 1.0).max(0.1) as f32;
         let (dx, dy) = (dx * speed, dy * speed);
         match target {
@@ -1307,4 +1460,9 @@ pub(crate) fn args(list: &[(&str, Value)]) -> Value {
         m.insert(*k, v.clone());
     }
     Value::Object(m)
+}
+
+/// Is there selected text at a position?
+fn is_selected(app: &App, v: ViewId, at: usize) -> bool {
+    app.view(v).selection.iter().any(|r| !r.is_empty() && r.begin() <= at && at < r.end())
 }

@@ -1119,6 +1119,10 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let (x, y) = app.view(v).scroll;
             vec![f64::from(x).into(), y.into()].into()
         }
+        "window_position" => {
+            let (x, y) = app.view(v).origin;
+            vec![f64::from(x).into(), f64::from(y).into()].into()
+        }
         "set_viewport_position" => {
             let n = |i: usize| a.get(0).items().get(i).and_then(Value::as_f64).unwrap_or(0.0);
             let view = app.view_mut(v);

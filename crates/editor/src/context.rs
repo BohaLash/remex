@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::keymap::{Condition, Key, Match, Op, mods};
+use crate::mousemap::MouseBinding;
 use crate::view::ViewId;
 use crate::window::{Focus, WindowId};
 use remex_config::{Map, Value};
@@ -224,6 +225,17 @@ impl App {
             return KeyResult::Handled;
         }
         KeyResult::Unhandled
+    }
+
+    /// What packages do with a button of the mouse.
+    pub fn mouse_binding(&mut self, button: &str, held: u8, clicks: usize) -> Option<MouseBinding> {
+        if self.prefs.mousemap.is_empty() {
+            return None;
+        }
+        let map = std::mem::take(&mut self.prefs.mousemap);
+        let found = map.find(button, held, clicks, &mut |c| self.check(c)).cloned();
+        self.prefs.mousemap = map;
+        found
     }
 
     fn run_key_command(&mut self, command: &str, args: &Value) {

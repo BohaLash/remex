@@ -17,6 +17,7 @@ remex-regex = { path = "crates/regex" }
 remex-syntax = { path = "crates/syntax" }
 remex-theme = { path = "crates/theme" }
 remex-text = { path = "crates/text" }
+remex-ui = { path = "crates/ui" }
 
 [profile.release]
 opt-level = 3

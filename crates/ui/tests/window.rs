@@ -1,0 +1,348 @@
+//! Drives the interface with the mouse, without a screen.
+
+#[path = "../../editor/tests/common/mod.rs"]
+mod common;
+
+use common::Test;
+use remex_config::Value;
+use remex_editor::ViewId;
+use remex_editor::keymap::mods;
+use remex_theme::Image;
+use remex_ui::scene::kind;
+use remex_ui::{Backend, Button, Cursor, FontId, FontMetrics, FontSpec, Rect, Sprite, Ui, menu};
+
+/// Every character is ten points wide, like the measure of the views.
+struct Fonts;
+
+impl Backend for Fonts {
+    fn font(&self, _: &FontSpec) -> FontId {
+        FontId(0)
+    }
+    fn metrics(&self, _: FontId) -> FontMetrics {
+        FontMetrics { ascent: 10.0, descent: 3.0 }
+    }
+    fn advance(&self, _: FontId, cluster: &str) -> f32 {
+        cluster.chars().count() as f32 * 10.0
+    }
+    fn glyph(&self, _: FontId, cluster: &str, _: f32, _: u8) -> Option<Sprite> {
+        // The character is kept as the size so that tests can read it back.
+        let c = cluster.chars().next()?;
+        (c != ' ').then(|| Sprite { size: [c as u32 as f32 / 1000.0, 1.0], ..Sprite::default() })
+    }
+    fn image(&self, _: &str, _: &mut dyn FnMut() -> Option<Image>) -> Option<Sprite> {
+        None
+    }
+    fn generation(&self) -> u64 {
+        0
+    }
+}
+
+struct Screen {
+    t: Test,
+    ui: Ui,
+}
+
+impl Screen {
+    fn new(name: &str) -> Screen {
+        let t = Test::new(name);
+        let mut ui = Ui::new(t.w);
+        ui.size = (1000.0, 700.0);
+        Screen { t, ui }
+    }
+
+    fn draw(&mut self) {
+        self.t.app.run_tasks();
+        self.ui.draw(&mut self.t.app, &Fonts);
+    }
+
+    /// The text on the screen: each line with where it starts.
+    fn lines(&mut self) -> Vec<(f32, f32, String)> {
+        self.draw();
+        let mut glyphs: Vec<_> = (self.ui.scene.instances.iter())
+            .filter(|i| i.shape[2] == kind::GLYPH && i.color[3] > 0.0)
+            .filter(|i| i.rect[0] >= i.clip[0] - 1.0 && i.rect[0] < i.clip[2] && i.rect[1] < i.clip[3])
+            .map(|i| (i.rect[1], i.rect[0], char::from_u32((i.rect[2] * 1000.0).round() as u32).unwrap()))
+            .collect();
+        glyphs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut out: Vec<(f32, f32, String)> = Vec::new();
+        let mut last = (f32::MIN, f32::MIN);
+        for (y, x, c) in glyphs {
+            let gap = x - last.1;
+            if y != last.0 || gap > 25.0 {
+                out.push((x, y, String::new()));
+            } else if gap > 15.0 {
+                out.last_mut().unwrap().2.push(' ');
+            }
+            out.last_mut().unwrap().2.push(c);
+            last = (y, x);
+        }
+        out
+    }
+
+    #[track_caller]
+    fn find(&mut self, text: &str) -> (f32, f32) {
+        let lines = self.lines();
+        let hit = lines.iter().find_map(|(x, y, l)| Some((x + l.find(text)? as f32 * 10.0 + 3.0, y - 3.0)));
+        hit.unwrap_or_else(|| panic!("{text:?} is not on the screen: {lines:#?}"))
+    }
+
+    #[track_caller]
+    fn sees(&mut self, text: &str) -> bool {
+        self.lines().iter().any(|l| l.2.contains(text))
+    }
+
+    fn press(&mut self, at: (f32, f32), clicks: usize, held: u8) {
+        self.draw();
+        self.ui.mouse_down(&mut self.t.app, at, Button::Left, clicks, held);
+    }
+
+    fn drag(&mut self, to: (f32, f32)) {
+        self.ui.mouse_move(&mut self.t.app, to);
+        self.draw();
+    }
+
+    fn release(&mut self, at: (f32, f32)) {
+        self.ui.mouse_up(&mut self.t.app, at, false);
+        self.t.settle();
+        self.draw();
+    }
+
+    fn click(&mut self, at: (f32, f32), clicks: usize, held: u8) {
+        self.press(at, clicks, held);
+        self.release(at);
+    }
+
+    #[track_caller]
+    fn click_on(&mut self, text: &str) {
+        let at = self.find(text);
+        self.click(at, 1, 0);
+    }
+}
+
+const ADD: u8 = if cfg!(target_os = "macos") { mods::SUPER } else { mods::CTRL };
+
+#[test]
+fn clicks_in_text() {
+    let mut s = Screen::new("ui-clicks");
+    let v = s.t.open("", "one two\nthree four\nfive");
+    s.t.app.buffer_mut(v).name = "tab".into();
+    let at = s.find("two");
+    assert_eq!(s.ui.cursor(), Cursor::Arrow);
+    s.click(at, 1, 0);
+    assert_eq!(s.ui.cursor(), Cursor::Text);
+    s.t.expect("one |two\nthree four\nfive");
+    s.click(at, 2, 0);
+    s.t.expect("one «two»\nthree four\nfive");
+    let four = s.find("four");
+    s.click(four, 1, ADD);
+    s.click(four, 2, ADD);
+    s.t.expect("one «two»\nthree «four»\nfive");
+    s.click(four, 3, 0);
+    s.t.expect("one two\n«three four\n»five");
+    s.click(at, 1, 0);
+    s.click(four, 1, mods::SHIFT);
+    s.t.expect("one «two\nthree »four\nfive");
+}
+
+#[test]
+fn drags_in_text() {
+    let mut s = Screen::new("ui-drags");
+    let v = s.t.open("", "one two\nthree four\nfive six");
+    s.t.app.buffer_mut(v).name = "tab".into();
+    let (from, to) = (s.find("two"), s.find("four"));
+    s.press(from, 1, 0);
+    s.drag(to);
+    s.release(to);
+    s.t.expect("one «two\nthree »four\nfive six");
+    // Words grow in both directions.
+    s.press(to, 2, 0);
+    s.drag(from);
+    s.release(from);
+    s.t.expect("one «two\nthree four»\nfive six");
+    // Columns.
+    let (a, b) = (s.find("ne two"), s.find("ve six"));
+    s.press(a, 1, mods::ALT);
+    s.drag((b.0 + 10.0, b.1));
+    s.release(b);
+    s.t.expect("o«ne» two\nt«hr»ee four\nf«iv»e six");
+    // Dragging selected text moves it.
+    let at = s.find("three");
+    s.click(at, 2, 0);
+    let to = s.find("six");
+    s.press((at.0 + 10.0, at.1), 1, 0);
+    s.drag(to);
+    s.release(to);
+    s.t.expect("one two\n four\nfive «three»six");
+}
+
+#[test]
+fn numbers_and_minimap() {
+    let mut s = Screen::new("ui-gutter");
+    let text: String = (1..=500).map(|i| format!("line {i}\n")).collect();
+    let v = s.t.open("", &text);
+    assert!(s.sees("12") && !s.sees("line 499"));
+    let at = s.find("line 3");
+    s.click((at.0 - 30.0, at.1), 1, 0);
+    assert_eq!(s.t.app.view(v).selection.first().range(), 14..21);
+    s.ui.scroll(&mut s.t.app, at, 0.0, -400.0);
+    s.draw();
+    assert!((s.t.app.view(v).scroll.1 - 400.0).abs() < 1.0);
+    // The bottom of the minimap leads to the end.
+    s.press((950.0, 640.0), 1, 0);
+    s.drag((950.0, 5000.0));
+    s.release((950.0, 5000.0));
+    assert!(s.sees("501"), "{:?}", (s.t.app.view(v).scroll, s.t.app.view(v).max_scroll()));
+}
+
+#[test]
+fn tabs() {
+    let mut s = Screen::new("ui-tabs");
+    let a = s.t.file("alpha.txt", "aaa");
+    let b = s.t.file("beta.txt", "bbb");
+    s.t.app.open_file(s.t.w, &a, Default::default());
+    s.t.app.open_file(s.t.w, &b, Default::default());
+    s.t.settle();
+    assert!(s.sees("bbb") && !s.sees("aaa"));
+    s.click_on("alpha.txt");
+    assert!(s.sees("aaa") && !s.sees("bbb"));
+    let (from, to) = (s.find("alpha.txt"), s.find("beta.txt"));
+    s.press(from, 1, 0);
+    s.drag((to.0 + 90.0, to.1));
+    s.release(to);
+    assert!(s.find("alpha.txt").0 > s.find("beta.txt").0);
+    s.click(s.ui.size.into_tab(), 2, 0);
+    assert!(s.sees("untitled"), "{:#?}", s.lines());
+    // The cross at the end of the tab.
+    let at = s.find("beta.txt");
+    s.ui.mouse_move(&mut s.t.app, at);
+    s.click((at.0 + 90.0, at.1), 1, 0);
+    assert!(!s.sees("beta.txt"));
+}
+
+trait EmptyTab {
+    fn into_tab(self) -> (f32, f32);
+}
+
+impl EmptyTab for (f32, f32) {
+    /// A place in the tab bar without tabs.
+    fn into_tab(self) -> (f32, f32) {
+        (self.0 - 20.0, 10.0)
+    }
+}
+
+#[test]
+fn side_bar() {
+    let mut s = Screen::new("ui-side");
+    s.t.file("p/src/main.rs", "fn main() {}\n");
+    s.t.file("p/readme.md", "# Hello\n");
+    let folder = s.t.home.join("p");
+    s.t.app.open_paths(s.t.w, &[folder], false);
+    s.t.settle();
+    s.t.w = s.t.app.active_window.unwrap();
+    s.ui.window = s.t.w;
+    if !s.sees("src") {
+        s.click_on("p");
+    }
+    s.click_on("src");
+    s.click_on("main.rs");
+    assert!(s.sees("fn main"), "{:#?}", s.lines());
+    let w = s.t.app.window(s.t.w).unwrap();
+    assert!(w.groups[0].transient.is_some());
+    // The edge can be dragged.
+    let x = w.side_bar_width;
+    s.press((x, 300.0), 1, 0);
+    assert_eq!(s.ui.cursor(), Cursor::ResizeH);
+    s.drag((x + 50.0, 300.0));
+    s.release((x + 50.0, 300.0));
+    assert_eq!(s.t.app.window(s.t.w).unwrap().side_bar_width, x + 50.0);
+}
+
+#[test]
+fn palette() {
+    let mut s = Screen::new("ui-palette");
+    s.t.open("", "x");
+    s.t.run("show_overlay", r#"{"overlay": "command_palette", "text": ""}"#);
+    s.t.type_("upper");
+    assert!(s.sees("UPPER CASE"), "{:#?}", s.lines());
+    s.click_on("UPPER");
+    s.draw();
+    assert!(s.t.app.window(s.t.w).unwrap().overlay.is_none());
+    // A click next to the list closes it.
+    s.t.run("show_overlay", r#"{"overlay": "command_palette", "text": ""}"#);
+    s.click((30.0, 600.0), 1, 0);
+    assert!(s.t.app.window(s.t.w).unwrap().overlay.is_none());
+}
+
+#[test]
+fn find_panel() {
+    let mut s = Screen::new("ui-find");
+    let v: ViewId = s.t.open("", "|cat dog cat");
+    s.t.run("show_panel", r#"{"panel": "find", "reverse": false}"#);
+    s.draw();
+    s.t.type_("cat");
+    s.click_on("Find All");
+    assert_eq!(s.t.app.view(v).selection.len(), 2);
+    s.t.run("show_panel", r#"{"panel": "replace", "reverse": false}"#);
+    s.click_on("Replace with");
+    s.t.type_("cow");
+    assert!(s.sees("cow"));
+    s.click_on("Replace All");
+    assert_eq!(s.t.app.text(v), "cow dog cow");
+}
+
+#[test]
+fn completions_and_popups() {
+    let mut s = Screen::new("ui-complete");
+    let v = s.t.open("Rust", "elephant elegant |");
+    s.t.type_("ele");
+    s.t.settle();
+    if !s.t.app.completions.is_visible(v) {
+        s.t.run("auto_complete", "");
+        s.t.settle();
+    }
+    s.click_on("elegant");
+    assert!(s.t.app.text(v).starts_with("elephant elegant ele"));
+    let html = "<body><h1>Title</h1><p>Some <b>bold</b> text</p><a href='https://x.y'>link</a></body>";
+    let popup = remex_editor::app::Popup {
+        view: v,
+        at: 0,
+        html: html.into(),
+        max_width: 300.0,
+        max_height: 200.0,
+        on_navigate: None,
+        on_hide: None,
+    };
+    s.t.app.popup = Some(popup);
+    assert!(s.sees("Title") && s.sees("Some bold text"));
+    let at = s.find("link");
+    s.ui.mouse_move(&mut s.t.app, at);
+    assert_eq!(s.ui.cursor(), Cursor::Hand);
+    s.click(at, 1, 0);
+    let opened =
+        |e: &remex_editor::Effect| matches!(e, remex_editor::Effect::OpenUrl(u) if u == "https://x.y");
+    assert!(s.t.app.effects.iter().any(opened));
+}
+
+#[test]
+fn menus() {
+    let s = Screen::new("ui-menus");
+    let main = menu::load(&s.t.app, "Main");
+    let names: Vec<&str> = main.iter().map(|m| &m.caption[..]).collect();
+    assert!(names.contains(&"File") && names.contains(&"Goto"), "{names:?}");
+    fn all<'a>(list: &'a [menu::MenuItem], out: &mut Vec<&'a menu::MenuItem>) {
+        for m in list {
+            out.push(m);
+            all(&m.children, out);
+        }
+    }
+    let mut items = vec![];
+    all(&main, &mut items);
+    assert!(items.iter().any(|m| m.caption == "Rust" && m.command == "set_file_type"));
+    assert!(items.iter().all(|m| !m.command.starts_with('$')));
+    let save = items.iter().find(|m| m.command == "save").unwrap();
+    assert!(save.key.is_some());
+    for name in ["Context", "Tab Context", "Side Bar", "Encoding", "Indentation", "Line Endings"] {
+        assert!(!menu::load(&s.t.app, name).is_empty(), "{name}");
+    }
+    let _ = (Value::Null, Rect::default());
+}

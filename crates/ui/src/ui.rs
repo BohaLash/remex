@@ -1,0 +1,1026 @@
+//! The state of one window's interface, and what the mouse does.
+
+use crate::paint::{Animations, Painter};
+use crate::scene::{Backend, Rect, Scene};
+use crate::text::{self, ViewCache};
+use crate::{chrome, overlay, panel};
+use remex_config::{Map, Value};
+use remex_editor::keymap::mods;
+use remex_editor::window::Focus;
+use remex_editor::{App, Region, Selection, ViewId, WindowId};
+use remex_theme::{Attrs, Color};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// What is at a place of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// Stops events from reaching what is below.
+    Nothing,
+    Text(ViewId),
+    Gutter(ViewId),
+    Fold(ViewId, usize),
+    Minimap(ViewId),
+    ScrollV(ViewId),
+    ScrollH(ViewId),
+    Tab(usize, ViewId),
+    TabClose(ViewId),
+    Tabs(usize),
+    SideBar,
+    SideRow(PathBuf, bool),
+    SideScroll,
+    SideEdge,
+    PanelEdge,
+    /// Line between groups: whether it is vertical, and its index.
+    Split(bool, usize),
+    Command(&'static str, Value),
+    OverlayRow(usize),
+    OverlayScroll,
+    CompletionRow(usize),
+    CompletionScroll,
+    Link(String),
+    Popup,
+    /// Outside of an overlay: closes it.
+    Outside,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    Text,
+    Hand,
+    ResizeH,
+    ResizeV,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Drag {
+    /// Extends the selection. The regions before are kept, or cut.
+    Select {
+        view: ViewId,
+        by: By,
+        origin: Region,
+        before: Vec<Region>,
+        subtract: bool,
+    },
+    /// Column selection between two points in the text.
+    Columns {
+        view: ViewId,
+        from: (f32, f64),
+        before: Vec<Region>,
+    },
+    /// Selected text that is dragged somewhere else.
+    Text {
+        view: ViewId,
+        moved: bool,
+    },
+    Lines {
+        view: ViewId,
+        from: usize,
+    },
+    ScrollV {
+        view: ViewId,
+        grab: f32,
+    },
+    ScrollH {
+        view: ViewId,
+        grab: f32,
+    },
+    Minimap {
+        view: ViewId,
+        grab: f64,
+    },
+    SideScroll {
+        grab: f32,
+    },
+    OverlayScroll {
+        grab: f32,
+    },
+    SideEdge {
+        grab: f32,
+    },
+    PanelEdge {
+        grab: f32,
+    },
+    Split {
+        vertical: bool,
+        index: usize,
+    },
+    Tab {
+        view: ViewId,
+        start: (f32, f32),
+        moved: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Characters,
+    Words,
+    Lines,
+}
+
+pub struct Ui {
+    pub window: WindowId,
+    pub size: (f32, f32),
+    pub scale: f32,
+    /// Is this the window that gets keys?
+    pub key: bool,
+    pub scene: Scene,
+    animations: Animations,
+    pub(crate) hits: Vec<(Rect, Target)>,
+    pub(crate) mouse: Option<(f32, f32)>,
+    drag: Option<Drag>,
+    pub(crate) views: HashMap<ViewId, ViewCache>,
+    /// Something moves by itself and needs the next frame.
+    pub(crate) moving: bool,
+    wake: Option<Duration>,
+    last: Option<Instant>,
+    /// Horizontal scroll of the tabs in each group.
+    pub(crate) tab_scroll: Vec<f32>,
+    /// Active tabs shown last, to scroll to a tab only when it changes.
+    pub(crate) tab_shown: Vec<Option<ViewId>>,
+    /// Where thumbs of scroll bars are, and when they moved.
+    thumbs: Vec<(Target, Rect, Rect, f32, Instant)>,
+    /// Text rows that fit into the overlay.
+    pub(crate) overlay_rows: usize,
+    pub(crate) completion_scroll: usize,
+    pub(crate) overlay_selected: Option<usize>,
+    pub(crate) completion_selected: Option<usize>,
+    /// Areas on top of the window in the last frame.
+    pub(crate) covers: Vec<Rect>,
+    last_click: Option<(Instant, f32, f32)>,
+    /// Where the groups of tabs are drawn.
+    pub(crate) content: Rect,
+}
+
+impl Ui {
+    pub fn new(window: WindowId) -> Ui {
+        Ui {
+            window,
+            size: (800.0, 600.0),
+            scale: 1.0,
+            key: true,
+            scene: Scene::default(),
+            animations: Animations::default(),
+            hits: vec![],
+            mouse: None,
+            drag: None,
+            views: HashMap::new(),
+            moving: false,
+            wake: None,
+            last: None,
+            tab_scroll: vec![],
+            tab_shown: vec![],
+            thumbs: vec![],
+            overlay_rows: 10,
+            completion_scroll: 0,
+            overlay_selected: None,
+            completion_selected: None,
+            covers: vec![],
+            last_click: None,
+            content: Rect::default(),
+        }
+    }
+
+    pub(crate) fn hit(&mut self, r: Rect, t: Target) {
+        self.hits.push((r, t));
+    }
+
+    /// Asks to be drawn again after a while.
+    pub(crate) fn wake_in(&mut self, after: Duration) {
+        self.wake = Some(self.wake.map_or(after, |w| w.min(after)));
+    }
+
+    pub(crate) fn drags_minimap(&self, v: ViewId) -> bool {
+        matches!(self.drag, Some(Drag::Minimap { view, .. }) if view == v)
+    }
+
+    /// Opacity of the carets some time after the last movement.
+    pub(crate) fn caret_alpha(&mut self, style: &str, since: Duration) -> f32 {
+        const HOLD: f32 = 0.55;
+        let t = since.as_secs_f32();
+        // Nobody watches a caret for minutes, and it costs energy.
+        if style == "solid" || t > 30.0 {
+            return 1.0;
+        }
+        let phase = (t / HOLD) as u32;
+        let inside = t % HOLD;
+        let on = phase.is_multiple_of(2);
+        if style == "blink" {
+            self.wake_in(Duration::from_secs_f32(HOLD - inside + 0.005));
+            return if on { 1.0 } else { 0.0 };
+        }
+        const FADE: f32 = 0.12;
+        if phase > 0 && inside < FADE {
+            self.moving = true;
+            let k = inside / FADE;
+            return if on { k } else { 1.0 - k };
+        }
+        self.wake_in(Duration::from_secs_f32(HOLD - inside + 0.002));
+        if on { 1.0 } else { 0.0 }
+    }
+
+    /// Draws the window into `scene`. Returns when to draw it next, if
+    /// nothing else happens.
+    pub fn draw(&mut self, app: &mut App, backend: &dyn Backend) -> Option<Duration> {
+        let now = Instant::now();
+        // After a pause animations begin anew instead of jumping.
+        let seconds = self.last.map_or(0.0, |l| (now - l).as_secs_f32()).min(1.0 / 30.0);
+        self.last = Some(now);
+        loop {
+            let generation = backend.generation();
+            self.frame(app, backend, seconds);
+            if backend.generation() == generation {
+                break;
+            }
+            // The atlas was full and had to be emptied halfway through.
+        }
+        if self.moving { Some(Duration::ZERO) } else { self.wake }
+    }
+
+    fn frame(&mut self, app: &mut App, backend: &dyn Backend, seconds: f32) {
+        self.moving = false;
+        self.wake = None;
+        self.hits.clear();
+        self.thumbs.retain(|t| t.4.elapsed() < Duration::from_secs(60));
+        let mut scene = std::mem::take(&mut self.scene);
+        scene.instances.clear();
+        let mut animations = std::mem::take(&mut self.animations);
+        animations.next_frame(seconds);
+
+        let settings = app.prefs.global();
+        let active = app.window(self.window).and_then(|w| w.active_view());
+        let scheme = match active {
+            Some(v) => text::scheme_of(app, v),
+            None => app.prefs.scheme(&settings),
+        };
+        let theme = app.prefs.theme(&settings, &scheme);
+        let packages = app.prefs.packages.clone();
+        let brightness = Attrs::brightness(scheme.background());
+        let mut p =
+            Painter::new(&mut scene, backend, &packages, theme, &mut animations, self.scale, self.size);
+        p.scheme_background = scheme.background();
+        p.mouse = self.mouse.filter(|_| self.drag.is_none());
+        let all = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        // What covers the rest of the window gets the mouse for itself.
+        let cover = overlay::cover(self, app);
+        if cover.is_some_and(|c| p.mouse.is_some_and(|m| c.contains(m))) {
+            p.mouse = None;
+        }
+        p.scene.background = scheme.background();
+        p.node("edit_window", brightness, 0, all, |p, _| {
+            let mut r = all;
+            let (status, side, free) = app.window(self.window).map_or((true, false, false), |w| {
+                (w.status_bar_visible, w.side_bar_visible, w.distraction_free)
+            });
+            if status && !free {
+                chrome::status_bar(self, p, app, r.cut_bottom(24.0));
+            }
+            if side && !free {
+                let width = app.window(self.window).map_or(0.0, |w| w.side_bar_width).min(self.size.0 * 0.7);
+                chrome::side_bar(self, p, app, r.cut_left(width));
+            }
+            panel::draw(self, p, app, &mut r);
+            self.content = r;
+            chrome::groups(self, p, app, r);
+        });
+        p.mouse = self.mouse.filter(|_| self.drag.is_none());
+        overlay::draw(self, &mut p, app);
+        if let Some(edge) = self.hits.iter().position(|h| h.1 == Target::SideEdge) {
+            // The edge lies on top of what is next to it.
+            let e = self.hits.remove(edge);
+            self.hits.push(e);
+        }
+        self.moving |= p.animations.active;
+        self.scene = scene;
+        self.animations = animations;
+        app.parse_in_background();
+    }
+
+    /// Draws a scroll bar that fades when it is not used.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scroll_bar(
+        &mut self,
+        p: &mut Painter,
+        target: Target,
+        track: Rect,
+        thumb: Rect,
+        dark: bool,
+        position: f32,
+    ) {
+        let now = Instant::now();
+        let i = self.thumbs.iter().position(|t| t.0 == target);
+        let since = match i {
+            Some(i) => {
+                let t = &mut self.thumbs[i];
+                if t.3 != position {
+                    (t.3, t.4) = (position, now);
+                }
+                (t.1, t.2) = (track, thumb);
+                t.4.elapsed()
+            }
+            None => {
+                // Not used yet, as if the last time was long ago.
+                self.thumbs.push((target.clone(), track, thumb, position, now));
+                Duration::ZERO
+            }
+        };
+        self.hit(track, target.clone());
+        let held = matches!(
+            (&self.drag, &target),
+            (Some(Drag::ScrollV { view: a, .. }), Target::ScrollV(b))
+            | (Some(Drag::ScrollH { view: a, .. }), Target::ScrollH(b)) if a == b
+        ) || matches!((&self.drag, &target), (Some(Drag::SideScroll { .. }), Target::SideScroll));
+        let hover = p.hovered(track) || held;
+        const HOLD: Duration = Duration::from_millis(900);
+        let shown = hover || since < HOLD;
+        if since < HOLD {
+            self.wake_in(HOLD - since + Duration::from_millis(5));
+        }
+        let vertical = track.h > track.w;
+        let attrs = Attrs::default().with(Attrs::DARK, dark).with(Attrs::HORIZONTAL, !vertical);
+        let alpha = if shown { 1.0 } else { 0.0 };
+        let props = p.props("puck_control", attrs);
+        let color = props.color("color").unwrap_or(if dark { Color::WHITE } else { Color::BLACK });
+        let wide = if hover { 7.0 } else { 5.0 };
+        let r = if vertical {
+            Rect::new(track.right() - wide - 1.0, thumb.y + 1.0, wide, thumb.h - 2.0)
+        } else {
+            Rect::new(thumb.x + 1.0, track.bottom() - wide - 1.0, thumb.w - 2.0, wide)
+        };
+        p.rounded(r, color.with_alpha(alpha * if hover { 0.45 } else { 0.28 }), wide / 2.0);
+    }
+
+    pub(crate) fn target(&self, at: (f32, f32)) -> Option<(Rect, Target)> {
+        self.hits.iter().rev().find(|h| h.0.contains(at)).cloned()
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        match &self.drag {
+            Some(Drag::Select { .. } | Drag::Columns { .. }) => return Cursor::Text,
+            Some(Drag::SideEdge { .. }) => return Cursor::ResizeH,
+            Some(Drag::PanelEdge { .. }) => return Cursor::ResizeV,
+            Some(Drag::Split { vertical, .. }) => {
+                return if *vertical { Cursor::ResizeH } else { Cursor::ResizeV };
+            }
+            Some(_) => return Cursor::Arrow,
+            None => {}
+        }
+        match self.mouse.and_then(|m| self.target(m)).map(|t| t.1) {
+            Some(Target::Text(_)) => Cursor::Text,
+            Some(Target::Link(_)) => Cursor::Hand,
+            Some(Target::SideEdge | Target::Split(true, _)) => Cursor::ResizeH,
+            Some(Target::PanelEdge | Target::Split(false, _)) => Cursor::ResizeV,
+            _ => Cursor::Arrow,
+        }
+    }
+
+    // Mouse
+
+    /// Rectangle of the text of a view as drawn last.
+    fn text_rect(&self, app: &App, v: ViewId) -> Rect {
+        let r = self.hits.iter().find(|h| h.1 == Target::Text(v)).map_or(Rect::default(), |h| h.0);
+        let gutter = self.hits.iter().find(|h| h.1 == Target::Gutter(v)).map_or(0.0, |h| h.0.w);
+        let margin = if gutter > 0.0 { gutter } else { app.view(v).settings.float("margin", 4.0) as f32 };
+        Rect::new(r.x + margin, r.y, r.w - margin, r.h)
+    }
+
+    fn text_at(&self, app: &App, v: ViewId, (x, y): (f32, f32)) -> usize {
+        let r = self.text_rect(app, v);
+        app.view(v).hit(&app.buffer(v).rope, x - r.x, y - r.y)
+    }
+
+    /// The word or line at a position.
+    fn unit(&self, app: &App, v: ViewId, by: By, at: usize) -> Region {
+        let rope = &app.buffer(v).rope;
+        match by {
+            By::Characters => Region::caret(at),
+            By::Words => {
+                let w = remex_editor::motion::word_at(rope, at, &app.view(v).options);
+                if w.is_empty() {
+                    Region::new(at, rope.next_char(at).min(rope.line_end(at)))
+                } else {
+                    Region::new(w.start, w.end)
+                }
+            }
+            By::Lines => Region::new(rope.line_start(at), (rope.line_end(at) + 1).min(rope.len())),
+        }
+    }
+
+    pub fn mouse_down(&mut self, app: &mut App, at: (f32, f32), button: Button, clicks: usize, held: u8) {
+        self.mouse = Some(at);
+        app.active_window = Some(self.window);
+        app.redraw = true;
+        app.pending_keys.clear();
+        let Some((area, target)) = self.target(at) else { return };
+        let w = self.window;
+        if !matches!(target, Target::CompletionRow(_) | Target::CompletionScroll) {
+            app.completions.hide();
+        }
+        if !matches!(target, Target::Popup | Target::Link(_)) {
+            app.hide_popup();
+        }
+        let in_overlay = matches!(target, Target::OverlayRow(_) | Target::OverlayScroll | Target::Nothing)
+            || matches!(target, Target::Text(v) if app.window(w).is_some_and(|w| w.overlay.as_ref().is_some_and(|o| o.input == v)));
+        if !in_overlay && app.window(w).is_some_and(|w| w.overlay.is_some()) {
+            app.run_in(Some(w), None, "hide_overlay", &Value::Null);
+            return;
+        }
+        match target {
+            Target::Text(v) => self.press_text(app, v, at, button, clicks, held),
+            Target::Gutter(v) if button == Button::Left => {
+                self.focus(app, v);
+                let from = self.text_at(app, v, (self.text_rect(app, v).x, at.1));
+                let line = self.unit(app, v, By::Lines, from);
+                app.select(v, vec![line]);
+                self.drag = Some(Drag::Lines { view: v, from });
+            }
+            Target::Fold(v, start) => {
+                self.focus(app, v);
+                remex_editor::cmd_fold::toggle_at(app, v, start);
+            }
+            Target::Minimap(v) => {
+                let (top, view_y, view_h) = text::minimap_scroll(app, v, area.h);
+                let y = f64::from(at.1 - area.y);
+                let inside = y >= view_y && y <= view_y + view_h;
+                let grab = if inside { y - view_y } else { view_h / 2.0 };
+                self.drag = Some(Drag::Minimap { view: v, grab });
+                if !inside {
+                    self.drag_minimap(app, v, y, grab, area.h, Some(top));
+                }
+            }
+            Target::ScrollV(v) => {
+                let thumb = self.thumb(&target);
+                let grab = if thumb.contains(at) { at.1 - thumb.y } else { thumb.h / 2.0 };
+                self.drag = Some(Drag::ScrollV { view: v, grab });
+                self.mouse_move(app, at);
+            }
+            Target::ScrollH(v) => {
+                let thumb = self.thumb(&target);
+                let grab = if thumb.contains(at) { at.0 - thumb.x } else { thumb.w / 2.0 };
+                self.drag = Some(Drag::ScrollH { view: v, grab });
+                self.mouse_move(app, at);
+            }
+            Target::SideScroll | Target::OverlayScroll => {
+                let thumb = self.thumb(&target);
+                let grab = if thumb.contains(at) { at.1 - thumb.y } else { thumb.h / 2.0 };
+                self.drag = Some(match target {
+                    Target::SideScroll => Drag::SideScroll { grab },
+                    _ => Drag::OverlayScroll { grab },
+                });
+                self.mouse_move(app, at);
+            }
+            Target::Tab(g, v) => match button {
+                Button::Left if held & (mods::SUPER | mods::CTRL) != 0 => {
+                    // Shows several files side by side.
+                    if let Some(w) = app.window_mut(w) {
+                        let s = &mut w.groups[g].selected;
+                        if s.contains(&v) && s.len() > 1 {
+                            s.retain(|x| *x != v)
+                        } else if !s.contains(&v) {
+                            s.push(v)
+                        }
+                        let active = w.groups[g].active;
+                        if active.is_none_or(|a| !w.groups[g].selected.contains(&a)) {
+                            w.groups[g].active = w.groups[g].selected.first().copied();
+                        }
+                    }
+                }
+                Button::Left => {
+                    if let Some(w) = app.window_mut(w) {
+                        w.groups[g].selected = vec![v];
+                    }
+                    app.activate(w, v);
+                    if clicks == 2 {
+                        self.keep(app, v);
+                    }
+                    self.drag = Some(Drag::Tab { view: v, start: at, moved: false });
+                }
+                Button::Middle => app.close_views(vec![v], Box::new(|_| {})),
+                Button::Right => {
+                    app.activate(w, v);
+                    app.effects.push(remex_editor::Effect::ContextMenu(w, "Tab Context".into()));
+                }
+            },
+            Target::TabClose(v) => app.close_views(vec![v], Box::new(|_| {})),
+            Target::Tabs(g) => {
+                if let Some(w) = app.window_mut(w) {
+                    w.active_group = g;
+                }
+                if clicks == 2 && button == Button::Left {
+                    app.new_file(w);
+                }
+            }
+            Target::SideRow(path, is_dir) => self.press_side_row(app, path, is_dir, button, clicks),
+            Target::SideBar => app.focus_tabs(w),
+            Target::SideEdge => self.drag = Some(Drag::SideEdge { grab: at.0 - area.center(0.0, 0.0).x }),
+            Target::PanelEdge => self.drag = Some(Drag::PanelEdge { grab: at.1 - area.center(0.0, 0.0).y }),
+            Target::Split(vertical, index) => self.drag = Some(Drag::Split { vertical, index }),
+            Target::Command(name, args) if button == Button::Left => {
+                app.run_in(Some(w), None, name, &args);
+            }
+            Target::OverlayRow(i) => {
+                if let Some(o) = app.window_mut(w).and_then(|w| w.overlay.as_mut()) {
+                    o.selected = i;
+                }
+                remex_editor::quick::accept(app, w, held & mods::SUPER != 0);
+            }
+            Target::CompletionRow(i) => {
+                app.completions.selected = i;
+                if let Some(v) = app.completions.view() {
+                    app.run_text(v, "commit_completion", &Value::Null);
+                }
+            }
+            Target::Link(href) => {
+                let navigate = app.popup.as_ref().and_then(|p| p.on_navigate.clone());
+                match navigate {
+                    Some(f) => f(app, &href),
+                    None => app.effects.push(remex_editor::Effect::OpenUrl(href)),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Makes a preview a normal tab.
+    fn keep(&self, app: &mut App, v: ViewId) {
+        if let Some(g) =
+            app.window_mut(self.window).and_then(|w| w.groups.iter_mut().find(|g| g.transient == Some(v)))
+        {
+            g.transient = None;
+            g.tabs.push(v);
+        }
+    }
+
+    fn press_side_row(&mut self, app: &mut App, path: PathBuf, is_dir: bool, button: Button, clicks: usize) {
+        let w = self.window;
+        let filters = app.filters(w);
+        let Some(window) = app.window_mut(w) else { return };
+        window.side_bar.selected = Some(path.clone());
+        if button == Button::Right {
+            window.focus = Focus::SideBar;
+            return app.effects.push(remex_editor::Effect::ContextMenu(w, "Side Bar".into()));
+        }
+        if is_dir {
+            window.side_bar.toggle(&path, &filters);
+            window.focus = Focus::SideBar;
+            return;
+        }
+        let transient = clicks < 2 && app.prefs.global().bool("preview_on_click", true);
+        let flags = remex_editor::files::OpenFlags { transient, ..Default::default() };
+        app.open_file(w, &path, flags);
+    }
+
+    fn focus(&self, app: &mut App, v: ViewId) {
+        let w = self.window;
+        let Some(window) = app.window_mut(w) else { return };
+        if window.group_of(v).is_some() {
+            if window.active_view() != Some(v) {
+                app.activate(w, v);
+            }
+            app.focus_tabs(w);
+        } else if let Some((name, _)) = window.widgets.iter().find(|(_, x)| **x == v) {
+            window.panel_input.clone_from(name);
+            window.focus = Focus::Panel;
+        }
+        app.redraw = true;
+    }
+
+    fn press_text(
+        &mut self,
+        app: &mut App,
+        v: ViewId,
+        at: (f32, f32),
+        button: Button,
+        clicks: usize,
+        held: u8,
+    ) {
+        self.focus(app, v);
+        let pos = self.text_at(app, v, at);
+        let selection = app.view(v).selection.clone();
+        let on_selection = selection.iter().any(|r| !r.is_empty() && r.begin() <= pos && pos < r.end());
+        if button == Button::Right {
+            if !on_selection {
+                app.select(v, vec![Region::caret(pos)]);
+            }
+            let menu = if app.view(v).is_widget() { "Widget Context" } else { "Context" };
+            return app.effects.push(remex_editor::Effect::ContextMenu(self.window, menu.into()));
+        }
+        let output = app.view(v).element.as_deref().is_some_and(|e| e.starts_with("output."));
+        let results = output || app.buffer(v).syntax().ends_with("Find Results.sublime-syntax");
+        if clicks == 2 && results {
+            app.select(v, vec![Region::caret(pos)]);
+            if let Some(w) = app.window_mut(self.window) {
+                w.results_view = Some(v);
+            }
+            app.run_in(Some(self.window), None, "open_result", &Value::Null);
+            return;
+        }
+        let r = self.text_rect(app, v);
+        let column = held & mods::ALT != 0 || button == Button::Middle;
+        // The command key adds a cursor on macOS, elsewhere it is control.
+        let add = held & (if cfg!(target_os = "macos") { mods::SUPER } else { mods::CTRL }) != 0;
+        let subtract = add && held & mods::SHIFT != 0 && on_selection;
+        if column {
+            let from = (at.0 - r.x + app.view(v).scroll.0, f64::from(at.1 - r.y) + app.view(v).shown_y);
+            let before = if add { selection.to_vec() } else { vec![] };
+            self.drag = Some(Drag::Columns { view: v, from, before });
+            return self.mouse_move(app, at);
+        }
+        let by = match clicks {
+            0 | 1 => By::Characters,
+            2 => By::Words,
+            _ => By::Lines,
+        };
+        let drags = app.view(v).settings.bool("drag_text", true) && on_selection && clicks == 1 && !add;
+        if drags && held == 0 {
+            self.drag = Some(Drag::Text { view: v, moved: false });
+            return;
+        }
+        let extend = held & mods::SHIFT != 0 && !add;
+        let mut before = if add { selection.to_vec() } else { vec![] };
+        if add && clicks > 1 {
+            // The first click of a double click added a caret there.
+            before.retain(|r| !(r.is_empty() && r.b == pos));
+        }
+        let origin = if extend { Region::caret(selection.last().a) } else { self.unit(app, v, by, pos) };
+        self.drag = Some(Drag::Select { view: v, by, origin, before, subtract });
+        self.mouse_move(app, at);
+    }
+
+    fn thumb(&self, t: &Target) -> Rect {
+        self.thumbs.iter().find(|x| x.0 == *t).map_or(Rect::default(), |x| x.2)
+    }
+
+    fn track(&self, t: &Target) -> (Rect, Rect) {
+        self.thumbs.iter().find(|x| x.0 == *t).map_or(Default::default(), |x| (x.1, x.2))
+    }
+
+    fn drag_minimap(&self, app: &mut App, v: ViewId, y: f64, grab: f64, height: f32, _top: Option<f64>) {
+        let view = app.view_mut(v);
+        let max = view.max_scroll();
+        let ratio = 2.0 / f64::from(view.line_height());
+        let content = view.row_count() as f64 * 2.0;
+        let shown = f64::from(view.size.1) * ratio;
+        // The viewport moves through whichever is smaller.
+        let room = (content.min(f64::from(height)) - shown).max(1.0).min((max * ratio).max(1.0));
+        view.scroll.1 = ((y - grab) / room).clamp(0.0, 1.0) * max;
+        view.shown_y = view.scroll.1;
+    }
+
+    pub fn mouse_move(&mut self, app: &mut App, at: (f32, f32)) {
+        self.mouse = Some(at);
+        app.redraw = true;
+        let Some(mut drag) = self.drag.take() else { return };
+        match &mut drag {
+            Drag::Select { view, by, origin, before, subtract } if app.views.contains_key(view) => {
+                let v = *view;
+                let r = self.text_rect(app, v);
+                self.auto_scroll(app, v, at, r);
+                let pos = self.text_at(app, v, at);
+                let unit = self.unit(app, v, *by, pos);
+                let region = match *by {
+                    By::Characters => Region::new(origin.a, pos),
+                    _ if unit.b <= origin.a => Region::new(origin.b, unit.a),
+                    _ => Region::new(origin.a, unit.b.max(origin.b)),
+                };
+                let mut all = before.clone();
+                if *subtract {
+                    all = all.iter().flat_map(|r| cut(r, &region)).collect();
+                    if all.is_empty() {
+                        all.push(Region::caret(pos));
+                    }
+                } else {
+                    all.retain(|r| r.end() < region.begin() || r.begin() > region.end());
+                    all.push(region);
+                }
+                app.set_selection(v, Selection::new(all));
+            }
+            Drag::Lines { view, from } if app.views.contains_key(view) => {
+                let v = *view;
+                let r = self.text_rect(app, v);
+                self.auto_scroll(app, v, at, r);
+                let to = self.text_at(app, v, (r.x, at.1));
+                let (a, b) = (self.unit(app, v, By::Lines, *from), self.unit(app, v, By::Lines, to));
+                let region = if to < *from { Region::new(a.b, b.a) } else { Region::new(a.a, b.b) };
+                app.select(v, vec![region]);
+            }
+            Drag::Columns { view, from, before } if app.views.contains_key(view) => {
+                let v = *view;
+                let r = self.text_rect(app, v);
+                self.auto_scroll(app, v, at, r);
+                let view = app.view(v);
+                let rope = &app.buffer(v).rope;
+                let to = (at.0 - r.x + view.scroll.0, f64::from(at.1 - r.y) + view.shown_y);
+                let h = f64::from(view.line_height());
+                let row = |y: f64| ((y / h).max(0.0) as usize).min(view.row_count() - 1);
+                let (first, last) = (row(from.1), row(to.1));
+                let rows = first.min(last)..=first.max(last);
+                let mut all: Vec<Region> = rows
+                    .take(100_000)
+                    .map(|row| {
+                        Region::new(
+                            view.hit_row(rope, row, from.0, false),
+                            view.hit_row(rope, row, to.0, false),
+                        )
+                    })
+                    .collect();
+                // Lines that are too short only count if all are.
+                if all.iter().any(|r| !r.is_empty()) {
+                    all.retain(|r| !r.is_empty());
+                }
+                all.extend(before.iter().copied());
+                app.set_selection(v, Selection::new(all));
+            }
+            Drag::Text { view, moved } if app.views.contains_key(view) => {
+                *moved |= !app.view(*view).selection.iter().any(|r| r.contains(self.text_at(app, *view, at)));
+                if *moved {
+                    let pos = self.text_at(app, *view, at);
+                    let caret = remex_editor::view::RegionSet {
+                        regions: vec![Region::caret(pos)],
+                        scope: "region.accent".into(),
+                        flags: remex_editor::view::region_flags::DRAW_EMPTY,
+                        ..Default::default()
+                    };
+                    app.view_mut(*view).regions.insert("drop_target".into(), caret);
+                }
+            }
+            Drag::ScrollV { view, grab } if app.views.contains_key(view) => {
+                let (track, thumb) = self.track(&Target::ScrollV(*view));
+                let share = (at.1 - *grab - track.y) / (track.h - thumb.h).max(1.0);
+                let v = app.view_mut(*view);
+                v.scroll.1 = f64::from(share.clamp(0.0, 1.0)) * v.max_scroll();
+                v.shown_y = v.scroll.1;
+            }
+            Drag::ScrollH { view, grab } if app.views.contains_key(view) => {
+                let (track, thumb) = self.track(&Target::ScrollH(*view));
+                let share = (at.0 - *grab - track.x) / (track.w - thumb.w).max(1.0);
+                let v = app.view_mut(*view);
+                v.scroll.0 = share.clamp(0.0, 1.0) * (v.content_width() + 30.0 - v.size.0).max(0.0);
+            }
+            Drag::Minimap { view, grab } if app.views.contains_key(view) => {
+                let area = self.hits.iter().find(|h| h.1 == Target::Minimap(*view)).map(|h| h.0);
+                if let Some(a) = area {
+                    self.drag_minimap(app, *view, f64::from(at.1 - a.y), *grab, a.h, None);
+                }
+            }
+            Drag::SideScroll { grab } => {
+                let (track, thumb) = self.track(&Target::SideScroll);
+                let share = (at.1 - *grab - track.y) / (track.h - thumb.h).max(1.0);
+                if let Some(w) = app.window_mut(self.window) {
+                    w.side_bar.scroll = chrome::SHARE + f64::from(share.clamp(0.0, 1.0));
+                }
+            }
+            Drag::OverlayScroll { grab } => {
+                let (track, thumb) = self.track(&Target::OverlayScroll);
+                let share = (at.1 - *grab - track.y) / (track.h - thumb.h).max(1.0);
+                let rows = self.overlay_rows;
+                if let Some(o) = app.window_mut(self.window).and_then(|w| w.overlay.as_mut()) {
+                    o.scroll = (share.clamp(0.0, 1.0) * o.rows.len().saturating_sub(rows) as f32).round();
+                }
+            }
+            Drag::SideEdge { grab } => {
+                if let Some(w) = app.window_mut(self.window) {
+                    w.side_bar_width = (at.0 - *grab).clamp(80.0, self.size.0 * 0.7);
+                }
+            }
+            Drag::PanelEdge { grab } => {
+                let bottom = self.content.bottom();
+                let panel = app.window(self.window).map_or(0.0, |w| w.panel_height);
+                if let Some(w) = app.window_mut(self.window) {
+                    w.panel_height = (panel + bottom - at.1 + *grab).clamp(50.0, self.size.1 * 0.8);
+                }
+            }
+            Drag::Split { vertical, index } => {
+                let c = self.content;
+                let share = if *vertical { (at.0 - c.x) / c.w } else { (at.1 - c.y) / c.h };
+                if let Some(w) = app.window_mut(self.window) {
+                    let lines = if *vertical { &mut w.layout.cols } else { &mut w.layout.rows };
+                    let i = *index;
+                    if i > 0 && i + 1 < lines.len() {
+                        lines[i] = share.clamp(lines[i - 1] + 0.05, lines[i + 1] - 0.05);
+                    }
+                }
+            }
+            Drag::Tab { view, start, moved } => {
+                *moved |= (at.0 - start.0).abs() > 8.0 || (at.1 - start.1).abs() > 8.0;
+                if *moved {
+                    self.drop_tab(app, *view, at);
+                }
+            }
+            _ => return,
+        }
+        self.drag = Some(drag);
+    }
+
+    /// Moves a dragged tab to where the mouse is.
+    fn drop_tab(&self, app: &mut App, v: ViewId, at: (f32, f32)) {
+        let tabs: Vec<(Rect, usize, ViewId)> = (self.hits.iter())
+            .filter_map(|(r, t)| match t {
+                Target::Tab(g, v) => Some((*r, *g, *v)),
+                _ => None,
+            })
+            .collect();
+        let group = self.hits.iter().rev().find_map(|(r, t)| match t {
+            Target::Tabs(g) if r.contains(at) => Some(*g),
+            _ => None,
+        });
+        let Some(g) = group else { return };
+        let Some(w) = app.window_mut(self.window) else { return };
+        let index = tabs.iter().filter(|t| t.1 == g && t.2 != v && t.0.x + t.0.w / 2.0 < at.0).count();
+        let from = w.group_of(v);
+        if from != Some(g) {
+            w.remove_view(v, true);
+            let tabs = &mut w.groups[g].tabs;
+            tabs.insert(index.min(tabs.len()), v);
+            w.groups[g].active = Some(v);
+            w.groups[g].selected = vec![v];
+            w.active_group = g;
+            w.stack.insert(0, v);
+        } else if let Some(i) = w.groups[g].tabs.iter().position(|x| *x == v) {
+            w.groups[g].tabs.remove(i);
+            let at = index.min(w.groups[g].tabs.len());
+            w.groups[g].tabs.insert(at, v);
+        }
+    }
+
+    /// Scrolls while the mouse is held above or below the text.
+    fn auto_scroll(&mut self, app: &mut App, v: ViewId, at: (f32, f32), r: Rect) {
+        let over = if at.1 < r.y { at.1 - r.y } else { (at.1 - r.bottom()).max(0.0) };
+        let side = if at.0 < r.x { at.0 - r.x } else { (at.0 - r.x - app.view(v).size.0).max(0.0) };
+        if over != 0.0 || side > 0.0 || (side < 0.0 && app.view(v).scroll.0 > 0.0) {
+            app.view_mut(v).scroll_by(side * 0.2, f64::from(over) * 0.4);
+        }
+    }
+
+    /// Keeps scrolling when the mouse is held still outside of the text.
+    pub fn tick(&mut self, app: &mut App) -> bool {
+        let selecting =
+            matches!(self.drag, Some(Drag::Select { .. } | Drag::Lines { .. } | Drag::Columns { .. }));
+        let Some(at) = self.mouse.filter(|_| selecting) else { return false };
+        let inside = self.hits.iter().any(|h| matches!(h.1, Target::Text(_)) && h.0.contains(at));
+        if !inside {
+            self.mouse_move(app, at);
+        }
+        !inside
+    }
+
+    pub fn mouse_up(&mut self, app: &mut App, at: (f32, f32), copy: bool) {
+        self.mouse = Some(at);
+        app.redraw = true;
+        self.last_click = Some((Instant::now(), at.0, at.1));
+        if let Some(Drag::Text { view, moved }) = self.drag.take() {
+            app.view_mut(view).regions.remove("drop_target");
+            let to = self.text_at(app, view, at);
+            if moved {
+                self.move_text(app, view, to, copy)
+            } else {
+                app.select(view, vec![Region::caret(to)])
+            }
+        }
+    }
+
+    /// Puts the selected text somewhere else.
+    fn move_text(&self, app: &mut App, v: ViewId, to: usize, copy: bool) {
+        let selection = app.view(v).selection.clone();
+        if selection.iter().any(|r| r.contains(to)) || app.buffer(v).read_only {
+            return;
+        }
+        let text = remex_editor::cmd_text::selected_text(app, v, "\n");
+        let mut changes: Vec<(std::ops::Range<usize>, Vec<u8>)> = vec![(to..to, text.clone().into_bytes())];
+        if !copy {
+            changes.extend(selection.iter().filter(|r| !r.is_empty()).map(|r| (r.range(), vec![])));
+        }
+        changes.sort_by_key(|c| c.0.start);
+        app.buffer_mut(v).begin("drag_text", &Value::Null, &selection);
+        app.edit(v, &changes);
+        let removed: usize =
+            changes.iter().filter(|c| c.0.end <= to && c.1.is_empty()).map(|c| c.0.len()).sum();
+        let start = to - removed;
+        app.select(v, vec![Region::new(start, start + text.len())]);
+        let after = app.view(v).selection.clone();
+        app.buffer_mut(v).end(&after);
+    }
+
+    pub fn mouse_leave(&mut self, app: &mut App) {
+        if self.drag.is_none() {
+            self.mouse = None;
+            app.redraw = true;
+        }
+    }
+
+    /// Scrolls whatever is at the mouse.
+    pub fn scroll(&mut self, app: &mut App, at: (f32, f32), dx: f32, dy: f32) {
+        self.mouse = Some(at);
+        app.redraw = true;
+        let in_list = |t: &Target| {
+            matches!(
+                t,
+                Target::OverlayRow(_)
+                    | Target::OverlayScroll
+                    | Target::CompletionRow(_)
+                    | Target::CompletionScroll
+            )
+        };
+        let target = self.target(at).map(|t| t.1);
+        let speed = app.prefs.global().float("scroll_speed", 1.0).max(0.1) as f32;
+        let (dx, dy) = (dx * speed, dy * speed);
+        match target {
+            Some(
+                Target::Text(v)
+                | Target::Gutter(v)
+                | Target::Minimap(v)
+                | Target::ScrollV(v)
+                | Target::ScrollH(v)
+                | Target::Fold(v, _),
+            ) => {
+                if app.completions.is_visible(v) && dy != 0.0 {
+                    app.completions.hide();
+                }
+                app.hide_popup();
+                app.view_mut(v).scroll_by(-dx, f64::from(-dy));
+            }
+            Some(Target::SideBar | Target::SideRow(..) | Target::SideScroll | Target::SideEdge) => {
+                if let Some(w) = app.window_mut(self.window) {
+                    w.side_bar.scroll = (w.side_bar.scroll - f64::from(dy)).max(0.0);
+                }
+            }
+            Some(Target::Tabs(g) | Target::Tab(g, _)) => {
+                if let Some(s) = self.tab_scroll.get_mut(g) {
+                    *s = (*s - dx - dy).max(0.0);
+                }
+            }
+            Some(t) if in_list(&t) => {
+                let rows = self.overlay_rows;
+                if matches!(t, Target::OverlayRow(_) | Target::OverlayScroll) {
+                    if let Some(o) = app.window_mut(self.window).and_then(|w| w.overlay.as_mut()) {
+                        let max = o.rows.len().saturating_sub(rows) as f32;
+                        o.scroll = (o.scroll - dy / 26.0).clamp(0.0, max);
+                    }
+                } else {
+                    let max = app.completions.shown.len() as isize;
+                    let to = self.completion_scroll as isize - (dy / 18.0).round() as isize;
+                    self.completion_scroll = to.clamp(0, max) as usize;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Where input methods should show their window, in the window.
+    pub fn caret_rect(&self, app: &App) -> Option<Rect> {
+        let v = app.window(self.window)?.focused_view()?;
+        self.position_rect(app, v, app.view(v).selection.last().b)
+    }
+
+    /// Where a position of a view is in the window.
+    pub(crate) fn position_rect(&self, app: &App, v: ViewId, at: usize) -> Option<Rect> {
+        let view = app.view(v);
+        let r = self.text_rect(app, v);
+        let (row, x) = view.locate(&app.buffer(v).rope, at);
+        let h = view.line_height();
+        let y = (row as f64 * f64::from(h) - view.shown_y) as f32;
+        Some(Rect::new(r.x + x - view.scroll.0, r.y + y, 1.0, h))
+    }
+
+    /// Paths a drop at a place is meant for: `true` adds folders.
+    pub fn is_side_bar(&self, at: (f32, f32)) -> bool {
+        matches!(self.target(at), Some((_, Target::SideBar | Target::SideRow(..))))
+    }
+}
+
+/// What is left of `r` without `hole`.
+fn cut(r: &Region, hole: &Region) -> Vec<Region> {
+    let (a, b) = (r.begin(), r.end());
+    let (x, y) = (hole.begin(), hole.end());
+    if y <= a || x >= b {
+        return vec![*r];
+    }
+    let mut out = Vec::new();
+    if x > a {
+        out.push(Region::new(a, x));
+    }
+    if y < b {
+        out.push(Region::new(y, b));
+    }
+    out
+}
+
+/// Arguments of a command as a value.
+pub(crate) fn args(list: &[(&str, Value)]) -> Value {
+    let mut m = Map::new();
+    for (k, v) in list {
+        m.insert(*k, v.clone());
+    }
+    Value::Object(m)
+}

@@ -1,0 +1,15 @@
+[package]
+name = "remex-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+remex-config.workspace = true
+remex-editor.workspace = true
+remex-syntax.workspace = true
+remex-text.workspace = true
+remex-theme.workspace = true
+
+[dev-dependencies]
+remex-config.workspace = true

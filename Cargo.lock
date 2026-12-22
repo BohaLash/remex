@@ -77,3 +77,14 @@ dependencies = [
  "remex-config",
  "remex-syntax",
 ]
+
+[[package]]
+name = "remex-ui"
+version = "0.1.0"
+dependencies = [
+ "remex-config",
+ "remex-editor",
+ "remex-syntax",
+ "remex-text",
+ "remex-theme",
+]

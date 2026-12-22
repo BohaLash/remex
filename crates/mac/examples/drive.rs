@@ -166,9 +166,11 @@ mod mac {
         }
         remex_mac::run(remex_mac::Options {
             preloaded: preload::start(Paths { root: home }, Bundle::default, vec![], false),
-            setup: Box::new(|app| {
-                let d = Driver(app.handle());
+            open: Box::new(|app| {
                 app.new_file(app.windows[0].id);
+            }),
+            plugins: Box::new(|app| {
+                let d = Driver(app.handle());
                 std::thread::spawn(move || script(&d));
             }),
         });

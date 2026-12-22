@@ -54,14 +54,16 @@ fn start(paths: Paths, args: Args) -> ExitCode {
     let open = args.open.iter().map(|o| o.0.clone()).collect();
     remex_mac::run(remex_mac::Options {
         preloaded: remex_editor::preload::start(paths, bundle, open, !args.fresh),
-        setup: Box::new(move |app| {
+        open: Box::new(move |app| {
+            app.keeps_session = !args.fresh;
+            request.run(app, None);
+        }),
+        plugins: Box::new(move |app| {
             if !args.fresh {
                 remex_lua::install(app);
                 remex_legacy::install(app);
-                app.keeps_session = true;
                 ipc::listen(app, &home);
             }
-            request.run(app, None);
         }),
     });
     ExitCode::SUCCESS

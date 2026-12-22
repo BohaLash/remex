@@ -30,15 +30,17 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 /// How to start.
 pub struct Options {
     /// Comes from [`remex_editor::preload::start`].
     pub preloaded: Receiver<Preloaded>,
-    /// Called before the first window is shown, to open files.
-    pub setup: Box<dyn FnOnce(&mut App)>,
+    /// Opens files, on another thread.
+    pub open: Box<dyn FnOnce(&mut App) + Send>,
+    /// Adds what belongs to the main thread.
+    pub plugins: Box<dyn FnOnce(&mut App)>,
 }
 
 pub struct Win {
@@ -56,6 +58,8 @@ pub struct Win {
     shown: bool,
     /// Frames without changes since the display link runs.
     idle: u32,
+    /// The scene is there already, and when to draw again.
+    drawn: Option<Option<Duration>>,
     title: (String, Option<PathBuf>, bool),
     chrome: Option<[f32; 4]>,
 }
@@ -70,7 +74,34 @@ pub struct Shell {
     delegate: Retained<Delegate>,
     quitting: bool,
     pub(crate) tab_drag: Option<crate::tabs::TabDrag>,
+    /// The first window, until it is shown.
+    first: Option<First>,
 }
+
+struct First {
+    ns: Retained<NSWindow>,
+    ui: Ui,
+    next: Option<Duration>,
+}
+
+/// The state with the first scene, made while AppKit starts.
+struct Prepared {
+    app: App,
+    fonts: Rc<Fonts>,
+    ui: Option<(Ui, Option<Duration>)>,
+}
+
+/// Where the first scene goes.
+struct Place {
+    size: (f32, f32),
+    scale: f32,
+}
+
+struct Moved<T>(T);
+
+// Safety: only for `Prepared`. The thread that makes it is joined, so nothing
+// of it is left there: no reference and nothing local to the thread.
+unsafe impl<T> Send for Moved<T> {}
 
 type Job = Box<dyn FnOnce(&mut Shell)>;
 
@@ -156,21 +187,19 @@ fn system_is_dark() -> bool {
     NSUserDefaults::standardUserDefaults().stringForKey(key).is_some_and(|s| s.to_string() == "Dark")
 }
 
-/// Runs the application until it quits.
-pub fn run(o: Options) {
-    let mtm = MainThreadMarker::new().expect("called from the main thread");
-    let (tx, device) = channel();
-    std::thread::spawn(move || drop(tx.send(Device::new())));
-    // Core Text loads its fonts while AppKit starts.
-    std::thread::spawn(crate::fonts::warm_up);
-    let ns = NSApplication::sharedApplication(mtm);
-    ns.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    register_defaults();
-    let delegate = Delegate::new(mtm);
-    ns.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+/// Height of a title bar and where its buttons end. If the system says
+/// otherwise, the first scene is drawn again.
+const TITLE_BAR: (f32, f32) = (32.0, 81.0);
 
+/// Creates the state and draws the first window, whose frame it asks for.
+fn prepare(
+    preloaded: Receiver<Preloaded>,
+    open: Box<dyn FnOnce(&mut App) + Send>,
+    wanted: Sender<Option<[f64; 4]>>,
+    place: Receiver<Place>,
+) -> Moved<Prepared> {
     let fonts = Rc::new(Fonts::default());
-    let mut preloaded = o.preloaded.recv().expect("the thread that loads packages works");
+    let mut preloaded = preloaded.recv().expect("the thread that loads packages works");
     let session = preloaded.session.take();
     let mut prefs = Prefs::from_preloaded(preloaded);
     prefs.dark = system_is_dark();
@@ -179,7 +208,72 @@ pub fn run(o: Options) {
     if !restored || app.windows.is_empty() {
         app.new_window();
     }
-    (o.setup)(&mut app);
+    let first = app.windows.first().map(|w| (w.id, w.frame));
+    let _ = wanted.send(first.and_then(|f| f.1));
+    open(&mut app);
+    let ui = first.zip(place.recv().ok()).map(|((id, _), place)| {
+        let mut ui = Ui::new(id);
+        (ui.size, ui.scale, ui.title_bar, ui.key) = (place.size, place.scale, TITLE_BAR, true);
+        let next = ui.draw(&mut app, &*fonts);
+        (ui, next)
+    });
+    Moved(Prepared { app, fonts, ui })
+}
+
+/// Lets AppKit do early, and on other threads, what it does only once and
+/// would do for the first window. All of this may be used from any thread.
+fn warm_up_appkit() {
+    // The connection to the window server.
+    soon(|| {
+        objc2_core_graphics::CGMainDisplayID();
+    });
+    // Formats of pictures, for the buttons of the window.
+    soon(|| autoreleasepool(|_| drop(NSImage::imageTypes())));
+    soon(|| {
+        autoreleasepool(|_| {
+            for name in unsafe { [NSAppearanceNameDarkAqua, NSAppearanceNameAqua] } {
+                drop(NSAppearance::appearanceNamed(name));
+            }
+            drop(NSFont::titleBarFontOfSize(13.0));
+            drop(NSColor::controlTextColor().colorUsingColorSpace(&NSColorSpace::genericGrayColorSpace()));
+        });
+    });
+}
+
+/// Starts a thread that matters as much as the main one.
+fn soon<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    std::thread::spawn(|| {
+        // Safety: this only concerns the thread itself.
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+        f()
+    })
+}
+
+/// Runs the application until it quits.
+pub fn run(o: Options) {
+    let mtm = MainThreadMarker::new().expect("called from the main thread");
+    let (tx, device) = channel();
+    let (wanted, frame) = channel();
+    let (place, placed) = channel();
+    warm_up_appkit();
+    let prepared = soon(move || prepare(o.preloaded, o.open, wanted, placed));
+    soon(move || drop(tx.send(Device::new())));
+    // Core Text loads its fonts while AppKit starts.
+    soon(crate::fonts::warm_up);
+    register_defaults();
+    let ns = NSApplication::sharedApplication(mtm);
+    ns.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let delegate = Delegate::new(mtm);
+    ns.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+    let frame = place_window(mtm, frame.recv().ok().flatten());
+    let scale = NSScreen::mainScreen(mtm).map_or(2.0, |s| s.backingScaleFactor()) as f32;
+    let _ = place.send(Place { size: (frame.size.width as f32, frame.size.height as f32), scale });
+    let first = create_window(mtm, frame);
+    let Ok(Moved(Prepared { mut app, fonts, ui })) = prepared.join() else {
+        fatal("Remex could not load its settings.")
+    };
+    (o.plugins)(&mut app);
     let shell = Shell {
         app,
         windows: vec![],
@@ -190,6 +284,7 @@ pub fn run(o: Options) {
         delegate: delegate.clone(),
         quitting: false,
         tab_drag: None,
+        first: ui.map(|(ui, next)| First { ns: first, ui, next }),
     };
     SHELL.with(|s| s.replace(Some(shell)));
     start_pump();
@@ -376,8 +471,14 @@ impl Shell {
         }
         w.dirty = false;
         w.ui.key = !w.shown || w.ns.isKeyWindow();
-        w.ui.title_bar = title_bar(&w.ns);
-        let next = w.ui.draw(app, &**fonts);
+        let bar = title_bar(&w.ns);
+        let next = match w.drawn.take() {
+            Some(next) if w.ui.title_bar == bar => next,
+            _ => {
+                w.ui.title_bar = bar;
+                w.ui.draw(app, &**fonts)
+            }
+        };
         w.due = next.map(|d| Instant::now() + d);
         let layer = &w.view.ivars().layer;
         let sync = resizing || !w.shown;
@@ -578,42 +679,9 @@ fn run_effect(e: Effect) {
     }
 }
 
-fn open_window(mtm: MainThreadMarker, id: WindowId) {
-    let Some((frame, delegate)) = with(|s| s.app.window(id).map(|w| (w.frame, s.delegate.clone()))).flatten()
-    else {
-        return;
-    };
-    let style = NSWindowStyleMask::Titled
-        | NSWindowStyleMask::Closable
-        | NSWindowStyleMask::Miniaturizable
-        | NSWindowStyleMask::Resizable
-        | NSWindowStyleMask::FullSizeContentView;
-    let screen = NSScreen::mainScreen(mtm).map_or(NSRect::ZERO, |s| s.visibleFrame());
-    let (w, h) = (1100.0f64.min(screen.size.width * 0.8), 760.0f64.min(screen.size.height * 0.85));
-    let middle = NSPoint::new(
-        screen.origin.x + (screen.size.width - w) / 2.0,
-        screen.origin.y + (screen.size.height - h) * 0.6,
-    );
-    let content = NSRect::new(middle, NSSize::new(w, h));
-    // Safety: the window is not released when it closes.
-    let ns = unsafe {
-        let ns = NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            content,
-            style,
-            NSBackingStoreType::Buffered,
-            false,
-        );
-        ns.setReleasedWhenClosed(false);
-        ns
-    };
-    ns.setTitlebarAppearsTransparent(true);
-    ns.setTabbingMode(NSWindowTabbingMode::Disallowed);
-    ns.setAnimationBehavior(NSWindowAnimationBehavior::None);
-    ns.setRestorable(false);
-    ns.setMinSize(NSSize::new(320.0, 200.0));
-    ns.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
-    ns.setAcceptsMouseMovedEvents(true);
+/// Where a window goes: to its old place if that is still on a screen, or
+/// next to the one in front.
+fn place_window(mtm: MainThreadMarker, old: Option<[f64; 4]>) -> NSRect {
     let on_screen = |f: &[f64; 4]| {
         let r = NSRect::new(NSPoint::new(f[0], f[1]), NSSize::new(f[2], f[3]));
         let shows = |s: &NSScreen| {
@@ -625,22 +693,72 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
         };
         NSScreen::screens(mtm).iter().any(|s| shows(&s)).then_some(r)
     };
-    match frame.as_ref().and_then(on_screen) {
-        Some(r) => ns.setFrame_display(r, false),
-        None => {
-            // Next to the window in front.
-            let front = with(|s| s.windows.last().map(|w| w.ns.frame())).flatten();
-            if let Some(f) = front {
-                let at = NSPoint::new(f.origin.x + 24.0, f.origin.y - 24.0);
-                ns.setFrame_display(NSRect::new(at, f.size), false);
-            }
-        }
+    if let Some(r) = old.as_ref().and_then(on_screen) {
+        return r;
     }
+    if let Some(f) = with(|s| s.windows.last().map(|w| w.ns.frame())).flatten() {
+        return NSRect::new(NSPoint::new(f.origin.x + 24.0, f.origin.y - 24.0), f.size);
+    }
+    let screen = NSScreen::mainScreen(mtm).map_or(NSRect::ZERO, |s| s.visibleFrame());
+    let (w, h) = (1100.0f64.min(screen.size.width * 0.8), 760.0f64.min(screen.size.height * 0.85));
+    let middle = NSPoint::new(
+        screen.origin.x + (screen.size.width - w) / 2.0,
+        screen.origin.y + (screen.size.height - h) * 0.6,
+    );
+    NSRect::new(middle, NSSize::new(w.floor(), h.floor()))
+}
+
+fn create_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
+    // The content is as large as the window.
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable
+        | NSWindowStyleMask::FullSizeContentView;
+    // Safety: the window is not released when it closes.
+    let ns = unsafe {
+        let ns = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        ns.setReleasedWhenClosed(false);
+        ns
+    };
+    // Making a bare window and then adding the title bar takes AppKit 8 ms less.
+    ns.setStyleMask(style);
+    ns.setFrame_display(frame, false);
+    ns.setTitlebarAppearsTransparent(true);
+    ns.setTabbingMode(NSWindowTabbingMode::Disallowed);
+    ns.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    ns.setRestorable(false);
+    ns.setMinSize(NSSize::new(320.0, 200.0));
+    ns.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+    ns.setAcceptsMouseMovedEvents(true);
+    ns
+}
+
+fn open_window(mtm: MainThreadMarker, id: WindowId) {
+    let Some((old, delegate, first)) = with(|s| {
+        let old = s.app.window(id)?.frame;
+        let first = s.first.take_if(|f| f.ui.window == id);
+        Some((old, s.delegate.clone(), first))
+    })
+    .flatten() else {
+        return;
+    };
+    let (ns, mut ui, drawn) = match first {
+        Some(f) => (f.ns, f.ui, Some(f.next)),
+        None => (create_window(mtm, place_window(mtm, old)), Ui::new(id), None),
+    };
     let bounds = ns.contentRectForFrameRect(ns.frame());
     let view = RemexView::new(mtm, id, NSRect::new(NSPoint::ZERO, bounds.size));
     let scale = ns.backingScaleFactor() as f32;
-    let mut ui = Ui::new(id);
-    (ui.size, ui.scale) = ((bounds.size.width as f32, bounds.size.height as f32), scale);
+    let size = (bounds.size.width as f32, bounds.size.height as f32);
+    let drawn = drawn.filter(|_| (ui.size, ui.scale) == (size, scale));
+    (ui.size, ui.scale) = (size, scale);
     let win = Win {
         id,
         ui,
@@ -652,6 +770,7 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
         generation: 0,
         shown: false,
         idle: 0,
+        drawn,
         title: Default::default(),
         chrome: None,
     };
@@ -667,6 +786,8 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
     });
     ns.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     ns.makeKeyAndOrderFront(None);
+    // Now, and not when everything else is done.
+    CATransaction::flush();
     with(|s| s.save_frame(id));
     first_frame();
 }

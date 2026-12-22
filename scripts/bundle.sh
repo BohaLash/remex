@@ -1,0 +1,34 @@
+#!/bin/sh
+# Builds Remex.app: scripts/bundle.sh [folder] [target…]
+# With several targets, such as aarch64-apple-darwin x86_64-apple-darwin, the
+# program runs on all of them.
+set -eu
+cd "$(dirname "$0")/.."
+out=${1:-target}
+[ $# -gt 0 ] && shift
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+export MACOSX_DEPLOYMENT_TARGET=11.0
+
+programs=
+if [ $# -eq 0 ]; then
+	cargo build --release -p remex
+	programs=target/release/remex
+else
+	for target in "$@"; do
+		cargo build --release -p remex --target "$target"
+		programs="$programs target/$target/release/remex"
+	done
+fi
+
+app="$out/Remex.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+# shellcheck disable=SC2086
+if [ $# -gt 1 ]; then lipo -create -output "$app/Contents/MacOS/remex" $programs
+else cp $programs "$app/Contents/MacOS/remex"; fi
+cp assets/icon.icns "$app/Contents/Resources/Remex.icns"
+sed "s/VERSION/$version/g" assets/Info.plist > "$app/Contents/Info.plist"
+plutil -lint -s "$app/Contents/Info.plist"
+# Without a certificate the signature only makes the program run here.
+codesign --force --options runtime --sign "${CODESIGN_IDENTITY:--}" "$app"
+du -sh "$app"

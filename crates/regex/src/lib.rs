@@ -124,7 +124,19 @@ impl Regex {
         scratch: &mut Scratch,
         caps: &mut Captures,
     ) -> bool {
-        vm::run(self, text, at, anchor, scratch, caps)
+        vm::run(self, text, at, anchor, false, scratch, caps)
+    }
+
+    /// Like [`Regex::match_at`], but backtracks out of empty matches.
+    pub fn match_nonempty_at(
+        &self,
+        text: &[u8],
+        at: usize,
+        anchor: usize,
+        scratch: &mut Scratch,
+        caps: &mut Captures,
+    ) -> bool {
+        vm::run(self, text, at, anchor, true, scratch, caps)
     }
 
     /// Finds the leftmost match starting at or after `from`.

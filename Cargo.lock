@@ -41,6 +41,14 @@ name = "remex-regex"
 version = "0.1.0"
 
 [[package]]
+name = "remex-syntax"
+version = "0.1.0"
+dependencies = [
+ "remex-config",
+ "remex-regex",
+]
+
+[[package]]
 name = "remex-text"
 version = "0.1.0"
 dependencies = [

@@ -48,6 +48,8 @@ struct Vm<'a> {
     start: usize,
     steps: u32,
     depth: u32,
+    /// Keep looking for alternatives instead of accepting an empty match.
+    not_empty: bool,
     s: &'a mut Scratch,
 }
 
@@ -83,11 +85,19 @@ fn word_at(text: &[u8], at: usize) -> bool {
     decode(text, at).is_some_and(|(c, _)| is_word(c))
 }
 
-pub fn run(re: &Regex, text: &[u8], at: usize, anchor: usize, s: &mut Scratch, caps: &mut Captures) -> bool {
+pub fn run(
+    re: &Regex,
+    text: &[u8],
+    at: usize,
+    anchor: usize,
+    not_empty: bool,
+    s: &mut Scratch,
+    caps: &mut Captures,
+) -> bool {
     s.stack.clear();
     s.slots.clear();
     s.slots.resize(re.slots, UNSET);
-    let mut vm = Vm { re, text, anchor, start: at, steps: 0, depth: 0, s };
+    let mut vm = Vm { re, text, anchor, start: at, steps: 0, depth: 0, not_empty, s };
     let Some(end) = vm.exec(0, at, None) else { return false };
     let start = vm.start;
     caps.slots.clear();
@@ -224,7 +234,8 @@ impl Vm<'_> {
                     true
                 }
                 Inst::Assert(a) => match a {
-                    Assert::LineStart => pos == 0 || text[pos - 1] == b'\n',
+                    // Like Oniguruma, not after a line feed that ends the text.
+                    Assert::LineStart => pos == 0 || (text[pos - 1] == b'\n' && pos < text.len()),
                     Assert::LineEnd => pos == text.len() || text[pos] == b'\n',
                     Assert::TextStart => pos == 0,
                     Assert::TextEnd => pos == text.len(),
@@ -333,7 +344,12 @@ impl Vm<'_> {
                     true
                 }
                 Inst::Fail => false,
-                Inst::Match => return Some(pos),
+                Inst::Match => {
+                    if !(self.not_empty && pos == self.start) {
+                        return Some(pos);
+                    }
+                    false
+                }
                 Inst::SubMatch => {
                     if must_end.is_none_or(|e| e == pos) {
                         return Some(pos);

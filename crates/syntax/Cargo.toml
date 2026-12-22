@@ -1,0 +1,14 @@
+[package]
+name = "remex-syntax"
+description = "Sublime Text syntax definitions, scopes and selectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+remex-config.workspace = true
+remex-regex.workspace = true
+
+[features]
+# Print every match while parsing.
+trace = []

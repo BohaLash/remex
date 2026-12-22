@@ -79,6 +79,22 @@ pub enum Prop {
     Latin,
     Hebrew,
     Arabic,
+    LetterNumber,
+    OtherNumber,
+    TitleLetter,
+    ModifierLetter,
+    OtherLetter,
+    Connector,
+    Dash,
+    Open,
+    Close,
+    Initial,
+    Final,
+    OtherPunct,
+    MathSymbol,
+    Currency,
+    ModifierSymbol,
+    OtherSymbol,
 }
 
 impl Prop {
@@ -93,8 +109,19 @@ impl Prop {
             "upper" | "lu" | "uppercase" | "uppercaseletter" => Prop::Upper,
             "lower" | "ll" | "lowercase" | "lowercaseletter" => Prop::Lower,
             "space" | "whitespace" | "z" | "zs" | "separator" => Prop::Space,
-            "punct" | "p" | "punctuation" | "pc" | "pd" | "ps" | "pe" | "pi" | "pf" | "po" => Prop::Punct,
-            "s" | "symbol" | "sm" | "sc" | "sk" | "so" | "emoji" => Prop::Symbol,
+            "punct" | "p" | "punctuation" => Prop::Punct,
+            "pc" | "connectorpunctuation" => Prop::Connector,
+            "pd" | "dashpunctuation" => Prop::Dash,
+            "ps" | "openpunctuation" => Prop::Open,
+            "pe" | "closepunctuation" => Prop::Close,
+            "pi" | "initialpunctuation" => Prop::Initial,
+            "pf" | "finalpunctuation" => Prop::Final,
+            "po" | "otherpunctuation" => Prop::OtherPunct,
+            "s" | "symbol" => Prop::Symbol,
+            "sm" | "mathsymbol" => Prop::MathSymbol,
+            "sc" | "currencysymbol" => Prop::Currency,
+            "sk" | "modifiersymbol" => Prop::ModifierSymbol,
+            "so" | "othersymbol" | "emoji" => Prop::OtherSymbol,
             "cntrl" | "cc" | "c" | "control" => Prop::Cntrl,
             "graph" => Prop::Graph,
             "print" => Prop::Print,
@@ -102,8 +129,13 @@ impl Prop {
             "word" | "xidcontinue" | "idcontinue" | "w" => Prop::Word,
             "blank" => Prop::Blank,
             "ascii" => Prop::Ascii,
-            "l" | "letter" | "lt" | "lm" | "lo" | "xidstart" | "idstart" => Prop::Letter,
-            "n" | "number" | "nl" | "no" => Prop::Number,
+            "l" | "letter" | "xidstart" | "idstart" => Prop::Letter,
+            "lt" | "titlecaseletter" => Prop::TitleLetter,
+            "lm" | "modifierletter" => Prop::ModifierLetter,
+            "lo" | "otherletter" => Prop::OtherLetter,
+            "nl" | "letternumber" => Prop::LetterNumber,
+            "no" | "othernumber" => Prop::OtherNumber,
+            "n" | "number" => Prop::Number,
             "m" | "mark" | "mn" | "mc" | "me" => Prop::Mark,
             "han" => Prop::Han,
             "hiragana" => Prop::Hiragana,
@@ -169,12 +201,71 @@ impl Prop {
             }
             Prop::Hebrew => matches!(u, 0x591..=0x5F4),
             Prop::Arabic => matches!(u, 0x600..=0x6FF | 0x750..=0x77F | 0x8A0..=0x8FF),
+            Prop::LetterNumber => letter_number(u),
+            Prop::OtherNumber => c.is_numeric() && !letter_number(u) && !Prop::Digit.matches(c),
+            Prop::TitleLetter => {
+                matches!(u, 0x1C5 | 0x1C8 | 0x1CB | 0x1F2 | 0x1F88..=0x1F8F | 0x1F98..=0x1F9F
+                | 0x1FA8..=0x1FAF | 0x1FBC | 0x1FCC | 0x1FFC)
+            }
+            Prop::ModifierLetter => {
+                c.is_alphabetic()
+                    && matches!(u, 0x2B0..=0x2EE | 0x374 | 0x37A | 0x559 | 0x640
+                | 0x6E5 | 0x6E6 | 0x1D2C..=0x1D6A | 0x1D9B..=0x1DBF | 0x2071 | 0x207F | 0x2090..=0x209C
+                | 0x3005 | 0x3031..=0x3035 | 0x303B | 0x309D | 0x309E | 0x30FC..=0x30FE)
+            }
+            Prop::OtherLetter => {
+                c.is_alphabetic()
+                    && !c.is_uppercase()
+                    && !c.is_lowercase()
+                    && !letter_number(u)
+                    && !Prop::TitleLetter.matches(c)
+                    && !Prop::ModifierLetter.matches(c)
+            }
+            Prop::Connector => {
+                matches!(u, 0x5F | 0x203F | 0x2040 | 0x2054 | 0xFE33 | 0xFE34 | 0xFE4D..=0xFE4F | 0xFF3F)
+            }
+            Prop::Dash => matches!(
+                u,
+                0x2D | 0x58A | 0x5BE | 0x2010
+                    ..=0x2015 | 0x2E3A | 0x2E3B | 0x301C | 0x3030 | 0xFE58 | 0xFE63 | 0xFF0D
+            ),
+            Prop::Open => matches!(
+                c,
+                '(' | '[' | '{' | '‚' | '„' | '⟨' | '〈' | '《' | '「' | '『' | '【' | '（' | '［' | '｛'
+            ),
+            Prop::Close => {
+                matches!(c, ')' | ']' | '}' | '⟩' | '〉' | '》' | '」' | '』' | '】' | '）' | '］' | '｝')
+            }
+            Prop::Initial => matches!(c, '«' | '‘' | '‛' | '“' | '‟' | '‹'),
+            Prop::Final => matches!(c, '»' | '’' | '”' | '›'),
+            Prop::OtherPunct => {
+                Prop::Punct.matches(c)
+                    && !Prop::Symbol.matches(c)
+                    && ![Prop::Connector, Prop::Dash, Prop::Open, Prop::Close, Prop::Initial, Prop::Final]
+                        .iter()
+                        .any(|p| p.matches(c))
+            }
+            Prop::MathSymbol => {
+                matches!(c, '+' | '<' | '=' | '>' | '|' | '~' | '¬' | '±' | '×' | '÷')
+                    || matches!(u, 0x2044 | 0x2190..=0x2194 | 0x2200..=0x22FF | 0x27C0..=0x27E5 | 0x2900..=0x2982
+                    | 0x2999..=0x29D7 | 0x29DC..=0x2AFF)
+            }
+            Prop::Currency => matches!(u, 0x24 | 0xA2..=0xA5 | 0x20A0..=0x20C0 | 0xFF04),
+            Prop::ModifierSymbol => matches!(c, '^' | '`' | '¨' | '¯' | '´' | '¸'),
+            Prop::OtherSymbol => {
+                Prop::Symbol.matches(c)
+                    && ![Prop::MathSymbol, Prop::Currency, Prop::ModifierSymbol].iter().any(|p| p.matches(c))
+            }
         }
     }
 }
 
 fn decimal_digit(u: u32) -> bool {
     matches!(u, 0x660..=0x669 | 0x6F0..=0x6F9 | 0x966..=0x96F | 0x9E6..=0x9EF | 0xE50..=0xE59 | 0xFF10..=0xFF19)
+}
+
+fn letter_number(u: u32) -> bool {
+    matches!(u, 0x16EE..=0x16F0 | 0x2160..=0x2188 | 0x3007 | 0x3021..=0x3029 | 0x3038..=0x303A)
 }
 
 fn is_mark(u: u32) -> bool {

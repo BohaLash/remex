@@ -13,6 +13,7 @@ libc = "0.2"
 miniz_oxide = "0.9"
 remex-config = { path = "crates/config" }
 remex-editor = { path = "crates/editor" }
+remex-lua = { path = "crates/lua" }
 remex-mac = { path = "crates/mac" }
 remex-regex = { path = "crates/regex" }
 remex-syntax = { path = "crates/syntax" }

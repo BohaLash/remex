@@ -56,6 +56,7 @@ fn start(paths: Paths, args: Args) -> ExitCode {
         preloaded: remex_editor::preload::start(paths, bundle, open, !args.fresh),
         setup: Box::new(move |app| {
             if !args.fresh {
+                remex_lua::install(app);
                 app.keeps_session = true;
                 ipc::listen(app, &home);
             }

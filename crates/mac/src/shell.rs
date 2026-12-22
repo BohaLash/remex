@@ -210,6 +210,7 @@ fn prepare(
     let fonts = Rc::new(Fonts::default());
     let mut preloaded = preloaded.recv().expect("the thread that loads packages works");
     let session = preloaded.session.take();
+    let _ = wanted.send(session.as_ref().and_then(remex_editor::project::first_frame));
     let mut prefs = Prefs::from_preloaded(preloaded);
     prefs.dark = system_is_dark();
     let mut app = App::new(prefs, Box::new(Mac { fonts: fonts.clone(), waker: waker() }));
@@ -217,10 +218,9 @@ fn prepare(
     if !restored || app.windows.is_empty() {
         app.new_window();
     }
-    let first = app.windows.first().map(|w| (w.id, w.frame));
-    let _ = wanted.send(first.and_then(|f| f.1));
+    let first = app.windows.first().map(|w| w.id);
     open(&mut app);
-    let ui = first.zip(place.recv().ok()).map(|((id, _), place)| {
+    let ui = first.zip(place.recv().ok()).map(|(id, place)| {
         let mut ui = Ui::new(id);
         (ui.size, ui.scale, ui.title_bar, ui.key) = (place.size, place.scale, TITLE_BAR, true);
         let next = ui.draw(&mut app, &*fonts);
@@ -537,7 +537,8 @@ impl Shell {
         // earlier. It makes motion a little uneven, though, and a full screen
         // could show halves of two frames.
         let full_screen = w.ns.styleMask().contains(NSWindowStyleMask::FullScreen);
-        let wait = full_screen || w.ui.is_moving();
+        let scrolls = app.views.values().any(|v| v.shown_y != v.scroll.1);
+        let wait = full_screen || scrolls;
         if layer.displaySyncEnabled() != wait {
             layer.setDisplaySyncEnabled(wait);
         }

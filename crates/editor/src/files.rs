@@ -286,6 +286,8 @@ impl App {
         b.load(loaded.rope);
         b.reference = b.huge.is_none().then(|| b.rope.clone());
         let (id, is_huge) = (b.id, b.huge.is_some());
+        // Before the layout: only prose wraps, which takes longer.
+        self.detect_syntax(view);
         for v in self.views_of(id) {
             let (v, b) = self.both(v);
             v.relayout(&b.rope, None);
@@ -299,7 +301,6 @@ impl App {
             self.buffer_mut(view).settings = Arc::new(m);
             self.refresh_settings(view);
         }
-        self.detect_syntax(view);
         self.detect_indentation(view, false);
         self.emit(Event::Load(view));
         self.redraw = true;

@@ -27,6 +27,16 @@ fn path_list(list: &[PathBuf]) -> Value {
     Value::Array(list.iter().map(|p| p.to_string_lossy().as_ref().into()).collect())
 }
 
+/// Where the first window of a session was.
+pub fn first_frame(session: &Value) -> Option<[f64; 4]> {
+    window_frame(session.get("windows")?.items().first()?)
+}
+
+fn window_frame(window: &Value) -> Option<[f64; 4]> {
+    let frame: Vec<f64> = window.get("frame")?.items().iter().filter_map(Value::as_f64).collect();
+    frame.try_into().ok()
+}
+
 impl App {
     pub fn open_project(&mut self, window: WindowId, path: &Path) {
         let Some(Value::Object(data)) = std::fs::read_to_string(path).ok().and_then(|t| json::parse(&t).ok())
@@ -220,10 +230,8 @@ impl App {
 
     fn restore_window(&mut self, v: &Value) {
         let id = self.new_window();
-        let frame: Vec<f64> =
-            v.get("frame").map_or(&[][..], Value::items).iter().filter_map(Value::as_f64).collect();
         let w = self.window_mut(id).expect("just created");
-        w.frame = frame.try_into().ok();
+        w.frame = window_frame(v);
         if let Some(l) = v.get("layout").and_then(Layout::from_value) {
             w.set_layout(l);
         }
@@ -278,6 +286,11 @@ impl App {
         b.file.clone_from(&file);
         b.name = s.str("name").unwrap_or("").to_owned();
         self.add_tab(window, v, OpenFlags { keep_focus: true, ..OpenFlags::default() });
+        // Now, so that the text is laid out only once, and again below in case
+        // the file says otherwise.
+        if let Some(syntax) = s.str("syntax") {
+            self.set_syntax(v, syntax);
+        }
         if file.is_some() {
             self.load_file(v, None);
         }

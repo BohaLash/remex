@@ -1018,10 +1018,13 @@ class Window(_Thing):
         return 0
 
     def active_sheet(self):
-        return _sheet(self._do("active_sheet"))
+        sheet = _sheet(self._do("active_sheet"))
+        blank = None if sheet else _view(self._do("blank_view"))
+        return blank.sheet() if blank else sheet
 
     def active_view(self):
-        return _view(self._do("active_view"))
+        # Without tabs a new window has a view that becomes the first of them.
+        return _view(self._do("active_view") or (None if self._do("active_sheet") else self._do("blank_view")))
 
     def new_html_sheet(self, name, contents, flags=0, group=-1):
         return _sheet(self._do("new_html_sheet", str(name), str(contents), bool(flags & TRANSIENT), group))
@@ -1099,7 +1102,8 @@ class Window(_Thing):
         return _sheet(self._do("active_sheet_in_group", group))
 
     def active_view_in_group(self, group):
-        return _view(self._do("active_view_in_group", group))
+        view = _view(self._do("active_view_in_group", group))
+        return view or (self.active_view() if self.num_groups() == 1 else None)
 
     def sheets_in_group(self, group):
         return _sheets(self._do("sheets_in_group", group))

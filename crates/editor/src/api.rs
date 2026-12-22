@@ -376,6 +376,7 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
     let win = app.window(w).expect("checked by the caller");
     Ok(match method {
         "active_view" => id_of_view(win.active_view().filter(|v| !app.is_page(*v))),
+        "blank_view" => id_of_view(app.blank_view(w)),
         "focused_view" => id_of_view(win.focused_view()),
         // Views and sheets without the previews, if asked for.
         "views" | "sheets" => {
@@ -444,7 +445,7 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
         }
         "get_view_index" => {
             let v = ViewId(a.index(0) as u64);
-            let found = win.group_of(v);
+            let found = win.group_of(v).or((win.widgets.get(crate::window::BLANK) == Some(&v)).then_some(0));
             let at = found.and_then(|g| win.groups[g].tabs.iter().position(|t| *t == v));
             let n = |i: Option<usize>| i.map_or(Value::Int(-1), Value::from);
             vec![n(found), n(at)].into()

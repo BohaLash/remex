@@ -784,3 +784,27 @@ fn builds_and_numbers_with_names() {
         l.until(line, |l| l.said(line));
     }
 }
+
+#[test]
+fn new_windows_have_a_view() {
+    let code = "import sublime, sublime_plugin\n\
+        def show(at):\n    w = sublime.active_window()\n    v = w.active_view()\n\
+        \x20   print(at, v and (v.size(), w.get_view_index(v), v.window() == w, v == w.active_view()), len(w.views()), w.active_sheet() is None)\n\
+        class LookCommand(sublime_plugin.ApplicationCommand):\n    def run(self):\n\
+        \x20       show('before')\n        v = sublime.active_window().active_view()\n\
+        \x20       v.run_command('append', {'characters': 'ab'})\n        show('typed')\n\
+        \x20       v.set_scratch(True)\n        v.close()\n        show('closed')\n\
+        \x20       sublime.run_command('new_window')\n        old = sublime.active_window().active_view()\n\
+        \x20       sublime.active_window().new_file()\n        show('new')\n        print('old', old.is_valid())\n";
+    let Some(mut l) = with("blank", code) else { return };
+    l.run("look", "null");
+    for line in [
+        "before (0, (0, -1), True, True) 0 False",
+        "typed (2, (0, 0), True, True) 1 False",
+        "closed None 0 True",
+        "new (0, (0, 0), True, True) 1 False",
+        "old False",
+    ] {
+        l.until(line, |l| l.said(line));
+    }
+}

@@ -9,7 +9,7 @@ use crate::plugin::{Event, Plugins};
 use crate::prefs::Prefs;
 use crate::region::{Region, Selection};
 use crate::view::{View, ViewId};
-use crate::window::{Focus, Window, WindowId};
+use crate::window::{BLANK, Focus, Window, WindowId};
 use remex_config::{Map, Settings, Value};
 use remex_text::Rope;
 use std::collections::{HashMap, HashSet};
@@ -722,6 +722,10 @@ impl App {
         {
             g.transient = None;
             g.tabs.push(view);
+        }
+        let blank = |w: &&mut Window| w.widgets.get(BLANK) == Some(&view);
+        if let Some(w) = self.windows.iter_mut().find(blank).map(|w| w.id) {
+            self.add_tab(w, view, Default::default());
         }
         self.emit(Event::Modified(view));
     }

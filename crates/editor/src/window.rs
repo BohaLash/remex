@@ -82,6 +82,10 @@ pub struct Jump {
 
 pub type Submit = std::rc::Rc<dyn Fn(&mut crate::app::App, String)>;
 
+/// The name of an empty view that is no tab, for plugins that expect one in every
+/// new window. With the first change it becomes a tab.
+pub const BLANK: &str = "blank";
+
 pub struct Window {
     pub id: WindowId,
     pub groups: Vec<Group>,
@@ -101,6 +105,8 @@ pub struct Window {
     pub panel_height: f32,
     /// Input fields and outputs by name.
     pub widgets: HashMap<String, ViewId>,
+    /// It has or had a tab.
+    pub used: bool,
     /// What gets the text of an input below an output, by the name of the
     /// input: `input.name` belongs to `output.name`.
     pub inputs: HashMap<String, Submit>,
@@ -153,6 +159,7 @@ impl Window {
             panel: None,
             panel_height: 200.0,
             widgets: HashMap::new(),
+            used: false,
             inputs: HashMap::new(),
             panel_input: String::new(),
             overlay: None,

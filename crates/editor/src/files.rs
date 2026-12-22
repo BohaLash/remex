@@ -6,7 +6,7 @@ use crate::plugin::Event;
 use crate::region::{Region, Selection};
 use crate::sidebar::{Filters, Folder};
 use crate::view::ViewId;
-use crate::window::WindowId;
+use crate::window::{BLANK, WindowId};
 use remex_config::{Map, Value};
 use remex_text::source::Stamp;
 use remex_text::{Encoding, FileSource, LineEnding, Rope, encoding, save, search};
@@ -144,6 +144,8 @@ impl App {
         let mut replaced = None;
         let was = self.window(window).and_then(|w| w.active_view());
         let Some(w) = self.window_mut(window) else { return };
+        w.used = true;
+        let blank = w.widgets.remove(BLANK).filter(|b| *b != view);
         let g = w.active_group;
         let group = &mut w.groups[g];
         if flags.transient {
@@ -166,10 +168,24 @@ impl App {
             w.stack.retain(|v| *v != old);
             self.drop_view(old);
         }
+        if let Some(blank) = blank {
+            self.drop_view(blank);
+        }
         self.refresh_settings(view);
         if !flags.keep_focus {
             self.activate_after(window, was, view);
         }
+    }
+
+    /// The hidden view of a window that never had a tab.
+    pub fn blank_view(&mut self, window: WindowId) -> Option<ViewId> {
+        let w = self.window(window).filter(|w| !w.used)?;
+        if let Some(v) = w.widgets.get(BLANK) {
+            return Some(*v);
+        }
+        let v = self.new_view(None, None);
+        self.window_mut(window)?.widgets.insert(BLANK.to_owned(), v);
+        Some(v)
     }
 
     /// Moves the focus to a tab.

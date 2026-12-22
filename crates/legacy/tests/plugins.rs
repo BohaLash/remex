@@ -388,7 +388,7 @@ z = zipfile.ZipFile("Packed.sublime-package", "w")
 z.writestr("main.py", """
 import sublime, pkgutil
 from .lib.deep import tool
-from .pack import NAME
+from .Pack import NAME
 print(__package__, tool.PLACE, NAME, pkgutil.get_data("Packed.pack", "data.txt"))
 print(sublime.load_resource("Packages/Packed/pack/data.txt"))
 import importlib.resources as r

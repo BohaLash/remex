@@ -273,8 +273,22 @@ class ArchiveFinder:
         return known[1:]
 
     def find_spec(self, name, target=None):
-        _, files, folders = self.files()
         inside = self.prefix + name.rpartition(".")[2]
+        return self.find(name, inside) or self.find(name, self.with_capitals(inside))
+
+    def with_capitals(self, inside):
+        """Plugins made on a system that ignores capitals may mix them up."""
+        ends = "", ".py", "/__init__.py"
+        for file in self.files()[1]:
+            for end in ends:
+                if file.lower() == (inside + end).lower():
+                    return file[: len(inside)]
+        return None
+
+    def find(self, name, inside):
+        if inside is None:
+            return None
+        _, files, folders = self.files()
         for file, is_package in (inside + "/__init__.py", True), (inside + ".py", False):
             if file in files:
                 loader = ArchiveLoader(self, file, is_package)

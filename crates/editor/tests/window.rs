@@ -506,6 +506,10 @@ fn smooth_scrolling_does_not_trail_behind() {
     assert!(frames(&mut t) <= 4, "a line");
     t.app.view_mut(v).scroll.1 = 620.0;
     assert!((4..=11).contains(&frames(&mut t)), "a page");
+    // The first frame after a rest counts as a long one, but is no jump.
+    t.app.view_mut(v).scroll.1 = 1220.0;
+    assert!(t.app.view_mut(v).animate(1.0 / 30.0), "a page after a rest");
+    assert!(frames(&mut t) <= 10);
     for _ in 0..10 {
         let view = t.app.view_mut(v);
         view.scroll.1 += 600.0;

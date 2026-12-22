@@ -537,8 +537,7 @@ impl Shell {
         // earlier. It makes motion a little uneven, though, and a full screen
         // could show halves of two frames.
         let full_screen = w.ns.styleMask().contains(NSWindowStyleMask::FullScreen);
-        let scrolls = app.views.values().any(|v| v.shown_y != v.scroll.1);
-        let wait = full_screen || scrolls;
+        let wait = full_screen || w.ui.is_scrolling();
         if layer.displaySyncEnabled() != wait {
             layer.setDisplaySyncEnabled(wait);
         }

@@ -192,6 +192,8 @@ pub struct Ui {
     pub(crate) views: HashMap<ViewId, ViewCache>,
     /// Something moves by itself and needs the next frame.
     pub(crate) moving: bool,
+    /// Text on the screen glides to another place.
+    pub(crate) scrolling: bool,
     wake: Option<Duration>,
     /// When something other than the carets has to change.
     due: Option<Instant>,
@@ -237,6 +239,7 @@ impl Ui {
             drag: None,
             views: HashMap::new(),
             moving: false,
+            scrolling: false,
             wake: None,
             due: None,
             carets: None,
@@ -261,6 +264,10 @@ impl Ui {
     /// Does something move by itself right now?
     pub fn is_moving(&self) -> bool {
         self.moving
+    }
+
+    pub fn is_scrolling(&self) -> bool {
+        self.scrolling
     }
 
     pub fn mouse_position(&self) -> Option<(f32, f32)> {
@@ -362,7 +369,7 @@ impl Ui {
     }
 
     fn frame(&mut self, app: &mut App, backend: &dyn Backend, seconds: f32) {
-        self.moving = false;
+        (self.moving, self.scrolling) = (false, false);
         self.wake = None;
         self.carets = None;
         self.hits.clear();

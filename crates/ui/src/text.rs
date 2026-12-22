@@ -410,7 +410,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
         let rows = view.visible_rows();
         view.discover_giants(&b.rope, rows);
         if view.animate(p.animations.seconds) {
-            ui.moving = true;
+            (ui.moving, ui.scrolling) = (true, true);
         }
     }
     app.highlight_visible(v, Duration::from_millis(if widget { 1 } else { 4 }));

@@ -562,7 +562,7 @@ impl View {
     pub fn animate(&mut self, seconds: f32) -> bool {
         let page = f64::from(self.size.1);
         let left = (self.scroll.1 - self.shown_y).clamp(-page, page);
-        let step = left.abs() * f64::from((seconds * 30.0).min(1.0));
+        let step = left.abs() * f64::from(1.0 - (-40.0 * seconds).exp());
         let step = step.max(f64::from(seconds * self.line_height() * 30.0));
         if left.abs() < 0.5 || step >= left.abs() {
             self.shown_y = self.scroll.1;

@@ -10,6 +10,7 @@ use remex_editor::keymap::mods;
 use remex_theme::Image;
 use remex_ui::scene::kind;
 use remex_ui::{Backend, Button, Cursor, FontId, FontMetrics, FontSpec, Rect, Sprite, Ui, menu};
+use std::time::{Duration, Instant};
 
 /// Every character is ten points wide, like the measure of the views.
 struct Fonts;
@@ -341,8 +342,33 @@ fn menus() {
     assert!(items.iter().all(|m| !m.command.starts_with('$')));
     let save = items.iter().find(|m| m.command == "save").unwrap();
     assert!(save.key.is_some());
+    // Items for text go to the view with the focus.
+    let mut s = s;
+    let v = s.t.open("", "«abc»");
+    let upper = items.iter().find(|m| m.command == "upper_case").unwrap();
+    menu::activate(&mut s.t.app, Some(s.t.w), upper);
+    assert_eq!(s.t.app.text(v), "ABC");
     for name in ["Context", "Tab Context", "Side Bar", "Encoding", "Indentation", "Line Endings"] {
         assert!(!menu::load(&s.t.app, name).is_empty(), "{name}");
     }
     let _ = (Value::Null, Rect::default());
+}
+
+#[test]
+fn carets_blink_without_a_new_scene() {
+    let mut s = Screen::new("blink");
+    s.t.open("", "one| two| three");
+    s.draw();
+    let before = s.ui.scene.instances.clone();
+    // The carets are hidden after a while.
+    s.t.app.caret_moved = Instant::now() - Duration::from_millis(800);
+    let next = s.ui.blink(&s.t.app).expect("nothing else is due");
+    assert!(next < Duration::from_secs(1));
+    let changed: Vec<_> = before.iter().zip(&s.ui.scene.instances).filter(|(a, b)| a != b).collect();
+    assert_eq!(changed.len(), 2);
+    assert!(changed.iter().all(|(a, b)| a.color[3] > 0.0 && b.color[3] == 0.0));
+    // And come back as they were.
+    s.t.app.caret_moved = Instant::now();
+    s.ui.blink(&s.t.app);
+    assert_eq!(before, s.ui.scene.instances);
 }

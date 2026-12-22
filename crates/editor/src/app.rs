@@ -135,6 +135,9 @@ pub struct App {
     pub console: Vec<String>,
     /// Files written here, to tell them from what other programs change.
     pub(crate) written: HashMap<PathBuf, remex_text::source::Stamp>,
+    /// Save the session now and then, not only when quitting.
+    pub keeps_session: bool,
+    pub(crate) session_due: bool,
     /// Whoever waits for files to be closed.
     pub(crate) waiting: Vec<(Vec<ViewId>, Box<dyn FnOnce()>)>,
     /// Keys typed so far of a longer binding.
@@ -189,6 +192,8 @@ impl App {
             recent_projects: vec![],
             console: vec![],
             written: HashMap::new(),
+            keeps_session: false,
+            session_due: false,
             waiting: vec![],
             pending_keys: vec![],
             redraw: true,
@@ -584,6 +589,8 @@ impl App {
         self.run_in(window, view, name, args)
     }
 
+    /// Runs a command in a window. Without a view it is for the one that has
+    /// the focus there.
     pub fn run_in(
         &mut self,
         window: Option<WindowId>,
@@ -596,6 +603,7 @@ impl App {
             return false;
         }
         self.depth += 1;
+        let view = view.or_else(|| self.window(window?)?.focused_view());
         let (mut name, mut args) = (name.to_owned(), args.clone());
         if let Some((n, a)) = self.plugins_rewrite(view, &name, &args) {
             (name, args) = (n, a);

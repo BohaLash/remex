@@ -165,6 +165,23 @@ impl App {
         Value::Object(m)
     }
 
+    /// Has changes that a session cannot keep?
+    pub fn is_lost(&self, v: ViewId) -> bool {
+        let b = self.buffer(v);
+        b.is_dirty() && !b.scratch && (b.huge.is_some() || b.rope.len() > MAX_UNSAVED)
+    }
+
+    /// Saves the session some time after a change, in case of a crash.
+    pub(crate) fn session_changed(&mut self) {
+        if !self.keeps_session || std::mem::replace(&mut self.session_due, true) {
+            return;
+        }
+        self.after(std::time::Duration::from_secs(10), |app| {
+            app.session_due = false;
+            drop(app.save_session());
+        });
+    }
+
     /// Writes the session without ever leaving half a file behind.
     pub fn save_session(&self) -> std::io::Result<()> {
         let dir = self.prefs.paths.local();

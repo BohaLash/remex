@@ -90,6 +90,12 @@ impl App {
         let hot =
             self.prefs.global().get("hot_exit").is_none_or(|v| v.truthy() && v.as_str() != Some("disabled"));
         if hot {
+            // Very large texts are not copied to the session.
+            let lost: Vec<_> =
+                self.windows.iter().flat_map(|w| w.tabs()).filter(|v| self.is_lost(*v)).collect();
+            if !lost.is_empty() {
+                return self.close_views(lost, Box::new(App::quit));
+            }
             if let Err(e) = self.save_session() {
                 let text = format!("The session could not be saved: {e}. Quit anyway?");
                 let done = |app: &mut App, choice: usize| {

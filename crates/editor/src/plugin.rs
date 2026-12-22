@@ -99,6 +99,9 @@ impl App {
     }
 
     pub fn emit(&mut self, event: Event) {
+        if matches!(event, Event::Modified(_) | Event::Load(_) | Event::Close(_) | Event::New(_)) {
+            self.session_changed();
+        }
         for h in self.hosts() {
             h.event(self, &event);
         }

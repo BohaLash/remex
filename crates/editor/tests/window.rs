@@ -364,3 +364,27 @@ fn follows_changes_on_disk() {
     t.app.files_changed(&[user]);
     assert_eq!(t.app.view(v).options.tab_size, 7);
 }
+
+#[test]
+fn asks_before_losing_huge_changes() {
+    let mut t = Test::new("lost");
+    std::fs::write(
+        t.home.join("Packages/User/Preferences.sublime-settings"),
+        r#"{"huge_file_size": 1048576}"#,
+    )
+    .unwrap();
+    t.app.reload_packages();
+    let file = t.file("big.txt", &"some line of text\n".repeat(100_000));
+    t.app.open_file(t.w, &file, Default::default());
+    t.settle();
+    t.type_("x");
+    t.app.effects.clear();
+    t.app.quit();
+    assert!(!t.app.effects.iter().any(|e| matches!(e, Effect::Quit)));
+    let ask = t.app.effects.iter().position(|e| matches!(e, Effect::Ask(..))).expect("it asks");
+    let Effect::Ask(_, buttons, done) = t.app.effects.remove(ask) else { unreachable!() };
+    let discard = buttons.iter().position(|b| b.contains("Don") || b.contains("Discard")).unwrap();
+    done(&mut t.app, discard);
+    t.settle();
+    assert!(t.app.effects.iter().any(|e| matches!(e, Effect::Quit)));
+}

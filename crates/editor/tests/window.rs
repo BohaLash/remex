@@ -464,3 +464,15 @@ fn import_keeps_what_is_there() {
     assert_eq!(std::fs::read_to_string(mine).unwrap(), "mine");
     assert!(t.home.join("Installed Packages/Some.sublime-package").is_file());
 }
+
+#[test]
+fn preferences_under_old_names() {
+    let mut t = Test::new("old-names");
+    t.file("Packages/Old/Base File.sublime-settings", "{\"old_plugin\": [1], \"tab_size\": 7}");
+    t.file("Packages/Old/data/Global.sublime-settings", "{\"other\": 1}");
+    t.app.reload_packages();
+    let global = t.app.prefs.global();
+    assert!(global.get("old_plugin").is_some());
+    assert!(global.get("other").is_none());
+    assert_eq!(global.int("tab_size", 0), 4, "the defaults win");
+}

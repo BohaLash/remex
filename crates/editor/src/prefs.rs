@@ -148,7 +148,14 @@ impl Prefs {
             return m.clone();
         }
         let mut all = Map::new();
-        for path in self.packages.named(name) {
+        let mut paths = Vec::new();
+        if name == "Preferences.sublime-settings" {
+            // Old packages add their settings to these, which became one file.
+            let old = ["Global.sublime-settings", "Base File.sublime-settings"].iter();
+            paths.extend(old.flat_map(|n| self.packages.named(n)).filter(|p| p.matches('/').count() == 2));
+        }
+        paths.extend(self.packages.named(name));
+        for path in paths {
             let Some(text) = self.packages.read_text(&path) else { continue };
             match remex_config::json::parse(&text) {
                 Ok(Value::Object(m)) => all.extend(m),

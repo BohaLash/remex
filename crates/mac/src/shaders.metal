@@ -63,7 +63,9 @@ fragment float4 fragment_main(Pixel in [[stage_in]], constant Shape* shapes [[bu
         a = mask.sample(near, in.uv).r;
     } else if (kind == 2) {
         // Colors are already multiplied with alpha.
-        float4 t = colors.sample(smooth, in.uv);
+        // Nothing of the neighbors in the atlas may come in at the edges.
+        float2 half_pixel = 0.5 / float2(colors.get_width(), colors.get_height());
+        float4 t = colors.sample(smooth, clamp(in.uv, s.uv.xy + half_pixel, s.uv.zw - half_pixel));
         return float4(t.rgb * c.rgb, t.a) * c.a;
     } else if (kind == 0) {
         if (s.shape.x > 0.0 || s.shape.y > 0.0) {

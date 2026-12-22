@@ -1,16 +1,18 @@
 //! Fonts and glyph bitmaps from Core Text.
 
 use crate::atlas::Atlas;
+use objc2_app_kit::NSBitmapImageRep;
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFRange, CFRetained, CFString, CFType, CGFloat, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGContext, CGGlyph, CGImageAlphaInfo, CGImageByteOrderInfo,
+    CGBitmapContextCreate, CGColorSpace, CGContext, CGGlyph, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_core_text::{
     CTFont, CTFontOrientation, CTFontSymbolicTraits, CTFontUIFontType, CTLine, CTLineBoundsOptions,
     kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
 };
+use objc2_foundation::NSData;
 use remex_config::Settings;
 use remex_editor::layout::Measure;
 use remex_theme::Image;
@@ -265,6 +267,49 @@ impl Fonts {
     }
 }
 
+/// Reads a JPEG, GIF, or whatever else macOS knows. Movies show their first
+/// picture.
+fn decode(file: &[u8]) -> Option<Image> {
+    let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(file))?;
+    let image = rep.CGImage()?;
+    let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    if width == 0 || height == 0 || width.max(height) > 8192 {
+        return None;
+    }
+    let mut rgba = vec![0u8; width * height * 4];
+    let info = CGImageAlphaInfo::PremultipliedLast.0;
+    // Safety: the context is gone before the pixels are.
+    unsafe {
+        let space = CGColorSpace::new_device_rgb()?;
+        let data = rgba.as_mut_ptr().cast();
+        let context = CGBitmapContextCreate(data, width, height, 8, width * 4, Some(&space), info)?;
+        let all = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(width as f64, height as f64));
+        CGContext::draw_image(Some(&context), all, Some(&image));
+    }
+    for p in rgba.chunks_exact_mut(4).filter(|p| !matches!(p[3], 0 | 255)) {
+        let a = u32::from(p[3]);
+        p[..3].iter_mut().for_each(|c| *c = (u32::from(*c) * 255 / a).min(255) as u8);
+    }
+    Some(Image { width, height, rgba })
+}
+
+/// Makes a picture half as large.
+fn half(i: &Image) -> Image {
+    let (width, height) = (i.width.div_ceil(2), i.height.div_ceil(2));
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let of = |dx: usize, dy: usize| {
+                let (x, y) = ((x * 2 + dx).min(i.width - 1), (y * 2 + dy).min(i.height - 1));
+                &i.rgba[(y * i.width + x) * 4..][..4]
+            };
+            let four = [of(0, 0), of(1, 0), of(0, 1), of(1, 1)];
+            rgba.extend((0..4).map(|c| (four.iter().map(|p| u32::from(p[c])).sum::<u32>() / 4) as u8));
+        }
+    }
+    Image { width, height, rgba }
+}
+
 fn union(a: CGRect, b: CGRect) -> CGRect {
     if !(a.size.width > 0.0 && a.origin.x.is_finite()) {
         return b;
@@ -325,18 +370,26 @@ impl Backend for Fonts {
         if let Some(s) = self.images.borrow().get(key) {
             return *s;
         }
-        let sprite = load().filter(|i| i.width > 0 && i.height > 0).and_then(|i| {
-            let (w, h) = (i.width as usize, i.height as usize);
+        let sprite = load().filter(|i| i.width > 0 && i.height > 0).and_then(|mut i| {
+            let size = [i.width as f32, i.height as f32];
+            while i.width.max(i.height) > crate::atlas::SIZE / 2 {
+                i = half(&i);
+            }
+            let (w, h) = (i.width, i.height);
             // The color page holds blue first and multiplied with alpha.
             let pixels = i.rgba.chunks_exact(4).flat_map(|p| {
                 let m = |c: u8| ((u32::from(c) * u32::from(p[3]) + 127) / 255) as u8;
                 [m(p[2]), m(p[1]), m(p[0]), p[3]]
             });
             let uv = self.store(true, w, h, pixels.collect())?;
-            Some(Sprite { uv, offset: [0.0; 2], size: [w as f32, h as f32], colored: true })
+            Some(Sprite { uv, offset: [0.0; 2], size, colored: true })
         });
         self.images.borrow_mut().insert(key.to_owned(), sprite);
         sprite
+    }
+
+    fn decode(&self, file: &[u8]) -> Option<Image> {
+        remex_theme::decode_png(file).or_else(|| decode(file))
     }
 
     fn generation(&self) -> u64 {

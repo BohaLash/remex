@@ -144,6 +144,10 @@ pub trait Backend {
     /// Bitmap of a cluster, moved right by `shift` quarters of a pixel.
     fn glyph(&self, font: FontId, cluster: &str, scale: f32, shift: u8) -> Option<Sprite>;
     fn image(&self, key: &str, load: &mut dyn FnMut() -> Option<Image>) -> Option<Sprite>;
+    /// Reads the file of a picture.
+    fn decode(&self, file: &[u8]) -> Option<Image> {
+        remex_theme::decode_png(file)
+    }
     /// Changes when the atlas was emptied, which makes older sprites invalid.
     fn generation(&self) -> u64;
 }

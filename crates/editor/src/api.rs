@@ -408,7 +408,18 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
         }
         "focus_view" => {
             let v = ViewId(a.index(0) as u64);
-            if app.window_of(v) == Some(w) {
+            // The output or the input of the panel that is shown.
+            let name = win.widgets.iter().find(|(_, x)| **x == v).map(|(name, _)| name.clone());
+            if let Some(name) = name {
+                let shown = win.panel.as_deref().map(|p| p.trim_start_matches("output."));
+                let own = name.trim_start_matches("output.").trim_start_matches("input.");
+                if shown == Some(own)
+                    && let Some(w) = app.window_mut(w)
+                {
+                    (w.panel_input, w.focus) = (name, crate::window::Focus::Panel);
+                    app.redraw = true;
+                }
+            } else if app.window_of(v) == Some(w) {
                 app.activate(w, v);
                 app.focus_tabs(w);
             }

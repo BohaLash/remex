@@ -61,9 +61,11 @@ The answers of the plugin API were compared with those of Sublime Text Build
 most others are about places outside of the text. What is known to be
 missing or different:
 
-- `minihtml` in popups and phantoms knows boxes, colors, fonts, lists, links and
-  images. Positioning (`position`, `top`, `text-align`) is ignored.
-- HTML and image sheets are only partly there.
+- `minihtml` works in popups, phantoms and tabs, with all the tags and properties
+  that Sublime Text lists. Where Sublime Text has quirks, such as lines that
+  overlap below an `inline-block`, Remex does what CSS says. If the corners of a
+  box have different radii, the largest counts for all of the round ones.
+- Images do not open in a tab yet, so there are no image sheets.
 - `context_backtrace`, `indexed_references`, `set_reference_document` and
   `workspace_file_name` do nothing or give an empty answer.
 - All plugins run in Python 3.14, also those for 3.3 and 3.8. Much of what later
@@ -75,7 +77,7 @@ missing or different:
 [LSP](https://github.com/sublimelsp/LSP) is not in the list below, which counts
 all installations ever. Version 2.16 was tried with `clangd` on a C file:
 errors, completions, hover, going to a definition and formatting work.
-LSP-copilot, LSP-json, LSP-pyright and LSP-typescript load, but were not tried with their
+A file that is open in two views works too. LSP-copilot, LSP-json, LSP-pyright and LSP-typescript load, but were not tried with their
 servers, which they download themselves.
 
 ## The 100 most popular packages

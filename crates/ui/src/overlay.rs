@@ -205,6 +205,28 @@ fn beside(ui: &Ui, caret: Rect, w: f32, h: f32) -> Rect {
     Rect::new(x.round(), y.round(), w, h)
 }
 
+/// A short text near what it is about.
+pub fn tip(ui: &Ui, p: &mut Painter, about: Rect, text: &str) {
+    let props = p.props("tool_tip_control", Attrs::default());
+    let label = p.props("tool_tip_label_control", Attrs::default());
+    let font = p.font(&label, 12.0);
+    let margin = props.margin("content_margin").map(|m| m.max(4.0));
+    let w = (p.text_width(font, text) + margin[0] + margin[2]).min(ui.size.0 - 12.0);
+    let r = beside(ui, about, w.ceil(), 14.0 + margin[1] + margin[3]);
+    p.on_top(|p| {
+        shadow(p, r);
+        let own = p.scheme_background;
+        let front = if own.luminance() < 0.5 { Color::WHITE } else { Color::BLACK };
+        if props.layers.is_empty() {
+            p.rounded(r, front.fade(0.12).over(own), 4.0);
+            p.outline(r, front.fade(0.2), 4.0, 1.0);
+        }
+        p.leaf("tool_tip_control", Attrs::default(), 0, r);
+        let color = if props.layers.is_empty() { front.fade(0.9) } else { p.text_color(&label) };
+        p.label(font, text, r.inset(margin), color);
+    });
+}
+
 fn completions(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     let Some(v) = app.completions.view().filter(|v| app.window_of(*v) == Some(ui.window)) else { return };
     let Some(caret) = ui.caret_rect(app) else { return };
@@ -304,7 +326,9 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
         code: false,
         line: None,
         margins: false,
+        body: [0.0; 4],
         width: width - 20.0,
+        fill: false,
     };
     let doc = html::layout(p, &source, &scheme, &base);
     let (w, h) = (doc.width + 20.0, (doc.height + 12.0).min(height.max(60.0)));
@@ -320,8 +344,8 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
         p.rounded(r, bg, 5.0);
         p.outline(r, scheme.foreground().fade(0.18), 5.0, 1.0);
         p.clipped(r, |p| {
-            for (area, href) in html::draw(p, &doc, r.x + 10.0, r.y + 6.0) {
-                ui.hit(area, Target::Link(Source::Popup, href));
+            for (area, link) in html::draw(p, &doc, r.x + 10.0, r.y + 6.0) {
+                ui.hit(area, Target::Link(Source::Popup, link));
             }
         });
     });

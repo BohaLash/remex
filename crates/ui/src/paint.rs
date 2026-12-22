@@ -167,6 +167,13 @@ impl<'a> Painter<'a> {
         self.push(self.snap(r), [0.0; 4], color, [radius * self.scale, width * self.scale, kind::RECT, 0.0]);
     }
 
+    /// The same with only some corners round, see [`Painter::corners`].
+    pub fn outline_corners(&mut self, r: Rect, color: Color, radius: f32, corners: u8, width: f32) {
+        let radius = if corners == 0 { 0.0 } else { radius * self.scale };
+        let shape = [radius, width * self.scale, kind::RECT, f32::from(corners % 15)];
+        self.push(self.snap(r), [0.0; 4], color, shape);
+    }
+
     pub fn shadow(&mut self, r: Rect, color: Color, blur: f32) {
         self.push(r.grow(blur), [0.0; 4], color, [blur * self.scale, 0.0, kind::SHADOW, 0.0]);
     }
@@ -345,7 +352,7 @@ impl<'a> Painter<'a> {
         let (stem, ext) = full.rsplit_once('.')?;
         let big = format!("{stem}@2x.{ext}");
         let load = |path: &str| {
-            let mut load = || remex_theme::decode_png(&self.packages.read(path)?);
+            let mut load = || self.backend.decode(&self.packages.read(path)?);
             self.backend.image(path, &mut load)
         };
         if self.scale > 1.0
@@ -361,13 +368,14 @@ impl<'a> Painter<'a> {
         self.texture(path).map(|(s, d)| (s.size[0] / d, s.size[1] / d))
     }
 
-    /// A picture that is not a file, by a name that is only its own.
-    pub fn picture(&mut self, key: &str, load: &mut dyn FnMut() -> Option<remex_theme::Image>, r: Rect) {
-        if let Some(s) = self.backend.image(key, load) {
+    /// A picture that fills a rectangle.
+    pub fn sprite(&mut self, sprite: Option<crate::scene::Sprite>, r: Rect) {
+        if let Some(s) = sprite {
             self.push(self.snap(r), s.uv, Color::WHITE, [0.0, 0.0, kind::IMAGE, 0.0]);
         }
     }
 
+    /// The size of a picture with a name that is only its own.
     pub fn picture_size(
         &self,
         key: &str,

@@ -30,8 +30,8 @@ impl Backend for Fonts {
         let c = cluster.chars().next()?;
         (c != ' ').then(|| Sprite { size: [c as u32 as f32 / 1000.0, 1.0], ..Sprite::default() })
     }
-    fn image(&self, _: &str, _: &mut dyn FnMut() -> Option<Image>) -> Option<Sprite> {
-        None
+    fn image(&self, key: &str, _: &mut dyn FnMut() -> Option<Image>) -> Option<Sprite> {
+        key.starts_with("data:").then(|| Sprite { size: [40.0, 30.0], ..Sprite::default() })
     }
     fn generation(&self) -> u64 {
         0
@@ -645,4 +645,150 @@ fn a_tab_leaves_the_bar_and_comes_back() {
     assert_eq!(s.t.app.window(s.t.w).unwrap().groups[0].tabs[0], d.view);
     assert!(s.ui.tab_place(d.view).unwrap().x < 1.0);
     assert_eq!(s.t.app.window(other).unwrap().tabs().count(), 0);
+}
+
+/// Shows a document in a tab that fills the window.
+fn page(name: &str, html: &str) -> (Screen, ViewId) {
+    let mut s = Screen::new(name);
+    let w = s.t.w;
+    let v = s.t.app.new_page(w, "Page", html, false);
+    s.draw();
+    (s, v)
+}
+
+/// Rectangles of a color, from top to bottom.
+fn boxes(s: &Screen, color: [f32; 3]) -> Vec<[f32; 4]> {
+    let is = |c: &[f32; 4]| (0..3).all(|i| (c[i] - color[i]).abs() < 0.01);
+    let mut all: Vec<_> = s.ui.scene.instances.iter().filter(|i| is(&i.color)).map(|i| i.rect).collect();
+    all.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    all
+}
+
+const RED: [f32; 3] = [1.0, 0.0, 0.0];
+const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+
+#[test]
+fn pages_scroll_and_have_links() {
+    let rows: String = (0..100).map(|i| format!("<div>row{i:02}</div>")).collect();
+    let html = format!(
+        "<a href='https://x.y' title='where to'>out</a> <a href='subl:new_file {{\"a\": 1}}'>new</a>{rows}"
+    );
+    let (mut s, v) = page("ui-page", &html);
+    assert!(s.sees("row00") && !s.sees("row99") && !s.sees("Line 1"));
+    let at = s.find("out");
+    s.ui.mouse_move(&mut s.t.app, at);
+    assert_eq!(s.ui.cursor(), Cursor::Hand);
+    assert!(!s.sees("where to"));
+    std::thread::sleep(Duration::from_millis(550));
+    assert!(s.sees("where to"));
+    s.click(at, 1, 0);
+    let opened =
+        |e: &remex_editor::Effect| matches!(e, remex_editor::Effect::OpenUrl(u) if u == "https://x.y");
+    assert!(s.t.app.effects.iter().any(opened));
+    s.t.run("move_to", r#"{"to": "eof"}"#);
+    for _ in 0..200 {
+        s.draw();
+        std::thread::sleep(Duration::from_millis(5));
+        if s.sees("row99") {
+            break;
+        }
+    }
+    assert!(s.sees("row99") && !s.sees("row00"));
+    s.t.run("move_to", r#"{"to": "bof"}"#);
+    for _ in 0..200 {
+        s.draw();
+        std::thread::sleep(Duration::from_millis(5));
+        if s.lines().iter().any(|l| l.2 == "out new" && l.1 - 3.0 == at.1) {
+            break;
+        }
+    }
+    s.click_on("new");
+    assert_ne!(s.t.app.focused_view(), Some(v));
+}
+
+#[test]
+fn page_layout() {
+    let html = "<style>div { background-color: #f00; margin: 4px } .r { text-align: right }
+        .c { text-align: center } .n { white-space: nowrap } .w { white-space: pre-wrap }</style>
+        <div>left</div><div class=r>right</div><div class=c>mid</div>
+        <div class=n>LONG</div><div class=w>a  b
+ c</div>";
+    let (mut s, _) = page("ui-layout", &html.replace("LONG", &"long ".repeat(40)));
+    let bars = boxes(&s, RED);
+    // What is too long goes beyond the others, which are as wide as the tab.
+    assert!(bars.iter().all(|b| b[0] == 12.0 && b[2] == 976.0), "{bars:?}");
+    // Margins of neighbors become one.
+    assert_eq!(bars[1][1] - bars[0][1], 24.0);
+    assert_eq!(bars[4][3], 40.0);
+    assert_eq!(s.find("left").0, 15.0);
+    assert_eq!(s.find("right").0, 988.0 - 50.0 + 3.0);
+    assert_eq!(s.find("mid").0, 12.0 + (976.0 - 30.0) / 2.0 + 3.0);
+    assert_eq!(s.find("b").0, 45.0);
+    assert_eq!(s.find("c").0, 25.0);
+}
+
+#[test]
+fn page_boxes() {
+    let html = "<style>.b { display: inline-block; padding: 8px; background-color: #f00 }
+        .m { position: relative; top: 6px; left: 20px; background-color: #00f }
+        .p { background-color: #0f0; border-radius: 4px }</style>
+        <body style='margin: 0'>text <span class=b>two<br>lines</span> end
+        <div class=m>moved</div>
+        <div style='border-left: 3px solid #f00'>side</div>
+        <div><img src='data:x'> <img src='data:x' width=20> pic</div>
+        <ul style='list-style-type: square'><li><p>item</p></li></ul></body>";
+    let (mut s, _) = page("ui-boxes", html);
+    // Boxes stand on the baseline of their last line.
+    let (text, two, lines) = (s.find("text"), s.find("two"), s.find("lines"));
+    assert_eq!((text.1, two.1), (lines.1, lines.1 - 20.0));
+    let b = boxes(&s, RED)[0];
+    assert_eq!((b[0], b[2], b[3]), (50.0, 66.0, 56.0));
+    assert_eq!(s.find("end").0, 129.0);
+    let (moved, side) = (s.find("moved"), s.find("side"));
+    assert_eq!((moved.0, side.0), (23.0, 6.0));
+    assert_eq!(side.1 - moved.1, 14.0);
+    assert_eq!(boxes(&s, BLUE)[0][0], 20.0);
+    assert_eq!(boxes(&s, RED)[1][2], 3.0);
+    // Pictures as well; the second one keeps its shape.
+    let pictures: Vec<_> = s.ui.scene.instances.iter().filter(|i| i.shape[2] == kind::IMAGE).collect();
+    let size = |i: usize| (pictures[i].rect[2], pictures[i].rect[3]);
+    assert_eq!((size(0), size(1)), ((40.0, 30.0), (20.0, 15.0)));
+    let bottom = |i: usize| pictures[i].rect[1] + pictures[i].rect[3];
+    assert_eq!(bottom(0), bottom(1));
+    assert_eq!((s.find("▪").0, s.sees("▪ item")), (25.0, true));
+}
+
+#[test]
+fn wrapped_backgrounds() {
+    let words = "word ".repeat(30);
+    let html =
+        format!("<body style='margin: 0'>go <b style='background-color: #f00; padding: 2px'>{words}</b>x");
+    let (s, _) = page("ui-wrapped", &html);
+    let b = boxes(&s, RED);
+    // One part in each line.
+    assert_eq!(b.len(), 2, "{b:?}");
+    assert_eq!((b[0][0], b[1][0]), (30.0, 0.0));
+    assert!(b[0][2] > 900.0 && b[1][1] > b[0][1]);
+}
+
+#[test]
+fn panels_with_input() {
+    use remex_editor::app::Effect;
+    let mut s = Screen::new("ui-io");
+    let v = s.t.open("", "text|");
+    let w = s.t.w;
+    let (out, input) = (s.t.app.widget(w, "output.talk"), s.t.app.widget(w, "input.talk"));
+    let submit: remex_editor::window::Submit =
+        std::rc::Rc::new(|app, text| app.effects.push(Effect::OpenUrl(text)));
+    s.t.app.window_mut(w).unwrap().inputs.insert("input.talk".into(), submit);
+    s.t.run("show_panel", r#"{"panel": "output.talk"}"#);
+    s.t.type_("hello");
+    assert!(s.sees("hello"));
+    assert_eq!(s.t.app.focused_view(), Some(input));
+    assert!(v != out && s.t.app.text(v) == "text");
+    s.t.keys("enter");
+    s.t.settle();
+    assert_eq!(s.t.app.text(input), "");
+    assert!(s.t.app.effects.iter().any(|e| matches!(e, Effect::OpenUrl(u) if u == "hello")));
+    assert!(!s.sees("hello"));
 }

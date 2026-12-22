@@ -62,7 +62,9 @@ fn measure_phantoms(
         code: true,
         line: Some(view.line_height()),
         margins: true,
+        body: [0.0; 4],
         width: width.floor(),
+        fill: false,
     };
     if !cache.base.as_ref().is_some_and(|(s, b)| Rc::ptr_eq(s, scheme) && *b == base) {
         cache.old.extend(cache.docs.drain());
@@ -140,8 +142,8 @@ fn phantoms(ui: &mut Ui, p: &mut Painter, app: &App, v: ViewId, rows: &[Row], x:
         if let Some(c) = doc.background {
             p.rect(Rect::new(x, y, doc.width, doc.height), c);
         }
-        for (r, href) in html::draw(p, &doc, x, y) {
-            ui.hit(r.intersect(&p.clip()), Target::Link(Source::Phantom(v, id), href));
+        for (r, link) in html::draw(p, &doc, x, y) {
+            ui.hit(r.intersect(&p.clip()), Target::Link(Source::Phantom(v, id), link));
         }
     }
 }

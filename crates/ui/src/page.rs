@@ -17,8 +17,8 @@ pub struct Laid {
     doc: Rc<Doc>,
 }
 
-/// Space around a document: at the top and bottom, and at the sides.
-const AROUND: (f32, f32) = (10.0, 8.0);
+/// Margins of the body, as in Sublime Text.
+const BODY: [f32; 4] = [10.0, 8.0, 10.0, 8.0];
 
 pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, v: ViewId, r: Rect) {
     let scheme = text::scheme_of(app, v);
@@ -31,7 +31,9 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, v: ViewId, r: Rect) {
         code: true,
         line: Some(line),
         margins: true,
-        width: (r.w - AROUND.1 * 2.0).max(40.0),
+        body: BODY,
+        width: r.w.max(40.0),
+        fill: true,
     };
     let known = &mut ui.views.entry(v).or_default().page;
     let fits = |l: &Laid| Rc::ptr_eq(&l.html, &page.html) && Rc::ptr_eq(&l.scheme, &scheme) && l.base == base;
@@ -43,18 +45,18 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, v: ViewId, r: Rect) {
             doc
         }
     };
-    page.size = (doc.width + AROUND.1 * 2.0, doc.height + AROUND.0 * 2.0);
+    page.size = (doc.width, doc.height);
     view.size = (r.w, r.h);
     view.clamp_scroll();
     if view.animate(p.animations.seconds) {
         ui.moving = true;
     }
-    let (x, y) = (r.x + AROUND.1 - view.scroll.0, r.y + AROUND.0 - view.shown_y as f32);
+    let (x, y) = (r.x - view.scroll.0, r.y - view.shown_y as f32);
     ui.hit(r, Target::Page(v));
     p.clipped(r, |p| {
         p.rect(r, doc.background.unwrap_or(scheme.background()));
-        for (area, href) in html::draw(p, &doc, x, y) {
-            ui.hit(area.intersect(&r), Target::Link(Source::Page, href));
+        for (area, link) in html::draw(p, &doc, x, y) {
+            ui.hit(area.intersect(&r), Target::Link(Source::Page, link));
         }
     });
     text::scroll_bars(ui, p, app, v, &scheme, r, 0.0);

@@ -52,7 +52,7 @@ pub enum Target {
     OverlayScroll,
     CompletionRow(usize),
     CompletionScroll,
-    Link(Source, std::rc::Rc<str>),
+    Link(Source, std::rc::Rc<crate::html::Link>),
     Popup,
     /// Outside of an overlay: closes it.
     Outside,
@@ -186,6 +186,8 @@ pub struct Ui {
     animations: Animations,
     pub(crate) hits: Vec<(Rect, Target)>,
     pub(crate) mouse: Option<(f32, f32)>,
+    /// The link under the mouse that has a title, and since when it is.
+    tip: Option<(std::rc::Rc<crate::html::Link>, Instant)>,
     drag: Option<Drag>,
     pub(crate) views: HashMap<ViewId, ViewCache>,
     /// Something moves by itself and needs the next frame.
@@ -231,6 +233,7 @@ impl Ui {
             animations: Animations::default(),
             hits: vec![],
             mouse: None,
+            tip: None,
             drag: None,
             views: HashMap::new(),
             moving: false,
@@ -419,6 +422,7 @@ impl Ui {
         });
         p.mouse = self.mouse.filter(|_| self.drag.is_none());
         overlay::draw(self, &mut p, app);
+        self.link_tip(&mut p);
         if let Some(edge) = self.hits.iter().position(|h| h.1 == Target::SideEdge) {
             // The edge lies on top of what is next to it.
             let e = self.hits.remove(edge);
@@ -432,6 +436,28 @@ impl Ui {
         self.scene = scene;
         self.animations = animations;
         app.parse_in_background();
+    }
+
+    /// Shows the title of a link when the mouse stays on it.
+    fn link_tip(&mut self, p: &mut Painter) {
+        const DELAY: Duration = Duration::from_millis(500);
+        let link = match p.mouse.and_then(|m| self.target(m)) {
+            Some((area, Target::Link(_, l))) if !l.title.is_empty() => Some((area, l)),
+            _ => None,
+        };
+        let Some((area, link)) = link else {
+            self.tip = None;
+            return;
+        };
+        let since = match &self.tip {
+            Some((l, since)) if *l == link => *since,
+            _ => Instant::now(),
+        };
+        self.tip = Some((link.clone(), since));
+        match DELAY.checked_sub(since.elapsed()).filter(|d| !d.is_zero()) {
+            Some(rest) => self.wake = Some(self.wake.map_or(rest, |w| w.min(rest))),
+            None => overlay::tip(self, p, area, &link.title),
+        }
     }
 
     /// Draws a scroll bar that fades when it is not used.
@@ -670,7 +696,7 @@ impl Ui {
                     app.run_text(v, "commit_completion", &Value::Null);
                 }
             }
-            Target::Link(from, href) => self.follow(app, from, &href),
+            Target::Link(from, link) => self.follow(app, from, &link.href),
             _ => {}
         }
     }

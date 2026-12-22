@@ -389,7 +389,7 @@ impl SyntaxSet {
         for path in packages.find(|f| {
             f.ends_with(".sublime-syntax") || f.ends_with(".tmLanguage") || f.ends_with(".hidden-tmLanguage")
         }) {
-            let info = match known.get(&path) {
+            let info = match known.get(&path).filter(|_| packages.is_bundled(&path)) {
                 Some(i) => Some(i.clone()),
                 None => packages.read_text(&path).and_then(|t| SyntaxInfo::read(&path, &t)),
             };

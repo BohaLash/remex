@@ -7,7 +7,7 @@
 use crate::value::Value;
 use crate::zip::Zip;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 struct Package {
     name: String,
@@ -16,6 +16,7 @@ struct Package {
     dir: Option<PathBuf>,
     /// Files below `dir`, relative with forward slashes, sorted.
     dir_files: Vec<String>,
+    listed: OnceLock<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -102,6 +103,7 @@ impl Packages {
                 zip: None,
                 dir: None,
                 dir_files: vec![],
+                listed: OnceLock::new(),
             });
             self.packages.len() - 1
         });
@@ -122,23 +124,46 @@ impl Packages {
         self.packages.iter().find(|p| p.name == package)?.dir.as_deref()
     }
 
-    fn files<'a>(&'a self, p: &'a Package) -> Vec<&'a str> {
-        let mut files: Vec<&str> = p.dir_files.iter().map(String::as_str).collect();
-        if let Some(z) = &p.zip {
-            files.extend(z.names());
-        }
-        if let (true, Some(z)) = (p.bundled, &self.bundled) {
-            files.extend(z.names().filter_map(|n| n.strip_prefix(p.name.as_str())?.strip_prefix('/')));
-        }
-        files.sort_unstable();
-        files.dedup();
-        files
+    /// Files of all sources, sorted. They are only listed once.
+    fn files<'a>(&'a self, p: &'a Package) -> &'a [String] {
+        p.listed.get_or_init(|| {
+            let mut files: Vec<String> = p.dir_files.clone();
+            if let Some(z) = &p.zip {
+                files.extend(z.names().map(str::to_owned));
+            }
+            if let (true, Some(z)) = (p.bundled, &self.bundled) {
+                let inside = |n: &str| n.strip_prefix(p.name.as_str())?.strip_prefix('/').map(str::to_owned);
+                files.extend(z.names().filter_map(inside));
+            }
+            files.sort_unstable();
+            files.dedup();
+            files
+        })
+    }
+
+    fn split<'a>(&self, path: &'a str) -> Option<(&Package, &'a str)> {
+        let (package, file) = path.strip_prefix("Packages/")?.split_once('/')?;
+        Some((self.packages.iter().find(|p| p.name == package)?, file))
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.split(path)
+            .is_some_and(|(p, file)| self.files(p).binary_search_by(|f| f.as_str().cmp(file)).is_ok())
+    }
+
+    /// Does a file come with the app, without a replacement by the user?
+    pub fn is_bundled(&self, path: &str) -> bool {
+        self.split(path).is_some_and(|(p, file)| {
+            p.bundled
+                && p.dir_files.binary_search_by(|f| f.as_str().cmp(file)).is_err()
+                && !p.zip.as_ref().is_some_and(|z| z.names().any(|n| n == file))
+        })
     }
 
     /// All files of a package, relative to it.
     pub fn package_files(&self, package: &str) -> Vec<String> {
         let p = self.packages.iter().find(|p| p.name == package);
-        p.map_or(vec![], |p| self.files(p).into_iter().map(str::to_owned).collect())
+        p.map_or(vec![], |p| self.files(p).to_vec())
     }
 
     /// Resource paths accepted by `filter`, in load order.
@@ -165,8 +190,7 @@ impl Packages {
     }
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let (package, file) = path.strip_prefix("Packages/")?.split_once('/')?;
-        let p = self.packages.iter().find(|p| p.name == package)?;
+        let (p, file) = self.split(path)?;
         if let Some(d) = &p.dir
             && p.dir_files.binary_search_by(|f| f.as_str().cmp(file)).is_ok()
             && let Ok(b) = std::fs::read(d.join(file))
@@ -176,7 +200,7 @@ impl Packages {
         if let Some(b) = p.zip.as_ref().and_then(|z| z.read(file)) {
             return Some(b);
         }
-        self.bundled.as_ref().filter(|_| p.bundled)?.read(&format!("{package}/{file}"))
+        self.bundled.as_ref().filter(|_| p.bundled)?.read(&format!("{}/{file}", p.name))
     }
 
     pub fn read_text(&self, path: &str) -> Option<String> {

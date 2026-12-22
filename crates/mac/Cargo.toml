@@ -15,13 +15,75 @@ block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false }
 libc.workspace = true
 objc2 = "0.6"
-objc2-app-kit = "0.3"
+# Only what is used: the rest links CloudKit and others, which takes time at launch.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "libc",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-core-text",
+    "objc2-quartz-core",
+    "NSAlert",
+    "NSAppearance",
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSButton",
+    "NSCell",
+    "NSColor",
+    "NSColorSpace",
+    "NSControl",
+    "NSCursor",
+    "NSDragging",
+    "NSEvent",
+    "NSFont",
+    "NSFontManager",
+    "NSFontPanel",
+    "NSGraphics",
+    "NSImage",
+    "NSImageRep",
+    "NSMenu",
+    "NSMenuItem",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSSavePanel",
+    "NSScreen",
+    "NSText",
+    "NSTextInputClient",
+    "NSTextInputContext",
+    "NSTrackingArea",
+    "NSView",
+    "NSWindow",
+    "NSWindowRestoration",
+    "NSWorkspace",
+] }
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-text = "0.3"
 objc2-foundation = "0.3"
 objc2-metal = "0.3"
-objc2-quartz-core = "0.3"
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "libc",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-metal",
+    "CADisplayLink",
+    "CALayer",
+    "CAMetalLayer",
+    "CATransaction",
+    "CAFrameRateRange",
+] }
 
 [dev-dependencies]
 miniz_oxide.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphicsContext"] }

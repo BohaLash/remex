@@ -790,8 +790,10 @@ fn new_windows_have_a_view() {
     let code = "import sublime, sublime_plugin\n\
         def show(at):\n    w = sublime.active_window()\n    v = w.active_view()\n\
         \x20   print(at, v and (v.size(), w.get_view_index(v), v.window() == w, v == w.active_view()), len(w.views()), w.active_sheet() is None)\n\
+        class NameItCommand(sublime_plugin.TextCommand):\n    def run(self, edit): print('named', self.view.size())\n\
         class LookCommand(sublime_plugin.ApplicationCommand):\n    def run(self):\n\
         \x20       show('before')\n        v = sublime.active_window().active_view()\n\
+        \x20       v.window().run_command('name_it')\n\
         \x20       v.run_command('append', {'characters': 'ab'})\n        show('typed')\n\
         \x20       v.window().settings().set('mine', {'a': 1})\n        s = v.window().settings()\n\
         \x20       print('kept', s.get('mine'), s.get('tab_size'))\n\
@@ -802,6 +804,7 @@ fn new_windows_have_a_view() {
     l.run("look", "null");
     for line in [
         "before (0, (0, -1), True, True) 0 False",
+        "named 0",
         "typed (2, (0, 0), True, True) 1 False",
         "kept {'a': 1} None",
         "closed None 0 True",

@@ -629,7 +629,10 @@ impl App {
         if self.macros.recording && self.depth == 1 && !name.contains("macro") {
             self.macros.steps.push((name.clone(), args.clone()));
         }
-        let done = self.dispatch(window, view, &name, &args);
+        let blank = || self.window(window?)?.widgets.get(BLANK).copied();
+        let blank = if view.is_none() { blank() } else { None };
+        let done = self.dispatch(window, view, &name, &args)
+            || blank.is_some_and(|v| self.run_text(v, &name, &args));
         if !done {
             self.log(format!("unknown command: {name}"));
         }

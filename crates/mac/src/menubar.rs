@@ -4,10 +4,11 @@ use crate::keys;
 use crate::shell::{self, Delegate, with};
 use crate::view::RemexView;
 use objc2::rc::Retained;
-use objc2::runtime::{ProtocolObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2::runtime::{NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSEventType, NSMenu,
+    NSMenuItem,
 };
 use objc2_foundation::{NSPoint, NSString, ns_string};
 use remex_editor::WindowId;
@@ -30,6 +31,7 @@ const TITLES: [&str; 11] =
     ["Remex", "File", "Edit", "Selection", "Find", "View", "Goto", "Tools", "Project", "Window", "Help"];
 
 /// Creates the bar with empty menus, which are filled when they are needed.
+/// Only the first has keys that are not in any key map, such as cmd+q.
 pub fn install(mtm: MainThreadMarker, delegate: &Delegate) {
     let bar = NSMenu::new(mtm);
     for title in TITLES {
@@ -38,6 +40,9 @@ pub fn install(mtm: MainThreadMarker, delegate: &Delegate) {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(delegate)));
+        if title.to_string() == TITLES[0] {
+            application_menu(mtm, &menu, delegate);
+        }
         item.setSubmenu(Some(&menu));
         bar.addItem(&item);
         if title.to_string() == "Window" {
@@ -57,9 +62,21 @@ fn load() {
     }
 }
 
+/// For most keys the system looks for a menu item first, and has all menus
+/// filled for that, which takes longer than anything else a key does.
+/// Editor windows know their keys without menus.
+fn only_looks_for_key(mtm: MainThreadMarker) -> bool {
+    let app = NSApplication::sharedApplication(mtm);
+    app.currentEvent().is_some_and(|e| e.r#type() == NSEventType::KeyDown)
+        && app.keyWindow().and_then(|w| w.contentView()).is_some_and(|v| v.isKindOfClass(RemexView::class()))
+}
+
 pub fn fill(menu: &NSMenu, delegate: &Delegate) {
     let mtm = delegate.mtm();
     let title = menu.title().to_string();
+    if only_looks_for_key(mtm) {
+        return;
+    }
     load();
     menu.removeAllItems();
     if title == "Remex" {

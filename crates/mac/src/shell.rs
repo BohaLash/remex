@@ -109,6 +109,8 @@ thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
     static LATER: RefCell<VecDeque<Job>> = const { RefCell::new(VecDeque::new()) };
     static TIMER: RefCell<Option<CFRetained<CFRunLoopTimer>>> = const { RefCell::new(None) };
+    /// When the timer fires, since setting it takes a while.
+    static TIMER_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     static PUMPING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -322,7 +324,9 @@ unsafe extern "C-unwind" fn before_waiting(
     pump();
 }
 
-unsafe extern "C-unwind" fn timer_fired(_: *mut CFRunLoopTimer, _: *mut std::ffi::c_void) {}
+unsafe extern "C-unwind" fn timer_fired(_: *mut CFRunLoopTimer, _: *mut std::ffi::c_void) {
+    TIMER_AT.set(None);
+}
 
 /// Work happens right before the run loop would sleep, after all events.
 fn start_pump() {
@@ -366,6 +370,9 @@ fn pump() {
         }
         let next = with(Shell::frames).flatten();
         TIMER.with(|t| {
+            if TIMER_AT.replace(next) == next {
+                return;
+            }
             if let Some(t) = &*t.borrow() {
                 let at = next.map_or(1e10, |n| {
                     CFAbsoluteTimeGetCurrent() + n.saturating_duration_since(Instant::now()).as_secs_f64()

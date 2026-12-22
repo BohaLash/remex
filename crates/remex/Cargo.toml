@@ -1,0 +1,20 @@
+[package]
+name = "remex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A lightweight, fast text editor inspired by Sublime Text"
+build = "build.rs"
+
+[dependencies]
+libc.workspace = true
+remex-config.workspace = true
+remex-editor.workspace = true
+remex-syntax.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+remex-mac.workspace = true
+
+[build-dependencies]
+remex-config.workspace = true
+remex-syntax.workspace = true

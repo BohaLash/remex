@@ -1,0 +1,73 @@
+//! The `remex` program: reads the command line and starts the editor, or
+//! hands over to one that is running already.
+
+mod args;
+#[cfg(unix)]
+mod ipc;
+
+use args::Args;
+use remex_config::{json, zip::Zip};
+use remex_editor::prefs::{Bundle, Paths};
+use remex_syntax::SyntaxInfo;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+fn bundle() -> Bundle {
+    let packages = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/packages.zip"))).map(Arc::new);
+    let index = json::parse(include_str!(concat!(env!("OUT_DIR"), "/syntaxes.json"))).unwrap_or_default();
+    Bundle { packages, syntaxes: index.items().iter().filter_map(SyntaxInfo::from_value).collect() }
+}
+
+fn main() -> ExitCode {
+    let args = match Args::parse(std::env::args_os().skip(1)) {
+        Ok(a) => a,
+        Err(text) => {
+            eprintln!("remex: {text}\nTry `remex --help`.");
+            return ExitCode::from(2);
+        }
+    };
+    if args.help {
+        print!("{}", args::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args.version {
+        println!("Remex {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let paths = args.home.clone().map_or_else(Paths::new, |root| Paths { root });
+    #[cfg(unix)]
+    if !args.fresh {
+        if let Some(code) = ipc::hand_over(&paths, &args) {
+            return code;
+        }
+        // The shell gets its prompt back right away.
+        if !args.foreground && !args.wait && ipc::from_terminal() && ipc::detach() {
+            return ExitCode::SUCCESS;
+        }
+    }
+    start(paths, args)
+}
+
+#[cfg(target_os = "macos")]
+fn start(paths: Paths, args: Args) -> ExitCode {
+    let (home, request) = (paths.clone(), args.request());
+    remex_mac::run(remex_mac::Options {
+        paths,
+        bundle: bundle(),
+        fresh: args.fresh,
+        setup: Box::new(move |app| {
+            if !args.fresh {
+                ipc::listen(app, &home);
+            }
+            request.run(app, None);
+        }),
+    });
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start(_: Paths, _: Args) -> ExitCode {
+    let _ = bundle;
+    eprintln!("remex: there is no user interface for this system yet");
+    ExitCode::FAILURE
+}

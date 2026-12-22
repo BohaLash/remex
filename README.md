@@ -24,34 +24,50 @@ reimagined, Remex is Sublime Text reimagined.
 
 | | Remex | Sublime Text 4215 | Zed 1.33.0 |
 |---|--:|--:|--:|
-| Size of the app | **4.7 MB** | 140 MB | 191 MB |
-| Launch with a source file | **137 ms** | 278 ms | 252 ms |
-| Memory with that file | **87 MB** | 164 MB | 141 MB |
-| Launch with a log of 200 MB | **147 ms** | 280 ms | 536 ms |
-| Memory with that log | **100 MB** | 509 MB | 731 MB |
-| Launch with a log of 1 GB | **167 ms** | 575 ms | not measured |
-| Memory with that log | **98 MB** | 1557 MB | not measured |
-| Launch with a log of 4.3 GB | 186 ms | not measured | not measured |
-| Memory with that log | 106 MB | not measured | not measured |
-| From a key to the screen | 33 to 37 ms | 39 ms | 33 to 35 ms |
+| Size of the app | **4.8 MB** | 140 MB | 191 MB |
+| Launch with a source file | **86 ms** | 285 ms | 250 ms |
+| Memory with that file | **83 MB** | 176 MB | 137 MB |
+| Launch with a log of 200 MB | **95 ms** | 273 ms | 471 ms |
+| Memory with that log | **92 MB** | 545 MB | 734 MB |
+| Launch with a log of 1 GB | **97 ms** | 290 ms | not measured |
 
-Measured on a MacBook Air with an M1 and 8 GB of memory, macOS 26, December 2026.
-Each editor had an empty folder for its settings; Zed ran without language
-servers and AI. How to read this:
+From a key to the first change on the screen:
 
+| | Remex | Sublime Text | Zed |
+|---|--:|--:|--:|
+| Type a letter | **22 to 26 ms** | 35 to 40 ms | 32 to 37 ms |
+| Move the caret down | **23 ms** | 29 ms | 35 ms |
+| Page Down | 28 ms | **23 ms** | 32 ms |
+| Command palette | **26 ms** | 37 ms | 46 ms |
+| Goto Anything, or the file finder | **25 ms** | 28 ms | 47 ms |
+| Find | 26 ms | 37 ms | 30 ms |
+| New tab | 24 ms | **14 ms** | 56 ms |
+| Next tab | **20 ms** | not measured | 40 ms |
+
+Measured on a MacBook Air with an M1, 8 GB of memory and a display with 60 Hz,
+macOS 26, December 2026, while Spotlight and the analysis of photos kept about
+one and a half processor cores busy. Each editor had an empty folder for its
+settings; Zed ran without language servers and AI. How to read this:
+
+- *Size* is that of the app for one kind of processor, without the optional
+  Python for old plugins.
 - *Launch* is the median time from starting the process until its window is on
   the screen, with files already in the cache of the system. It does not tell
   when the text of a large file is complete, which Sublime Text loads after
-  that. The first launch of a series took longer: up to 0.6 s in Remex, 0.4 s in
-  Sublime Text and 0.6 s in Zed. The computer was not restarted for it, so
-  there is no number for a truly cold start.
-- *Memory* is what the Activity Monitor shows, with all child processes, some
-  seconds after the launch. The windows had the size each editor chose; that of
-  Zed was the largest.
-- *From a key to the screen* is the median of 80 keys on a display with 60 Hz.
-  About 15 ms of it pass before an editor gets the key. Typing is on a par with
-  Zed and a little faster than in Sublime Text; the differences are smaller
-  than one frame.
+  that. With five seconds of rest before each launch Remex took 69 to 87 ms. The
+  first launch of a new build takes about 200 ms. Low Power Mode and the first
+  launch after a restart of the computer were not measured.
+- *Memory* is what the Activity Monitor shows, with all child processes, one or
+  two seconds after the launch.
+- The times of keys are medians of 8 to 24 presses. Differences of a few
+  milliseconds, as for Find, mean nothing. The picture is complete later where
+  something follows: the minimap in Remex about 95 ms after a letter, and smooth
+  scrolling after Page Down about 140 ms in Remex, 150 ms in Sublime Text and
+  50 ms in Zed.
+- With ↓ or Page Down pressed 60 times per second, Remex and Zed both show 60
+  frames per second.
+- Highlighting all of a file with 60,000 lines takes Remex 2.2 s of processor
+  time in the background, Zed about 1.4 s and Sublime Text 0.9 s.
 
 `cargo run --release -p remex-mac --example startup -- PROGRAM FILE` measures
 launch time and memory of any editor.

@@ -1,0 +1,10 @@
+[package]
+name = "remex-text"
+description = "Persistent rope with disk-backed leaves for the Remex editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memchr.workspace = true
+libc.workspace = true

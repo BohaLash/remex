@@ -24,6 +24,9 @@ Keyboard Shortcuts → App Shortcuts come before every key map. So do the keys w
 which the system arranges windows, such as globe+ctrl+F. Shortcuts that work in
 all applications never reach Remex.
 
+The menu *Remex → Services* has what other applications can do with the selected
+text. Their shortcuts work where no key map uses the same keys.
+
 **Preferences › Import from Sublime Text…** copies your packages and settings.
 It changes nothing in Sublime Text and overwrites nothing in Remex.
 

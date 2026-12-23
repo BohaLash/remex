@@ -78,12 +78,13 @@ pub fn custom_items(e: &NSEvent) -> Vec<String> {
     })
 }
 
-/// May this be made with the globe key? Arrows and the like always look so. The
-/// system arranges windows with them and the control key.
+/// May this be made with the globe key? Arrows and the like always look so. With
+/// it, arrows become Home and the like, or lose the mark of the keypad.
 pub fn may_have_globe(e: &NSEvent) -> bool {
     let flags = e.modifierFlags();
     let first = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
-    flags.contains(Flags::Function) && first.is_some_and(|c| !is_named(c) || flags.contains(Flags::Control))
+    let plain = flags.contains(Flags::NumericPad) || !flags.contains(Flags::Control);
+    flags.contains(Flags::Function) && first.is_some_and(|c| !(is_named(c) && plain))
 }
 
 /// Is this an arrow, a function key or the like?

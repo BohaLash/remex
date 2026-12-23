@@ -11,10 +11,16 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Flags, NSEventType};
+    use objc2::runtime::Bool;
+    use objc2::{MainThreadMarker, msg_send};
+    use objc2_app_kit::{
+        NSApplication, NSEvent, NSEventModifierFlags as Flags, NSEventType, NSPasteboard,
+        NSPasteboardTypeString,
+    };
     use objc2_core_graphics::{CGEvent, CGEventFlags};
-    use objc2_foundation::{NSArgumentDomain, NSDictionary, NSPoint, NSString, NSUserDefaults, ns_string};
+    use objc2_foundation::{
+        NSArgumentDomain, NSArray, NSDictionary, NSPoint, NSString, NSUserDefaults, ns_string,
+    };
     use remex_editor::app::Handle;
     use remex_editor::prefs::{Bundle, Paths};
     use remex_editor::{App, preload};
@@ -177,6 +183,35 @@ mod mac {
         wait();
     }
 
+    /// Asks the view for text and gives it other text, as a service does.
+    fn services(d: &Driver) {
+        d.act(|| key("a", "a", 0, Flags::Command));
+        let (tx, rx) = channel();
+        // Not while the editor does something, as `get` would.
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            let view = app.keyWindow().and_then(|w| w.firstResponder()).unwrap();
+            let text = unsafe { NSPasteboardTypeString };
+            let picture = ns_string!("public.tiff");
+            let takes = |kind| view.validRequestorForSendType_returnType(Some(text), Some(kind)).is_some();
+            let takes = (takes(text), takes(picture));
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            let types = NSArray::from_slice(&[text]);
+            let _: Bool = unsafe { msg_send![&*view, writeSelectionToPasteboard: &*board, types: &*types] };
+            let got = board.stringForType(text).map(|s| s.to_string());
+            board.clearContents();
+            board.setString_forType(ns_string!("new"), text);
+            let _: Bool = unsafe { msg_send![&*view, readSelectionFromPasteboard: &*board] };
+            tx.send((takes.0, takes.1, got, app.servicesMenu().is_some())).unwrap();
+        });
+        let got = rx.recv_timeout(Duration::from_secs(5)).expect("the view answers");
+        let ok = got == (true, false, Some("ab c".into()), true);
+        println!("{} services get the selection: {got:?}", if ok { "ok  " } else { "FAIL" });
+        d.expect("services replace the selection", "new|");
+        d.act(|| key("z", "z", 6, Flags::Command));
+        d.expect("undo of a service", "«ab c»");
+    }
+
     fn script(d: &Driver) {
         while d.get(|app| app.focused_view().is_none() && app.windows.is_empty()) {}
         std::thread::sleep(Duration::from_millis(500));
@@ -209,6 +244,7 @@ mod mac {
         d.act(|| key("9", "9", 25, Flags::Command | Flags::Control | Flags::Option));
         d.expect("a shortcut without a meaning", "«ab c»");
         system_keys(d);
+        services(d);
         let tabs = || d.get(|app| app.windows[0].groups[0].tabs.len());
         let before = tabs();
         d.act(|| key("n", "n", 45, Flags::Command));

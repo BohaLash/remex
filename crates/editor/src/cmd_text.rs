@@ -1,5 +1,6 @@
 //! Commands that act on the text and the selection of one view.
 
+use crate::WindowId;
 use crate::app::App;
 use crate::motion as m;
 use crate::region::{Region, Selection};
@@ -621,6 +622,30 @@ pub fn selected_text(app: &App, v: ViewId, separator: &str) -> String {
     let rope = &app.buffer(v).rope;
     let parts = app.view(v).selection.iter().filter(|r| !r.is_empty()).map(|r| rope.text(r.range()));
     parts.collect::<Vec<_>>().join(separator)
+}
+
+/// More than this is not given to other applications.
+const MAX_SHARED: usize = 16 << 20;
+
+impl App {
+    /// Is there selected text that other applications may get?
+    pub fn can_share_selection(&self, window: WindowId) -> bool {
+        let Some(v) = self.window(window).and_then(|w| w.focused_view()) else { return false };
+        let selection = &self.view(v).selection;
+        selection.has_text() && selection.iter().map(|r| r.range().len()).sum::<usize>() <= MAX_SHARED
+    }
+
+    /// The selected text for other applications, one selection in a line.
+    pub fn shared_selection(&self, window: WindowId) -> Option<String> {
+        let v = self.window(window)?.focused_view()?;
+        self.can_share_selection(window).then(|| selected_text(self, v, "\n"))
+    }
+
+    /// May other applications replace the selected text?
+    pub fn can_replace_selection(&self, window: WindowId) -> bool {
+        let v = self.window(window).and_then(|w| w.focused_view());
+        v.is_some_and(|v| !self.buffer(v).read_only)
+    }
 }
 
 fn copy(app: &mut App, v: ViewId, cut: bool) {

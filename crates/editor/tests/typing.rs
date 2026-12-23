@@ -317,3 +317,23 @@ fn far_brackets_are_found_bit_by_bit() {
     assert_ne!(plain, pair);
     assert_eq!(find(&mut t).0, plain);
 }
+
+#[test]
+fn other_applications_get_and_replace_the_selection() {
+    let mut t = Test::new("share");
+    let v = t.open("", "«ab» c «de»\n");
+    let w = t.w;
+    assert_eq!(t.app.shared_selection(w).as_deref(), Some("ab\nde"));
+    t.app.run("paste_text", &remex_config::map! { "text" => "AB\nDE" }.into());
+    t.expect("AB| c DE|\n");
+    assert_eq!(t.app.shared_selection(w), None);
+    t.app.run("undo", &remex_config::Value::Null);
+    t.expect("«ab» c «de»\n");
+    assert!(t.app.can_replace_selection(w));
+    t.app.buffer_mut(v).read_only = true;
+    assert!(!t.app.can_replace_selection(w) && t.app.can_share_selection(w));
+    let v = t.open("", &format!("«{}»", "x".repeat((16 << 20) + 1)));
+    assert!(!t.app.can_share_selection(w));
+    t.app.select(v, vec![remex_editor::Region::new(0, 16 << 20)]);
+    assert!(t.app.can_share_selection(w));
+}

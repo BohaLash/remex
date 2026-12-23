@@ -8,9 +8,9 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSEventType,
-    NSMenu, NSMenuItem,
+    NSMenu, NSMenuItem, NSPasteboardTypeString,
 };
-use objc2_foundation::{NSPoint, NSString, ns_string};
+use objc2_foundation::{NSArray, NSPoint, NSString, ns_string};
 use remex_editor::WindowId;
 use remex_ui::menu::{self, MenuItem};
 use std::cell::{Cell, RefCell};
@@ -208,6 +208,10 @@ fn application_menu(mtm: MainThreadMarker, menu: &NSMenu, delegate: &Delegate) {
         menu.addItem(&build(mtm, None, &s, delegate));
         line();
     }
+    let services = plain(mtm, "Services", sel!(submenuAction:), "");
+    services.setSubmenu(Some(&services_menu(mtm)));
+    menu.addItem(&services);
+    line();
     menu.addItem(&plain(mtm, "Hide Remex", sel!(hide:), "h"));
     let others = plain(mtm, "Hide Others", sel!(hideOtherApplications:), "h");
     others.setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Option);
@@ -215,6 +219,28 @@ fn application_menu(mtm: MainThreadMarker, menu: &NSMenu, delegate: &Delegate) {
     menu.addItem(&plain(mtm, "Show All", sel!(unhideAllApplications:), ""));
     line();
     menu.addItem(&plain(mtm, "Quit Remex", sel!(terminate:), "q"));
+}
+
+/// The menu that the system fills with what other applications can do with the
+/// selected text. There is only one, which goes from menu to menu.
+fn services_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let app = NSApplication::sharedApplication(mtm);
+    if let Some(menu) = app.servicesMenu() {
+        // A menu can only be in one place.
+        if let Some(parent) = unsafe { menu.supermenu() } {
+            parent
+                .itemArray()
+                .iter()
+                .filter(|i| i.submenu().as_ref() == Some(&menu))
+                .for_each(|i| i.setSubmenu(None));
+        }
+        return menu;
+    }
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Services"));
+    app.setServicesMenu(Some(&menu));
+    let types = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
+    app.registerServicesMenuSendTypes_returnTypes(&types, &types);
+    menu
 }
 
 /// Text fields of the system use the same menu for their own editing.

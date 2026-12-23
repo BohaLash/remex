@@ -3,11 +3,12 @@
 use crate::keys;
 use crate::shell::{self, Shell};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
-    NSPasteboardTypeFileURL, NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSPasteboard, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSResponder,
+    NSServicesMenuRequestor, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSViewLayerContentsRedrawPolicy, NSWindow,
 };
 use objc2_foundation::{
@@ -193,7 +194,7 @@ define_class!(
         }
 
         #[unsafe(method(performKeyEquivalent:))]
-        fn perform_key_equivalent(&self, e: &NSEvent) -> objc2::runtime::Bool {
+        fn perform_key_equivalent(&self, e: &NSEvent) -> Bool {
             (!self.ivars().tried.take() && self.shortcut(e)).into()
         }
 
@@ -220,6 +221,28 @@ define_class!(
                 // Dead keys start to compose a letter.
                 self.interpretKeyEvents(&NSArray::from_slice(&[e]));
             }
+        }
+
+        /// The system asks this for each of its services.
+        #[unsafe(method(validRequestorForSendType:returnType:))]
+        fn valid_requestor(
+            &self,
+            send: Option<&NSPasteboardType>,
+            back: Option<&NSPasteboardType>,
+        ) -> *const AnyObject {
+            let id = self.ivars().window;
+            let fits = send.or(back).is_some()
+                && send.is_none_or(is_text)
+                && back.is_none_or(is_text)
+                && shell::with(|s| {
+                    (send.is_none() || s.app.can_share_selection(id))
+                        && (back.is_none() || s.app.can_replace_selection(id))
+                })
+                .unwrap_or(false);
+            if fits {
+                return (self as *const Self).cast();
+            }
+            unsafe { msg_send![super(self), validRequestorForSendType: send, returnType: back] }
         }
 
         #[unsafe(method(cut:))]
@@ -360,6 +383,32 @@ define_class!(
         #[unsafe(method(characterIndexForPoint:))]
         fn character_index(&self, _at: NSPoint) -> usize {
             NSNotFound as usize
+        }
+    }
+
+    unsafe impl NSServicesMenuRequestor for RemexView {
+        #[unsafe(method(writeSelectionToPasteboard:types:))]
+        fn write_selection(&self, board: &NSPasteboard, _types: &NSArray<NSPasteboardType>) -> Bool {
+            let id = self.ivars().window;
+            let Some(text) = shell::with(|s| s.app.shared_selection(id)).flatten() else { return Bool::NO };
+            board.clearContents();
+            board.setString_forType(&NSString::from_str(&text), unsafe { NSPasteboardTypeString }).into()
+        }
+
+        #[unsafe(method(readSelectionFromPasteboard:))]
+        fn read_selection(&self, board: &NSPasteboard) -> Bool {
+            let Some(text) = board.stringForType(unsafe { NSPasteboardTypeString }) else { return Bool::NO };
+            let args = remex_config::map! { "text" => text.to_string() }.into();
+            let id = self.ivars().window;
+            shell::with(|s| {
+                let writable = s.app.can_replace_selection(id);
+                if writable {
+                    s.app.run_in(Some(id), None, "paste_text", &args);
+                }
+                writable
+            })
+            .unwrap_or(false)
+            .into()
         }
     }
 
@@ -553,6 +602,12 @@ impl RemexView {
         let source = self.inputContext().and_then(|c| c.selectedKeyboardInputSource());
         source.is_some_and(|s| s.to_string().starts_with("com.apple.inputmethod"))
     }
+}
+
+/// Is this the type of plain text, by its name of today or its first one?
+fn is_text(kind: &NSPasteboardType) -> bool {
+    let kind = kind.to_string();
+    kind == "public.utf8-plain-text" || kind == "public.plain-text" || kind == "NSStringPboardType"
 }
 
 /// The third button and those after it.

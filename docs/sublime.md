@@ -38,6 +38,12 @@ downloads it (24 MB, 66 MB on the disk) from
 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
 and checks that it is the expected file. *Remove Support* deletes it again.
 
+**Plugins for Python 2** and for early versions of Python 3 are translated when
+they do not load otherwise. The tool for that,
+[fissix](https://pypi.org/project/fissix/), comes with the download and takes
+another 0.2 MB. The files of the package stay as they are: the translation is
+kept beside the support, until the package or Remex changes.
+
 > **Legacy plugins cost speed.** They run in a process of their own that uses
 > more memory. The window does not wait for them at launch, but they are ready
 > later than the rest. Whenever a plugin has to answer before the editor can go
@@ -83,7 +89,8 @@ missing or different:
   is a language, or empty to find it out for each sentence. A setting that names
   a file, such as `en_US.dic`, counts as that language.
 - The package Vintage is not part of Remex, and packages that build on it do not
-  load. NeoVintageous does work.
+  load. Use NeoVintageous for the keys of Vim: of its own 2,451 tests, 2,421 pass
+  in Remex and 2,400 in Sublime Text, and none that passes there fails here.
 - Plugins with programs of their own for Windows only do not work elsewhere.
 
 ## All packages
@@ -93,28 +100,31 @@ macOS and Sublime Text Build 4215, 4,796 of them, on a Mac with an M1. Each was
 installed into an empty home folder, with the libraries and packages that it
 asks for, in a sandbox without a network. The test read all of its files,
 started its plugins, typed, saved and asked for completions in files of several
-languages, and ran up to 60 of its commands from the command palette, 9,111 in
+languages, and ran up to 60 of its commands from the command palette, 9,122 in
 all.
 
 | Packages | | |
 |---|--:|--:|
 | with plugins | 2,902 | |
-| … all plugins load | 2,806 | 96.7% |
-| … some of them load | 45 | 1.6% |
-| … none loads | 51 | 1.8% |
+| … all plugins load | 2,833 | 97.6% |
+| … some of them load | 29 | 1.0% |
+| … none loads | 40 | 1.4% |
 | without plugins | 1,865 | |
 | … all files are read | 1,838 | 98.6% |
 | … a file has a mistake | 27 | 1.4% |
 | could not be downloaded | 29 | |
 
-The editor never crashed or stopped. *Loads* does not say that every feature
-works: many commands need a program, an account or a network.
+The editor never crashed. One package, CompareHistory, was not done within a
+minute, but needed four seconds when it was tried again, twice. *Loads* does not
+say that every feature works: many commands need a program, an account or a
+network.
 
-Of the 96 packages with plugins that do not load, 95 were tried in Sublime Text
-Build 4215 as well: 93 load there exactly as far as in Remex, one loads further
-there (BSScript) and one further in Remex (SQLPlus). About a quarter are written
-for Python 2. Others contain tests or tools that are no plugins, bring programs
-for other processors, or miss a library, a program or a network.
+Without the translation from Python 2 there were 96 packages that do not load
+completely; it makes 27 of them work. When Sublime Text Build 4215 got 95 of the
+96, it loaded only one, BSScript, further than Remex does now. What is left has
+mistakes that no translation can mend, contains tests or tools that are no
+plugins, brings programs for other processors, or misses a library, a program or
+a network.
 
 ## Language servers
 

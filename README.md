@@ -15,8 +15,9 @@ reimagined, Remex is Sublime Text reimagined.
   completions, menus, macros, build systems and settings work as they are, at
   full speed. *Import from Sublime Text* copies what you have.
 - **Runs Python plugins too**, if you want: they are an optional download. Of
-  2,902 packages with plugins that Package Control offers for the Mac, 96.7% load
-  completely. See [Sublime Text packages](docs/sublime.md).
+  2,902 packages with plugins that Package Control offers for the Mac, 97.6% load
+  completely. Old ones are translated from Python 2 on the way. See
+  [Sublime Text packages](docs/sublime.md).
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you
   see and change is in memory.
@@ -25,12 +26,19 @@ reimagined, Remex is Sublime Text reimagined.
 
 | | Remex | Sublime Text 4215 | Zed 1.33.0 |
 |---|--:|--:|--:|
-| Size of the app | **4.8 MB** | 140 MB | 191 MB |
+| Size of the app | **4.9 MB** | 140 MB | 191 MB |
 | Launch with a source file | **86 ms** | 285 ms | 250 ms |
-| Memory with that file | **83 MB** | 176 MB | 137 MB |
 | Launch with a log of 200 MB | **95 ms** | 273 ms | 471 ms |
-| Memory with that log | **92 MB** | 545 MB | 734 MB |
 | Launch with a log of 1 GB | **97 ms** | 290 ms | not measured |
+
+| Memory | Remex | Sublime Text | Zed |
+|---|--:|--:|--:|
+| An empty window | **67 MB** | 149 MB | 106 MB |
+| A source file with 800 lines | **79 MB** | 174 MB | 119 MB |
+| 50 tabs | **82 MB** | 185 MB | 168 MB |
+| A Rust file with 60,000 lines | **84 MB** | 181 MB | 199 MB |
+| A log of 200 MB | **79 MB** | 507 MB | 701 MB |
+| A log of 1 GB | **94 MB** | not measured | not measured |
 
 From a key to the first change on the screen:
 
@@ -59,8 +67,12 @@ settings; Zed ran without language servers and AI. How to read this:
   that. With five seconds of rest before each launch Remex took 69 to 87 ms. The
   first launch of a new build takes about 200 ms. Low Power Mode and the first
   launch after a restart of the computer were not measured.
-- *Memory* is what the Activity Monitor shows, with all child processes, one or
-  two seconds after the launch.
+- *Memory* is what the Activity Monitor shows, with all child processes, four to
+  ten seconds after the launch, in windows of the size that each editor chooses.
+  macOS keeps two or three pictures of a window, and for Remex each is 13 MB.
+  The table shows it with two, but for the log of 1 GB; with a third one all of
+  its numbers are 13 MB higher. Support for Python plugins adds 29 MB, once
+  there is such a plugin.
 - The times of keys are medians of 7 to 24 presses. Differences of a few
   milliseconds, as for Find, mean nothing. The minimap of Zed is off by default,
   as in the other rows; with it the first change comes after 33 to 55 ms, and

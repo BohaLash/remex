@@ -146,6 +146,8 @@
 	{ "keys": ["ctrl+,"], "command": "prev_modification" },
 	{ "keys": ["primary+k", "primary+z"], "command": "revert_hunk" },
 	{ "keys": ["primary+k", "primary+shift+z"], "command": "revert_modification" },
+	{ "keys": ["primary+k", "primary+forward_slash"], "command": "toggle_inline_diff" },
+	{ "keys": ["primary+k", "primary+;"], "command": "toggle_inline_diff", "args": {"prefer_hide": true} },
 
 	// Finding
 	{ "keys": ["primary+f"], "command": "show_panel", "args": {"panel": "find", "reverse": false} },

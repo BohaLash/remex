@@ -95,6 +95,7 @@
 	{ "caption": "Diff: Next Change", "command": "next_modification" },
 	{ "caption": "Diff: Previous Change", "command": "prev_modification" },
 	{ "caption": "Diff: Revert Hunk", "command": "revert_hunk" },
+	{ "caption": "Diff: Toggle Inline Diff", "command": "toggle_inline_diff" },
 	{ "caption": "Show Scope Name", "command": "show_scope_name" },
 	{ "caption": "Build", "command": "build" },
 	{ "caption": "Build With…", "command": "build", "args": {"select": true} },

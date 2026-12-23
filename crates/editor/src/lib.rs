@@ -21,6 +21,7 @@ pub mod exec;
 pub mod files;
 pub mod find;
 pub mod fuzzy;
+pub mod git;
 pub mod highlight;
 pub mod ime;
 mod import;

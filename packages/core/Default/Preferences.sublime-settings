@@ -22,7 +22,10 @@
 	"relative_line_numbers": false,
 	"margin": 4,
 	"fold_buttons": true,
+	// Marks changed lines, with "auto" only in files that Git knows
 	"mini_diff": true,
+	// Compare with what is staged ("index") or with the last commit ("head")
+	"git_diff_target": "index",
 
 	// Decorations of the text
 	"rulers": [],

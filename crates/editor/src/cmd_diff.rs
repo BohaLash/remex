@@ -1,12 +1,16 @@
-//! Changes since the file was read or saved, shown in the gutter.
+//! Changes since the file was saved, or since Git got it, shown in the gutter.
 
 use crate::app::App;
+use crate::highlight::Highlighter;
+use crate::layout::LineLayout;
 use crate::region::Region;
 use crate::view::ViewId;
+use remex_config::Value;
 use remex_text::Rope;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 /// Lines that differ: `old` in the reference, `new` in the buffer.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,8 +19,35 @@ pub struct Hunk {
     pub new: Range<usize>,
 }
 
+/// A change that is shown with the lines from before, which are below the ones
+/// from now.
+pub struct Shown {
+    pub hunk: Hunk,
+    /// All of the text from before.
+    pub old: Rope,
+    /// The parts of lines that differ, before and now.
+    pub parts: (Vec<Range<usize>>, Vec<Range<usize>>),
+    /// What it is below; nothing if that is the top of the text.
+    pub(crate) at: Option<usize>,
+    pub lines: Vec<Rc<LineLayout>>,
+    /// The row it is below, and how far.
+    pub(crate) under: Option<(Option<usize>, f32)>,
+}
+
+impl Shown {
+    fn new(old: &Rope, new: &Rope, hunk: Hunk) -> Shown {
+        let at = hunk.new.end.checked_sub(1).map(|l| new.line_range(l).end);
+        let parts = parts(old, new, &hunk);
+        Shown { hunk, old: old.clone(), parts, at, lines: vec![], under: None }
+    }
+
+    pub fn rows(&self) -> usize {
+        self.lines.iter().map(|l| l.rows.len()).sum()
+    }
+}
+
 /// Larger texts are not compared.
-const MAX: usize = 4 << 20;
+pub const MAX: usize = 4 << 20;
 
 /// Texts with less than this between their common start and end are compared
 /// at once.
@@ -113,15 +144,26 @@ fn anchors(a: &[u64], b: &[u64]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Are changes of interest at all?
+pub fn is_on(app: &App, v: ViewId) -> bool {
+    app.view(v).settings.get("mini_diff").is_none_or(|m| m.truthy())
+}
+
+/// What a text is compared with.
+pub fn reference(app: &App, v: ViewId) -> Option<&Rope> {
+    let r = app.buffer(v).reference();
+    let is_auto = app.view(v).settings.str("mini_diff") == Some("auto");
+    let wanted = is_on(app, v) && !(is_auto && r.git.is_none() && r.given.is_none());
+    r.text().filter(|_| wanted)
+}
+
 pub fn hunks(app: &App, v: ViewId) -> Vec<Hunk> {
-    let b = app.buffer(v);
-    b.reference.as_ref().map_or(vec![], |r| diff(r, &b.rope))
+    reference(app, v).map_or(vec![], |r| diff(r, &app.buffer(v).rope))
 }
 
 /// The same, or nothing if it would take long.
 pub fn quick_hunks(app: &App, v: ViewId) -> Option<Vec<Hunk>> {
-    let b = app.buffer(v);
-    b.reference.as_ref().map_or(Some(vec![]), |r| diff_within(r, &b.rope, QUICK))
+    reference(app, v).map_or(Some(vec![]), |r| diff_within(r, &app.buffer(v).rope, QUICK))
 }
 
 pub fn go(app: &mut App, v: ViewId, forward: bool) {
@@ -139,18 +181,193 @@ pub fn go(app: &mut App, v: ViewId, forward: bool) {
     }
 }
 
-/// Restores the text of the changes at the cursors.
+/// Changes in the selected lines and at the cursors.
+fn selected(app: &App, v: ViewId) -> Vec<Hunk> {
+    let rope = &app.buffer(v).rope;
+    let lines = |r: &Region| rope.byte_to_line(r.begin())..=rope.byte_to_line(r.end());
+    let lines: Vec<_> = app.view(v).selection.iter().map(lines).collect();
+    let mut hunks = hunks(app, v);
+    // Deleted lines were before the line where they are missing.
+    hunks.retain(|h| {
+        lines.iter().any(|l| h.new.start <= *l.end() && h.new.end.max(h.new.start + 1) > *l.start())
+    });
+    hunks
+}
+
+/// Restores the text of these changes.
 pub fn revert(app: &mut App, v: ViewId) {
-    let Some(old) = app.buffer(v).reference.clone() else { return };
+    let Some(old) = reference(app, v).cloned() else { return };
     let rope = app.rope(v);
-    let lines: Vec<usize> = app.view(v).selection.iter().map(|r| rope.byte_to_line(r.b)).collect();
     let range = |rope: &Rope, l: &Range<usize>| rope.line_to_byte(l.start)..rope.line_to_byte(l.end);
-    let changes: Vec<(Range<usize>, Vec<u8>)> = hunks(app, v)
+    let changes: Vec<(Range<usize>, Vec<u8>)> = selected(app, v)
         .into_iter()
-        .filter(|h| lines.iter().any(|l| h.new.contains(l) || h.new.start == *l))
         .map(|h| (range(&rope, &h.new), old.bytes(range(&old, &h.old))))
         .collect();
     app.edit(v, &changes);
+}
+
+/// Texts with more than this are only compared by lines.
+const PARTS: usize = 64 << 10;
+
+/// Finds the words that differ in changed lines, before and now.
+fn parts(old: &Rope, new: &Rope, h: &Hunk) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let range = |r: &Rope, l: &Range<usize>| r.line_to_byte(l.start)..r.line_to_byte(l.end);
+    let (a, b) = (range(old, &h.old), range(new, &h.new));
+    if a.is_empty() || b.is_empty() || a.len().max(b.len()) > PARTS {
+        return Default::default();
+    }
+    let (x, y) = (old.bytes(a.clone()), new.bytes(b.clone()));
+    let (wx, wy) = (words(&x), words(&y));
+    let keep = common(&wx.iter().map(|r| &x[r.clone()]).collect::<Vec<_>>(), &{
+        wy.iter().map(|r| &y[r.clone()]).collect::<Vec<_>>()
+    });
+    let is_text = |w: &[u8]| !w.iter().all(u8::is_ascii_whitespace);
+    // Without any word in common all of it is different, which the color of
+    // the lines tells already.
+    if !keep.iter().any(|(i, _)| is_text(&x[wx[*i].clone()])) {
+        return Default::default();
+    }
+    let changed = |text: &[u8], words: &[Range<usize>], kept: Vec<usize>, first: usize| {
+        let mut kept = kept.into_iter().peekable();
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for (i, w) in words.iter().enumerate() {
+            if kept.next_if_eq(&i).is_some() || !is_text(&text[w.clone()]) && text[w.clone()].contains(&b'\n')
+            {
+                continue;
+            }
+            match out.last_mut() {
+                // Blanks between two changed words belong to them.
+                Some(l) if text[l.end..w.start].iter().all(|b| *b == b' ') => l.end = w.end,
+                _ => out.push(w.clone()),
+            }
+        }
+        out.into_iter().map(|r| r.start + first..r.end + first).collect::<Vec<_>>()
+    };
+    let (i, j) = keep.into_iter().unzip();
+    (changed(&x, &wx, i, a.start), changed(&y, &wy, j, b.start))
+}
+
+/// Words, blanks, and single other characters.
+fn words(text: &[u8]) -> Vec<Range<usize>> {
+    let kind = |b: u8| match b {
+        b' ' | b'\t' => 1,
+        b'_' | 0x80.. => 2,
+        _ if b.is_ascii_alphanumeric() => 2,
+        _ => 0,
+    };
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (i, b) in text.iter().enumerate() {
+        match out.last_mut() {
+            Some(w) if kind(*b) != 0 && kind(text[i - 1]) == kind(*b) => w.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+    }
+    out
+}
+
+/// The longest list of words that are in both, in order.
+fn common(a: &[&[u8]], b: &[&[u8]]) -> Vec<(usize, usize)> {
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (m, n) = (a.len() - start, b.len() - start);
+    let mut out: Vec<_> = (0..start).map(|i| (i, i)).collect();
+    // The end has to do if there is much in between.
+    if m * n > 1 << 20 {
+        let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+        out.extend((0..end).rev().map(|i| (a.len() - 1 - i, b.len() - 1 - i)));
+        return out;
+    }
+    let mut best = vec![0u32; (m + 1) * (n + 1)];
+    let at = |i: usize, j: usize| i * (n + 1) + j;
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            best[at(i, j)] = match a[start + i] == b[start + j] {
+                true => best[at(i + 1, j + 1)] + 1,
+                false => best[at(i + 1, j)].max(best[at(i, j + 1)]),
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if a[start + i] == b[start + j] {
+            out.push((start + i, start + j));
+            (i, j) = (i + 1, j + 1);
+        } else if best[at(i + 1, j)] >= best[at(i, j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// Are the changes at the cursors shown with their old lines? Nothing if there
+/// are none.
+pub fn is_shown(app: &App, v: ViewId) -> Option<bool> {
+    let here = selected(app, v);
+    let shown = app.view(v).changes();
+    (!here.is_empty()).then(|| here.iter().all(|h| shown.iter().any(|s| s.hunk == *h)))
+}
+
+/// Shows or hides the old lines of the changes at the cursors. With `only`
+/// those of all others are hidden.
+pub fn toggle(app: &mut App, v: ViewId, args: &Value) {
+    refresh(app, v);
+    let only = args.get("prefer_hide").is_some_and(Value::truthy);
+    let hide = is_shown(app, v);
+    let mut wanted: Vec<Hunk> = app.view(v).changes().iter().map(|s| s.hunk.clone()).collect();
+    if only {
+        wanted.clear();
+    } else if hide.is_none() {
+        return app.status(app.window_of(v), "Nothing has changed here");
+    }
+    let here = selected(app, v);
+    wanted.retain(|h| !here.contains(h));
+    if hide == Some(false) {
+        wanted.extend(here);
+        wanted.sort_by_key(|h| h.new.start);
+    }
+    show(app, v, wanted);
+}
+
+fn show(app: &mut App, v: ViewId, hunks: Vec<Hunk>) {
+    let of = state(app, v);
+    let old = reference(app, v).cloned();
+    let (view, b) = app.both(v);
+    let new = old.map_or(vec![], |old| hunks.into_iter().map(|h| Shown::new(&old, &b.rope, h)).collect());
+    view.set_changes(&b.rope, of, new);
+    app.redraw = true;
+}
+
+/// What the shown changes depend on.
+fn state(app: &App, v: ViewId) -> (u64, u64, u64) {
+    let b = app.buffer(v);
+    (b.change_count, b.reference().count, app.view(v).look())
+}
+
+/// Follows edits and other changes. Has to be called before the changes of a
+/// view are drawn.
+pub fn refresh(app: &mut App, v: ViewId) {
+    let shown = app.view(v).changes();
+    if shown.is_empty() || app.view(v).changes_of() == state(app, v) {
+        return;
+    }
+    let before: Vec<Range<usize>> = shown.iter().map(|s| s.hunk.old.clone()).collect();
+    let mut hunks = hunks(app, v);
+    hunks.retain(|h| before.iter().any(|o| h.old.start <= o.end && o.start <= h.old.end));
+    show(app, v, hunks);
+}
+
+/// The colors of the text from before.
+pub fn highlighter(app: &mut App, v: ViewId) -> Option<&mut Highlighter> {
+    let old = reference(app, v)?.clone();
+    let (set, meta) = (app.prefs.syntaxes.clone(), app.prefs.metadata.clone());
+    let b = app.buffer_mut(v);
+    let of = b.reference().count;
+    let syntax = b.syntax().to_owned();
+    if !b.old_highlighter.as_ref().is_some_and(|(n, h)| *n == of && h.syntax == syntax) {
+        b.old_highlighter = Some((of, Highlighter::new(set, meta, &syntax, &old)));
+    }
+    b.old_highlighter.as_mut().map(|(_, h)| h)
 }
 
 #[cfg(test)]

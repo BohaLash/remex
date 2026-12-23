@@ -1382,10 +1382,10 @@ class View(_Thing):
         return closed
 
     def reset_reference_document(self):
-        pass
+        self._do("reset_reference_document")
 
     def set_reference_document(self, reference):
-        pass
+        self._do("set_reference_document", reference)
 
     def is_loading(self):
         return False

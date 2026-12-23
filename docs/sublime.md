@@ -74,13 +74,12 @@ missing or different:
   overlap below an `inline-block`, Remex does what CSS says. If the corners of a
   box have different radii, the largest counts for all of the round ones.
 - Images do not open in a tab yet, so there are no image sheets.
-- `context_backtrace`, `indexed_references`, `set_reference_document` and
-  `workspace_file_name` do nothing or give an empty answer.
+- `context_backtrace`, `indexed_references` and `workspace_file_name` do nothing or
+  give an empty answer.
 - All plugins run in Python 3.14, also those for 3.3 and 3.8. Sublime Text Build
   4215 does the same unless you turn its Python 3.3 on. Much of what later
   versions of Python have removed is added again, as far as packages needed it.
-- There is no spell checker and no inline diff, so commands for them do nothing.
-  The package Vintage is not part of Remex, and packages that build on it do not
+- There is no spell checker, so commands for it do nothing. The package Vintage is not part of Remex, and packages that build on it do not
   load.
 - Plugins with programs of their own for Windows only do not work elsewhere.
 

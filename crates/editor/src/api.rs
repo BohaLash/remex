@@ -888,6 +888,12 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "element" => app.view(v).element.as_deref().into(),
         "is_dirty" => app.buffer(v).is_dirty().into(),
         "is_loading" => false.into(),
+        "set_reference_document" | "reset_reference_document" => {
+            let text = (method == "set_reference_document").then(|| remex_text::Rope::from(a.text(0)));
+            app.buffer_mut(v).set_reference(|r| r.given = text);
+            app.redraw = true;
+            Value::Null
+        }
         "is_read_only" => app.buffer(v).read_only.into(),
         "set_read_only" => {
             app.buffer_mut(v).read_only = a.bool(0, true);

@@ -8,7 +8,7 @@ use remex_config::{Settings, Value};
 use remex_editor::cmd_diff::{self, Hunk};
 use remex_editor::cmd_select::Brackets;
 use remex_editor::find::{FindFlags, Finder};
-use remex_editor::highlight::{LineSpans, Part};
+use remex_editor::highlight::{Highlighter, LineSpans, Part};
 use remex_editor::layout::GlyphKind;
 use remex_editor::phantom::{Phantom, Place};
 use remex_editor::view::region_flags as rf;
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 pub struct ViewCache {
     brackets: Option<(u64, usize, Option<(usize, usize)>)>,
     bracket_search: Brackets,
-    hunks: Option<(u64, Rc<Vec<Hunk>>)>,
+    hunks: Option<((u64, u64), Rc<Vec<Hunk>>)>,
     minimap: Minimap,
     phantoms: Phantoms,
     pub page: Option<crate::page::Laid>,
@@ -240,8 +240,7 @@ const NOWHERE: Range<usize> = usize::MAX..0;
 
 /// Colors of a line while going through it.
 struct Colors<'a> {
-    app: &'a mut App,
-    v: ViewId,
+    highlighter: &'a mut Highlighter,
     scheme: &'a ColorScheme,
     rope: &'a Rope,
     line: Range<usize>,
@@ -253,11 +252,10 @@ struct Colors<'a> {
 }
 
 impl<'a> Colors<'a> {
-    fn new(app: &'a mut App, v: ViewId, scheme: &'a ColorScheme, rope: &'a Rope) -> Colors<'a> {
-        let root = scheme.style(app.buffer(v).highlighter.root_scope());
+    fn new(highlighter: &'a mut Highlighter, scheme: &'a ColorScheme, rope: &'a Rope) -> Colors<'a> {
+        let root = scheme.style(highlighter.root_scope());
         Colors {
-            app,
-            v,
+            highlighter,
             scheme,
             rope,
             line: NOWHERE,
@@ -274,7 +272,7 @@ impl<'a> Colors<'a> {
         if at < self.line.start || at > self.line.end || self.line.start > self.line.end {
             let n = self.rope.byte_to_line(at);
             self.line = self.rope.line_range(n);
-            self.spans = self.app.buffer_mut(self.v).highlighter.spans(self.rope, n);
+            self.spans = self.highlighter.spans(self.rope, n);
             (self.next, self.until) = (0, self.line.start);
         }
         while at >= self.until {
@@ -403,6 +401,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
         }
     }
     measure_phantoms(ui, p, app, v, &scheme, text.w);
+    cmd_diff::refresh(app, v);
     {
         let (view, b) = app.both(v);
         let rows = view.visible_rows();
@@ -414,6 +413,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
     app.highlight_visible(v, Duration::from_millis(if widget { 1 } else { 4 }));
     let rope = app.rope(v);
     let rows = rows(app, v, &rope, r.y);
+    let old = old_rows(app, v, r);
     let fonts = Fonts::new(p, app, v);
     let scroll_x = app.view(v).scroll.0;
     let x0 = text.x - scroll_x;
@@ -423,6 +423,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
     (clip.x, clip.w) = (clip.x - 1.0, clip.w + 5.0);
     p.clipped(clip, |p| {
         line_highlight(p, app, v, &scheme, &rows, r, h, look);
+        change_colors(p, app, v, &scheme, &rows, &old, r, x0, h, em);
         indent_guides(p, app, v, &scheme, &rows, &rope, x0, h, em);
         rulers(p, app, v, &scheme, x0, r, em);
         regions(p, app, v, &scheme, &rows, x0, h, em, false);
@@ -430,7 +431,8 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
             matches(p, app, w, v, &scheme, &rows, x0, h, em, &rope);
         }
         selection(p, app, v, &scheme, &rows, x0, h, em, look.focused);
-        glyphs(p, app, v, &scheme, &rows, &rope, &fonts, x0, h);
+        glyphs(p, &mut app.buffer_mut(v).highlighter, &scheme, &rows, &rope, &fonts, x0, h);
+        old_text(ui, p, app, v, &scheme, &old, &fonts, x0, h);
         white_space(p, app, v, &scheme, &rows, &rope, x0, h, em);
         regions(p, app, v, &scheme, &rows, x0, h, em, true);
         if look.focused || !widget {
@@ -442,6 +444,11 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
     });
     if gutter.w > 8.0 && !widget {
         draw_gutter(ui, p, app, v, &scheme, &rows, &rope, &fonts, gutter, h, em);
+        if !old.is_empty() {
+            let x = gutter.right() - diff_width(&scheme) - 2.0;
+            let color = diff_color(&scheme, "line_diff_deleted", 0xe0_60_60);
+            old.iter().for_each(|(_, row)| p.rect(Rect::new(x, row.y, diff_width(&scheme), h), color));
+        }
     }
     if look.minimap {
         draw_minimap(ui, p, app, v, &scheme, &rope, minimap);
@@ -745,8 +752,7 @@ fn selection(
 #[allow(clippy::too_many_arguments)]
 fn glyphs(
     p: &mut Painter,
-    app: &mut App,
-    v: ViewId,
+    highlighter: &mut Highlighter,
     s: &ColorScheme,
     rows: &[Row],
     rope: &Rope,
@@ -759,7 +765,7 @@ fn glyphs(
     let rise = (h + m.ascent - m.descent) / 2.0;
     let fold = s.global("fold_marker").unwrap_or(s.foreground());
     let dim = s.global("invisibles").unwrap_or(s.foreground().fade(0.4));
-    let mut colors = Colors::new(app, v, s, rope);
+    let mut colors = Colors::new(highlighter, s, rope);
     for row in rows {
         let sub = if row.layout.giant.is_some() { 0 } else { row.sub };
         let glyphs = row.layout.row_glyphs(sub);
@@ -1098,7 +1104,7 @@ fn draw_gutter(
             }
         }
         icons(p, app, v, s, rows, r, h);
-        if settings.bool("mini_diff", true) {
+        if cmd_diff::is_on(app, v) {
             diff_marks(ui, p, app, v, s, rows, r, h);
         }
     });
@@ -1140,6 +1146,123 @@ fn icons(p: &mut Painter, app: &App, v: ViewId, s: &ColorScheme, rows: &[Row], r
     }
 }
 
+fn diff_color(s: &ColorScheme, key: &str, default: u32) -> Color {
+    let [_, r, g, b] = default.to_be_bytes();
+    s.global(key).unwrap_or(Color::from_rgba8([r, g, b, 255]))
+}
+
+fn diff_width(s: &ColorScheme) -> f32 {
+    s.option("line_diff_width").and_then(|w| w.parse().ok()).unwrap_or(2.0)
+}
+
+/// The visible rows with text from before changes, and which change they are of.
+fn old_rows(app: &App, v: ViewId, r: Rect) -> Vec<(usize, Row)> {
+    let view = app.view(v);
+    let h = view.line_height();
+    let mut out = Vec::new();
+    for (i, c) in view.changes().iter().enumerate() {
+        let Some(top) = view.change_top(c) else { continue };
+        let mut y = r.y + (top - view.shown_y) as f32;
+        for layout in &c.lines {
+            for sub in 0..layout.rows.len() {
+                if y + h > r.y && y < r.bottom() {
+                    let last = layout.row_glyphs(sub).last();
+                    let ends = sub + 1 == layout.rows.len();
+                    out.push((
+                        i,
+                        Row {
+                            y,
+                            row: 0,
+                            line: layout.line,
+                            sub,
+                            range: layout.rows[sub].at
+                                ..layout.rows.get(sub + 1).map_or(layout.range.end, |r| r.at),
+                            end_x: last.map_or(0.0, |g| g.x + g.width),
+                            ends,
+                            layout: layout.clone(),
+                        },
+                    ));
+                }
+                y += h;
+            }
+        }
+    }
+    out
+}
+
+/// Colors lines and words that changed, where old lines are shown.
+#[allow(clippy::too_many_arguments)]
+fn change_colors(
+    p: &mut Painter,
+    app: &App,
+    v: ViewId,
+    s: &ColorScheme,
+    rows: &[Row],
+    old: &[(usize, Row)],
+    r: Rect,
+    x: f32,
+    h: f32,
+    em: f32,
+) {
+    let changes = app.view(v).changes();
+    if changes.is_empty() {
+        return;
+    }
+    let color = |scope: &str, key: &str, default: u32, share: f32| {
+        let own = s.style(remex_syntax::ScopeStack::parse(scope)).bg;
+        own.unwrap_or_else(|| diff_color(s, key, default).fade(share))
+    };
+    let deleted = ["diff.deleted", "diff.deleted.char"];
+    let deleted =
+        [0.14, 0.32].map(|n| color(deleted[usize::from(n > 0.2)], "line_diff_deleted", 0xe0_60_60, n));
+    let inserted = ["diff.inserted", "diff.inserted.char"];
+    let inserted =
+        [0.14, 0.32].map(|n| color(inserted[usize::from(n > 0.2)], "line_diff_added", 0x70_b0_60, n));
+    let mut paint = |row: &Row, parts: &[Range<usize>], colors: [Color; 2]| {
+        p.rect(Rect::new(r.x, row.y, r.w, h), colors[0]);
+        let from = parts.partition_point(|part| part.end <= row.range.start);
+        for part in parts[from..].iter().take_while(|part| part.start < row.range.end) {
+            if let Some((a, b)) = row.extent(part.start, part.end.min(row.range.end), em) {
+                p.rounded(Rect::new(x + a, row.y, b - a, h), colors[1], 2.0);
+            }
+        }
+    };
+    for (i, row) in old {
+        paint(row, &changes[*i].parts.0, deleted);
+    }
+    for row in rows {
+        let i = changes.partition_point(|c| c.hunk.new.end <= row.line);
+        if let Some(c) = changes.get(i).filter(|c| c.hunk.new.contains(&row.line)) {
+            paint(row, &c.parts.1, inserted);
+        }
+    }
+}
+
+/// The lines from before the changes that are shown.
+#[allow(clippy::too_many_arguments)]
+fn old_text(
+    ui: &mut Ui,
+    p: &mut Painter,
+    app: &mut App,
+    v: ViewId,
+    s: &ColorScheme,
+    old: &[(usize, Row)],
+    fonts: &Fonts,
+    x: f32,
+    h: f32,
+) {
+    let Some((i, last)) = old.last() else { return };
+    let (rope, last) = (app.view(v).changes()[*i].old.clone(), last.line);
+    let Some(highlighter) = cmd_diff::highlighter(app, v) else { return };
+    // Everything above has to be parsed first, a little in every frame.
+    if !highlighter.advance(&rope, last, Duration::from_millis(3)) {
+        ui.moving = true;
+    }
+    for (_, row) in old {
+        glyphs(p, highlighter, s, std::slice::from_ref(row), &rope, fonts, x, h);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn diff_marks(
     ui: &mut Ui,
@@ -1151,7 +1274,8 @@ fn diff_marks(
     r: Rect,
     h: f32,
 ) {
-    let count = app.buffer(v).change_count;
+    let b = app.buffer(v);
+    let count = (b.change_count, b.reference().count);
     let cache = ui.views.entry(v).or_default();
     let hunks = match &cache.hunks {
         Some((c, h)) if *c == count => h.clone(),
@@ -1172,11 +1296,8 @@ fn diff_marks(
     if hunks.is_empty() {
         return;
     }
-    let get = |k: &str, d: u32| {
-        let d = Color::from_rgba8([(d >> 16) as u8, (d >> 8) as u8, d as u8, 255]);
-        s.global(k).unwrap_or(d)
-    };
-    let width = s.option("line_diff_width").and_then(|w| w.parse().ok()).unwrap_or(2.0);
+    let get = |k: &str, d: u32| diff_color(s, k, d);
+    let width = diff_width(s);
     let x = r.right() - width - 2.0;
     for row in rows {
         let i = hunks.partition_point(|h| h.new.end < row.line);
@@ -1314,7 +1435,7 @@ fn minimap_bars(
             view.layout(rope, line, sub)
         })
         .collect();
-    let mut colors = Colors::new(app, v, s, rope);
+    let mut colors = Colors::new(&mut app.buffer_mut(v).highlighter, s, rope);
     for (row, (layout, sub)) in rows.iter().enumerate() {
         let mut bar: Option<Bar> = None;
         for g in layout.row_glyphs(*sub) {

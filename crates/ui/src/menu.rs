@@ -126,6 +126,14 @@ fn expand(app: &App, mut m: MenuItem) -> Vec<MenuItem> {
             }
             return vec![m];
         }
+        // What changed is only of interest where it was.
+        "toggle_inline_diff" | "revert_hunk" if m.id.ends_with("diff hunk") => {
+            match app.focused_view().and_then(|v| remex_editor::cmd_diff::is_shown(app, v)) {
+                None => return vec![],
+                Some(true) if m.command == "toggle_inline_diff" => m.caption = "Hide Diff Hunk".to_owned(),
+                _ => {}
+            }
+        }
         c if c.starts_with('$') => return vec![],
         _ => {}
     }

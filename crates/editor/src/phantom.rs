@@ -47,11 +47,19 @@ pub struct Phantom {
 pub struct Gaps {
     /// Rows, with the height of all gaps up to and including theirs.
     list: Vec<(usize, f64)>,
+    /// Space above the first row.
+    top: f64,
 }
 
 impl Gaps {
     pub fn clear(&mut self) {
         self.list.clear();
+        self.top = 0.0;
+    }
+
+    /// Makes room above all rows, before any is made below them.
+    pub fn add_top(&mut self, height: f64) {
+        self.top += height;
     }
 
     /// Makes room below a row, which must not be above earlier ones. Returns
@@ -71,20 +79,20 @@ impl Gaps {
     }
 
     pub fn total(&self) -> f64 {
-        self.list.last().map_or(0.0, |g| g.1)
+        self.list.last().map_or(self.top, |g| g.1)
     }
 
     /// Height of all gaps above a row.
     pub fn before(&self, row: usize) -> f64 {
         let i = self.list.partition_point(|g| g.0 < row);
-        i.checked_sub(1).map_or(0.0, |i| self.list[i].1)
+        i.checked_sub(1).map_or(self.top, |i| self.list[i].1)
     }
 
     /// The row at a height, and which part of it. Gaps belong to the row
     /// above them.
     pub fn row_at(&self, y: f64, h: f64) -> f64 {
         let i = self.list.partition_point(|g| (g.0 + 1) as f64 * h + g.1 <= y);
-        let row = (y - i.checked_sub(1).map_or(0.0, |i| self.list[i].1)) / h;
+        let row = ((y - i.checked_sub(1).map_or(self.top, |i| self.list[i].1)) / h).max(0.0);
         match self.list.get(i) {
             Some(g) if row >= (g.0 + 1) as f64 => (g.0 + 1) as f64 - 1e-6,
             _ => row,
@@ -113,5 +121,10 @@ mod tests {
         for r in 0..12 {
             assert_eq!(row(r as f64 * 10.0 + g.before(r)), r);
         }
+        let mut g = Gaps::default();
+        g.add_top(30.0);
+        g.add(0, 5.0);
+        assert_eq!((g.before(0), g.before(1), g.total()), (30.0, 35.0, 35.0));
+        assert_eq!([0.0, 30.0, 44.0, 45.0].map(|y| g.row_at(y, 10.0) as usize), [0, 0, 0, 1]);
     }
 }

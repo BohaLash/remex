@@ -1,6 +1,7 @@
 //! A view shows a buffer: selection, scrolling, folds and marked regions.
 
 use crate::buffer::{Batch, BufferId};
+use crate::cmd_diff::Shown;
 use crate::layout::{GIANT, Inline, LayoutOptions, LineLayout, Measure, RowIndex, giant_rows, giant_stride};
 use crate::page::Page;
 use crate::phantom::{Gaps, Phantom, Place};
@@ -85,6 +86,10 @@ impl Options {
     }
 }
 
+/// Longer changes and lines are only shown in part.
+const MAX_OLD: usize = 2000;
+const MAX_OLD_LINE: usize = 4096;
+
 pub struct View {
     pub id: ViewId,
     pub buffer: BufferId,
@@ -117,6 +122,9 @@ pub struct View {
     /// Sorted by where they begin.
     phantoms: Vec<Phantom>,
     gaps: Gaps,
+    /// Changes that are shown with the lines from before.
+    changes: Vec<Shown>,
+    changes_of: (u64, u64, u64),
     measure: Rc<dyn Measure>,
     rows: RowIndex,
     layouts: RefCell<HashMap<(usize, usize), Rc<LineLayout>>>,
@@ -155,6 +163,8 @@ impl View {
             folds: vec![],
             phantoms: vec![],
             gaps: Gaps::default(),
+            changes: vec![],
+            changes_of: (0, 0, 0),
             measure,
             rows: RowIndex::new([(1, 1)]),
             layouts: RefCell::default(),
@@ -608,6 +618,9 @@ impl View {
         for p in &mut self.phantoms {
             p.region = batch.map_region(&p.region);
         }
+        for c in &mut self.changes {
+            c.at = c.at.map(|at| batch.map(at, false));
+        }
         let folded = !self.folds.is_empty();
         self.folds = (self.folds.iter())
             .map(|f| batch.map(f.start, true)..batch.map(f.end, false))
@@ -753,6 +766,12 @@ impl View {
     fn arrange(&mut self, rope: &Rope) {
         self.gaps.clear();
         let h = self.line_height();
+        let mut changes = std::mem::take(&mut self.changes);
+        let mut next = changes.iter_mut().peekable();
+        while let Some(c) = next.next_if(|c| c.at.is_none()) {
+            c.under = Some((None, 0.0));
+            self.gaps.add_top(f64::from(c.rows() as f32 * h));
+        }
         for i in 0..self.phantoms.len() {
             let p = &self.phantoms[i];
             let at = p.region.begin().min(rope.len());
@@ -760,13 +779,73 @@ impl View {
                 (Place::Inline, size) => size.map_or(0.0, |s| s.1 - h),
                 (_, size) => size.map_or(0.0, |s| s.1),
             };
-            let hidden = self.folds.iter().any(|f| f.start < at && at < f.end);
-            let under = (height > 0.0 && !hidden).then(|| {
-                let row = self.row_of(rope, at);
-                (row, self.gaps.add(row, f64::from(height)) as f32)
-            });
-            self.phantoms[i].under = under;
+            let under = (height > 0.0 && !self.is_hidden(at)).then(|| self.row_of(rope, at));
+            if let Some(row) = under {
+                while let Some(c) = next.next_if(|c| self.row_below(rope, c).is_none_or(|r| r < row)) {
+                    self.make_room(rope, c, h);
+                }
+            }
+            self.phantoms[i].under = under.map(|row| (row, self.gaps.add(row, f64::from(height)) as f32));
         }
+        for c in next {
+            self.make_room(rope, c, h);
+        }
+        self.changes = changes;
+    }
+
+    fn is_hidden(&self, at: usize) -> bool {
+        self.folds.iter().any(|f| f.start < at && at < f.end)
+    }
+
+    /// The row that the old lines of a change go below.
+    fn row_below(&self, rope: &Rope, c: &Shown) -> Option<usize> {
+        c.at.map(|at| at.min(rope.len())).filter(|at| !self.is_hidden(*at)).map(|at| self.row_of(rope, at))
+    }
+
+    fn make_room(&mut self, rope: &Rope, c: &mut Shown, h: f32) {
+        let row = self.row_below(rope, c);
+        c.under = row.map(|row| (Some(row), self.gaps.add(row, f64::from(c.rows() as f32 * h)) as f32));
+    }
+
+    pub fn changes(&self) -> &[Shown] {
+        &self.changes
+    }
+
+    /// Shows other changes. `of` tells later whether they are still right.
+    pub(crate) fn set_changes(&mut self, rope: &Rope, of: (u64, u64, u64), mut new: Vec<Shown>) {
+        for c in &mut new {
+            let (start, end) = (c.hunk.old.start, c.hunk.old.end.min(c.hunk.old.start + MAX_OLD));
+            let line = |l: usize| {
+                let mut range = c.old.line_range(l);
+                range.end = c.old.floor_char(range.end.min(range.start + MAX_OLD_LINE));
+                LineLayout::new(&c.old, l, range, &[], &[], &*self.measure, self.laid_out)
+            };
+            c.lines = (start..end).map(line).collect::<Vec<_>>().into_iter().map(Rc::new).collect();
+            let widest = c.lines.iter().map(|l| l.width).fold(self.widest.get(), f32::max);
+            self.widest.set(widest);
+        }
+        let top = self.top_position(rope);
+        self.changes = new;
+        self.changes_of = of;
+        self.arrange(rope);
+        self.restore_top(rope, top);
+        self.clamp_scroll();
+    }
+
+    pub(crate) fn changes_of(&self) -> (u64, u64, u64) {
+        self.changes_of
+    }
+
+    /// Where the old lines of a change begin, from the top of the text.
+    pub fn change_top(&self, c: &Shown) -> Option<f64> {
+        Some(match c.under? {
+            (Some(row), dy) => self.row_top(row) + f64::from(self.line_height() + dy),
+            // Those above the text are in order.
+            (None, _) => {
+                let before = self.changes.iter().take_while(|o| !std::ptr::eq(*o, c));
+                f64::from(before.map(|c| c.rows() as f32).sum::<f32>() * self.line_height())
+            }
+        })
     }
 
     pub fn folds(&self) -> &[Range<usize>] {

@@ -388,14 +388,21 @@ impl App {
             ["font_face", "font_size", "font_options", "line_padding_top", "line_padding_bottom"]
                 .map(|k| s.get(k).cloned())
         };
+        let compared = |s: &Settings| ["mini_diff", "git_diff_target"].map(|k| s.get(k).cloned());
         let before = font(&v.settings);
+        let before_compared = compared(&v.settings);
         v.settings.set_layers(layers);
         let measure =
             (font(&v.settings) != before).then(|| self.platform.measure(&self.views[&view].settings));
+        let other = compared(&self.view(view).settings) != before_compared;
         let (v, b) = self.both(view);
         if measure.is_some() {
             v.relayout(&b.rope, measure);
         }
+        if other {
+            self.compare_again(view);
+        }
+        let (v, b) = self.both(view);
         v.settings_changed(&b.rope);
         self.redraw = true;
         self.emit(Event::SettingsChanged(Some(view)));
@@ -407,6 +414,9 @@ impl App {
             let measure = self.platform.measure(&self.view(view).settings);
             let (v, b) = self.both(view);
             v.relayout(&b.rope, Some(measure));
+        }
+        if matches!(key, "mini_diff" | "git_diff_target") {
+            self.compare_again(view);
         }
         let (v, b) = self.both(view);
         v.settings_changed(&b.rope);

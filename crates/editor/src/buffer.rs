@@ -151,8 +151,10 @@ pub struct Buffer {
     /// Settings that come from the syntax and the project.
     pub settings: Arc<Map>,
     pub change_count: u64,
-    /// Text to compare with for the modification marks in the gutter.
-    pub reference: Option<Rope>,
+    reference: Reference,
+    pub git: crate::git::State,
+    /// For the text that was compared with last.
+    pub(crate) old_highlighter: Option<(u64, Highlighter)>,
     revision: u64,
     next_revision: u64,
     saved: u64,
@@ -163,6 +165,24 @@ pub struct Buffer {
     group: Option<Group>,
     /// Typing goes into the same step until this is cleared.
     mergeable: bool,
+}
+
+/// Texts to compare with, the most wanted first.
+#[derive(Default)]
+pub struct Reference {
+    /// By a plugin.
+    pub given: Option<Rope>,
+    pub git: Option<Rope>,
+    /// What the file has.
+    pub file: Option<Rope>,
+    /// Another number for every change.
+    pub count: u64,
+}
+
+impl Reference {
+    pub fn text(&self) -> Option<&Rope> {
+        self.given.as_ref().or(self.git.as_ref()).or(self.file.as_ref())
+    }
 }
 
 impl Drop for Buffer {
@@ -192,7 +212,9 @@ impl Buffer {
             changes: vec![],
             settings: Arc::default(),
             change_count: 0,
-            reference: None,
+            reference: Reference::default(),
+            git: Default::default(),
+            old_highlighter: None,
             revision: 0,
             next_revision: 1,
             saved: 0,
@@ -202,6 +224,15 @@ impl Buffer {
             group: None,
             mergeable: false,
         }
+    }
+
+    pub fn reference(&self) -> &Reference {
+        &self.reference
+    }
+
+    pub fn set_reference(&mut self, change: impl FnOnce(&mut Reference)) {
+        change(&mut self.reference);
+        self.reference.count += 1;
     }
 
     pub fn syntax(&self) -> &str {

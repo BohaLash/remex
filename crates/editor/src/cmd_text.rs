@@ -206,6 +206,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         }
         "next_modification" => crate::cmd_diff::go(app, v, true),
         "prev_modification" => crate::cmd_diff::go(app, v, false),
+        "toggle_inline_diff" => crate::cmd_diff::toggle(app, v, args),
         "revert_hunk" | "revert_modification" => crate::cmd_diff::revert(app, v),
         "drag_select" => app.drag_select = Some((v, args.clone())),
         "toggle_overwrite" => app.view_mut(v).overwrite ^= true,

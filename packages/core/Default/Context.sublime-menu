@@ -1,4 +1,7 @@
 [
+	{ "caption": "Show Diff Hunk", "command": "toggle_inline_diff" },
+	{ "caption": "Revert Diff Hunk", "command": "revert_hunk" },
+	{ "caption": "-", "id": "diff" },
 	{ "caption": "Cut", "command": "cut" },
 	{ "caption": "Copy", "command": "copy" },
 	{ "caption": "Paste", "command": "paste" },

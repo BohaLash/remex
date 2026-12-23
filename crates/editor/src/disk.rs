@@ -44,7 +44,8 @@ impl App {
             out.extend(w.project_file.as_ref().and_then(|p| p.parent()).map(Path::to_owned));
         }
         let files = self.buffers.values().filter_map(|b| b.file.as_ref()?.parent().map(Path::to_owned));
-        let files: Vec<PathBuf> = files.collect();
+        let git = self.buffers.values().filter_map(|b| b.git.dir().map(Path::to_owned));
+        let files: BTreeSet<PathBuf> = files.chain(git).collect();
         for dir in files {
             if !out.iter().any(|d| dir.starts_with(d)) {
                 out.insert(dir);
@@ -74,6 +75,7 @@ impl App {
                 self.check_file(v);
             }
         }
+        self.git_changed(paths);
         let packages = [self.prefs.paths.packages(), self.prefs.paths.installed()];
         for p in paths.iter().filter(|p| packages.iter().any(|d| p.starts_with(d))) {
             let now = Stamp::read(p).ok();

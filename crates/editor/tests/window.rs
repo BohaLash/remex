@@ -47,6 +47,106 @@ fn modifications_can_be_reverted() {
 }
 
 #[test]
+fn changes_are_shown_with_their_old_lines() {
+    let mut t = Test::new("inline-diff");
+    let path = t.file("a.txt", "first\nlet a = one;\nsame\nb\nc\nd\n");
+    let v = t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    t.app.edit(v, &[(0..6, b"".to_vec()), (14..17, b"two".to_vec()), (24..28, b"".to_vec())]);
+    assert_eq!(t.app.text(v), "let a = two;\nsame\nd\n");
+    let height = |t: &Test| t.app.view(v).content_height();
+    let plain = height(&t);
+    t.keys("primary+k primary+forward_slash");
+    // The hunk at the cursor has two lines from before.
+    let parts = |t: &Test| {
+        let one = |s: &cmd_diff::Shown| (s.hunk.clone(), s.parts.clone(), t.app.view(v).change_top(s));
+        t.app.view(v).changes().iter().map(one).collect::<Vec<_>>()
+    };
+    let shown = parts(&t);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!((shown[0].0.old.clone(), shown[0].0.new.clone()), (0..2, 0..1));
+    let line = 20.0;
+    assert_eq!((height(&t), shown[0].2), (plain + 2.0 * line, Some(line)));
+    let old = &t.app.view(v).changes()[0].old;
+    let words: Vec<_> = shown[0].1.0.iter().map(|r| old.text(r.clone())).collect();
+    assert_eq!((words, &shown[0].1.1[..]), (vec!["first".to_owned(), "one".to_owned()], &[8..11][..]));
+    // Changes follow what is typed, also of another place.
+    t.run("select_all", "");
+    t.run("toggle_inline_diff", "");
+    assert_eq!((parts(&t).len(), height(&t)), (2, plain + 4.0 * line));
+    t.app.edit(v, &[(0..0, b"new\n".to_vec())]);
+    cmd_diff::refresh(&mut t.app, v);
+    assert_eq!(parts(&t)[1].2, Some(5.0 * line));
+    // All are shown, so all are hidden.
+    t.run("toggle_inline_diff", "");
+    assert_eq!((parts(&t).len(), height(&t)), (0, plain + line));
+    // Lines missing at the top are above the first one.
+    t.run("revert", "");
+    t.settle();
+    t.app.select(v, vec![Region::caret(0)]);
+    t.keys("ctrl+shift+k");
+    t.run("toggle_inline_diff", r#"{"prefer_hide": true}"#);
+    assert_eq!(parts(&t)[0].2, Some(0.0));
+    assert_eq!(t.app.view(v).row_top(0), line);
+    t.run("undo", "");
+    cmd_diff::refresh(&mut t.app, v);
+    assert_eq!((parts(&t).len(), t.app.view(v).row_top(0)), (0, 0.0));
+}
+
+fn git(folder: &std::path::Path, args: &[&str]) {
+    let command = std::process::Command::new("git")
+        .current_dir(folder)
+        .args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"])
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .output();
+    assert!(command.unwrap().status.success(), "{args:?}");
+}
+
+#[test]
+fn changes_since_git_got_a_file() {
+    let mut t = Test::new("diff-git");
+    let path = t.file("work/in/a.txt", "a\nb\nc\n");
+    let root = path.ancestors().nth(2).unwrap().to_owned();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "one"]);
+    std::fs::write(&path, "a\nB\nc\n").unwrap();
+    let v = t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    let count = |n: usize| move |app: &mut remex_editor::App| cmd_diff::hunks(app, v).len() == n;
+    assert!(t.until(count(1)), "the file has a change that is not committed");
+    // Saving does not make it part of Git.
+    t.type_("X");
+    t.run("save", "");
+    assert_eq!(cmd_diff::hunks(&t.app, v)[0].new, 0..2);
+    // Another program adds it.
+    git(&root, &["add", "."]);
+    t.app.files_changed(&[root.join(".git/index")]);
+    assert!(t.until(count(0)));
+    t.run("set_setting", r#"{"setting": "git_diff_target", "value": "head"}"#);
+    assert!(t.until(count(1)), "compared with the last commit");
+    git(&root, &["commit", "-qm", "two"]);
+    t.app.files_changed(&[root.join(".git/HEAD")]);
+    assert!(t.until(count(0)));
+    // Files that Git does not know are compared with what was saved.
+    let new = t.file("work/in/new.txt", "x\n");
+    let v = t.app.open_file(t.w, &new, OpenFlags::default()).unwrap();
+    t.type_("y");
+    t.settle();
+    assert_eq!(cmd_diff::hunks(&t.app, v).len(), 1);
+    t.run("set_setting", r#"{"setting": "mini_diff", "value": "auto"}"#);
+    assert_eq!(cmd_diff::hunks(&t.app, v).len(), 0, "only files of Git");
+    // A second working copy keeps its data elsewhere.
+    git(&root, &["worktree", "add", "-q", "../other"]);
+    let there = root.with_file_name("other").join("in/a.txt");
+    std::fs::write(&there, "XB\n").unwrap();
+    let v = t.app.open_file(t.w, &there, OpenFlags::default()).unwrap();
+    assert!(t.until(|app| cmd_diff::hunks(app, v).len() == 1));
+    t.run("select_all", "");
+    t.run("revert_hunk", "");
+    assert_eq!(t.app.text(v), "Xa\nB\nc\n");
+}
+
+#[test]
 fn finds_and_replaces() {
     let mut t = Test::new("find");
     let v = t.open("", "|one two one two\nOne\n");

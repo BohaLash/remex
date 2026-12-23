@@ -71,6 +71,12 @@ fn load(path: &Path, fallback: Encoding, force: Option<Encoding>, huge_from: u64
     }
     let bytes = std::fs::read(path)?;
     let encoding = force.unwrap_or_else(|| Encoding::detect(&bytes, fallback));
+    let (rope, ending) = rope_of(bytes, encoding);
+    Ok(Loaded { rope, encoding, ending, stamp, huge: None })
+}
+
+/// The text of a file, and the line endings that it has there.
+pub(crate) fn rope_of(bytes: Vec<u8>, encoding: Encoding) -> (Rope, Option<LineEnding>) {
     let text = encoding.decode(bytes);
     let ending = LineEnding::detect(&text);
     let text = if ending == Some(LineEnding::Unix) && memchr::memchr(b'\r', &text).is_none() {
@@ -78,7 +84,7 @@ fn load(path: &Path, fallback: Encoding, force: Option<Encoding>, huge_from: u64
     } else {
         encoding::normalize_newlines(text)
     };
-    Ok(Loaded { rope: Rope::from_vec(text), encoding, ending, stamp, huge: None })
+    (Rope::from_vec(text), ending)
 }
 
 impl App {
@@ -301,7 +307,9 @@ impl App {
         b.stamp = loaded.stamp;
         b.huge = loaded.huge.map(|source| Huge { source, index: HashMap::new(), cancel: Arc::default() });
         b.load(loaded.rope);
-        b.reference = b.huge.is_none().then(|| b.rope.clone());
+        let text = b.huge.is_none().then(|| b.rope.clone());
+        b.set_reference(|r| r.file = text);
+        b.git.forget();
         let (id, is_huge) = (b.id, b.huge.is_some());
         // Before the layout: only prose wraps, which takes longer.
         self.detect_syntax(view);
@@ -319,6 +327,7 @@ impl App {
             self.refresh_settings(view);
         }
         self.detect_indentation(view, false);
+        self.check_git(view);
         self.emit(Event::Load(view));
         self.redraw = true;
     }
@@ -508,8 +517,10 @@ impl App {
         b.stamp = Stamp::read(path).ok();
         b.mark_saved_at(revision);
         if b.huge.is_none() {
-            b.reference = Some(b.rope.clone());
+            let text = b.rope.clone();
+            b.set_reference(|r| r.file = Some(text));
         }
+        self.check_git(view);
         let window = self.window_of(view);
         self.status(window, &format!("Saved {}", path.display()));
         self.file_written(path);
@@ -670,6 +681,7 @@ impl App {
 
     /// Looks whether the file was changed by another program.
     pub fn check_file(&mut self, view: ViewId) {
+        self.check_git(view);
         let b = self.buffer(view);
         if b.saving.is_some() {
             return;
@@ -742,7 +754,8 @@ impl App {
         buffer.end(&selection);
         buffer.stamp = new.stamp;
         buffer.mark_saved();
-        buffer.reference = Some(buffer.rope.clone());
+        let text = buffer.rope.clone();
+        buffer.set_reference(|r| r.file = Some(text));
         self.redraw = true;
     }
 

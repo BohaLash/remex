@@ -289,6 +289,8 @@ impl Host {
             .env_remove("PYTHONHOME")
             .env("PYTHONNOUSERSITE", "1")
             .env("PYTHONUTF8", "1")
+            // Fewer free pages, on macOS.
+            .env("MallocSpaceEfficient", "1")
             .env("PYTHONPYCACHEPREFIX", folder.join("cache"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

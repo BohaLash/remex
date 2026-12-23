@@ -75,7 +75,7 @@ pub fn detach() -> bool {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut c = Command::new(exe);
-    c.args(std::env::args_os().skip(1)).arg("--foreground");
+    c.args(std::env::args_os().skip(1)).arg("--foreground").env(crate::SAVE_MEMORY, "1");
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     c.spawn().is_ok()
 }

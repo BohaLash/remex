@@ -14,6 +14,8 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+	<key>LSEnvironment</key>
+	<dict><key>MallocSpaceEfficient</key><string>1</string></dict>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>

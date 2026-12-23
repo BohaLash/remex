@@ -18,7 +18,19 @@ fn bundle() -> Bundle {
     Bundle { packages, syntaxes: index.items().iter().filter_map(SyntaxInfo::from_value).collect() }
 }
 
+/// Makes the memory manager of macOS keep fewer free pages: 6 MB less for a
+/// small file. It reads this before the program runs, so that it has to be in
+/// the environment already. `Info.plist` has it too.
+#[cfg(unix)]
+const SAVE_MEMORY: &str = "MallocSpaceEfficient";
+
 fn main() -> ExitCode {
+    // Not for the programs that the editor starts.
+    // Safety: there is only this thread yet.
+    #[cfg(unix)]
+    unsafe {
+        std::env::remove_var(SAVE_MEMORY);
+    }
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(a) => a,
         Err(text) => {

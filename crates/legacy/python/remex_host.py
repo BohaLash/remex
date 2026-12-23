@@ -23,6 +23,9 @@ import traceback
 import zipfile
 from collections import deque
 
+# Only for this process, see `lib.rs`.
+os.environ.pop("MallocSpaceEfficient", None)
+
 
 class Loop:
     """Does what others put into its queue, now or after a while."""

@@ -394,3 +394,49 @@ fn misspelled_words_are_found() {
     assert_eq!(line(&mut t, v, 2), ["zzstring"]);
     assert!(spell::in_lines(&mut t.app, v, 0..1).is_empty());
 }
+
+#[test]
+fn indenting_like_sublime_text() {
+    let mut t = Test::new("shift");
+    let v = t.open("", "|\t\tabc");
+    for (before, command, after) in [
+        ("|\t\tabc", "unindent", "|\tabc"),
+        ("\t|\t  abc", "unindent", "|\t  abc"),
+        ("  |    abc", "unindent", "|  abc"),
+        ("|  abc", "indent", "\t|  abc"),
+        ("«abc»", "indent", "«\tabc»"),
+        ("«\tabc»", "unindent", "«abc»"),
+        ("«fizz» bu|zz", "upper_case", "«FIZZ» BU|ZZ"),
+    ] {
+        t.set(v, before);
+        t.run(command, "");
+        t.expect(after);
+    }
+}
+
+#[test]
+fn wrapping_keeps_lists_and_code_apart() {
+    let mut t = Test::new("wrapping");
+    let v = t.open("Python", "x = 1\n\n    # aaa| bbb\n    # ccc ddd\n    f()\n");
+    t.run("wrap_lines", r#"{"width": 80}"#);
+    t.expect("x = 1\n\n    # aaa| bbb ccc ddd\n    f()\n");
+    t.run("wrap_lines", r#"{"width": 14}"#);
+    t.expect("x = 1\n\n    # aaa| bbb\n    # ccc ddd\n    f()\n");
+    t.set(v, "  - one two three| four\n    five\n* six\n");
+    t.run("wrap_lines", r#"{"width": 14}"#);
+    t.expect("  - one two\n    three| four\n    five\n* six\n");
+}
+
+#[test]
+fn searches_find_the_last_empty_line() {
+    use remex_editor::find::{FindFlags, Finder};
+    let find = |pattern: &str, text: &str| {
+        let f = Finder::new(pattern, FindFlags { regex: true, ..Default::default() }).unwrap();
+        let rope = remex_text::Rope::from(text);
+        f.all(&rope, 0..rope.len(), 100).into_iter().map(|r| (r.start, r.end)).collect::<Vec<_>>()
+    };
+    assert_eq!(find("^$", "fizz\n\nbuzz\n"), [(5, 5), (11, 11)]);
+    assert_eq!(find("^", "a\n"), [(0, 0), (2, 2)]);
+    assert_eq!(find("a?$", "a\n"), [(0, 1), (2, 2)]);
+    assert_eq!(find("$", "a"), [(1, 1)]);
+}

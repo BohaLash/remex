@@ -947,3 +947,60 @@ fn plugins_for_python_2_are_translated() {
     l.run("packed", "null");
     l.until("it runs", |l| l.said("said no 1 6 x 8 True %20"));
 }
+
+/// Rules of Sublime Text that plugins such as NeoVintageous rely on. All
+/// values here were read from Sublime Text itself.
+#[test]
+fn answers_like_sublime_text() {
+    let code = r#"
+import sublime, sublime_plugin
+from sublime import Region
+
+heard = []
+
+class Every(sublime_plugin.EventListener):
+    def on_text_command(self, view, name, args):
+        heard.append(name)
+
+class SwapCommand(sublime_plugin.TextCommand):
+    def run(self, edit, a, b, text):
+        self.view.replace(edit, Region(a, b), text)
+
+class AskCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        v = self.view
+        def swapped(sel, text):
+            v.run_command("select_all"); v.run_command("insert", {"characters": "0123456789"})
+            v.sel().clear(); v.sel().add(Region(*sel)); v.run_command("swap", {"a": 3, "b": 6, "text": text})
+            return [(r.a, r.b) for r in v.sel()]
+        print("swapped", [swapped(s, "abcde")[0] for s in ((3, 3), (4, 4), (3, 6), (6, 3), (3, 7), (2, 4))])
+        print("shorter", [swapped(s, "a")[0] for s in ((3, 3), (4, 4), (6, 6), (3, 7))])
+        v.run_command("select_all"); v.run_command("insert", {"characters": "ab cd."})
+        print("class", [int(v.classify(i)) for i in (0, 6)])
+        print("wider", [tuple(v.expand_by_class(Region(*r), 3)) for r in ((0, 2), (3, 4), (2, 3))])
+        print("selector", v.match_selector(0, "text.(html|xml)"), v.meta_info("shellVariables", 0))
+        v.add_regions("k", [Region(4, 5), Region(3, 2), Region(0, 1), Region(0, 2)])
+        print("regions", [(r.a, r.b) for r in v.get_regions("k")])
+        print("lines", [tuple(r) for r in v.find_all("^$")])
+        del heard[:]
+        v.run_command("move", {"by": "characters", "forward": True})
+        quiet = list(heard)
+        v.window().run_command("move", {"by": "characters", "forward": True})
+        print("heard", quiet, heard)
+"#;
+    let Some(mut l) = with("py-answers", code) else { return };
+    l.t.open("", "|");
+    l.run("ask", "null");
+    for line in [
+        "swapped [(5, 5), (6, 6), (3, 8), (3, 8), (5, 9), (2, 6)]",
+        "shorter [(3, 3), (3, 3), (4, 4), (3, 5)]",
+        "class [89, 2184]",
+        "wider [(0, 3), (2, 5), (0, 5)]",
+        "selector True []",
+        "regions [(0, 2), (3, 2), (4, 5)]",
+        "lines []",
+        "heard [] ['move']",
+    ] {
+        assert!(l.said(line), "{line}: {:?}", l.t.app.console);
+    }
+}

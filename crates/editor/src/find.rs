@@ -64,6 +64,7 @@ impl Finder {
         };
         let (mut scratch, mut caps) = (Scratch::default(), Captures::default());
         let mut start = range.start;
+        let mut last: Option<Range<usize>> = None;
         while start <= range.end {
             // The window starts at a line start so that anchors work.
             let base = rope.line_start(start);
@@ -78,14 +79,22 @@ impl Finder {
                     return;
                 }
                 at = if caps.end() > caps.start() { caps.end() } else { next_char(&text, caps.end()) };
+                // Nothing is no match of its own directly behind another match.
+                if found.is_empty() && last.as_ref().is_some_and(|l| l.end == found.start) {
+                    continue;
+                }
+                last = Some(found.clone());
                 if found.end <= range.end.max(found.start) && !emit(found) {
                     return;
                 }
             }
-            if end >= rope.len() {
-                return;
-            }
             start = end + 1;
+        }
+        // Lines also begin behind the last line break.
+        let end = rope.len();
+        let is_new = range.end == end && last.is_none_or(|l| l.end < end);
+        if is_new && rope.char_before(end) == Some('\n') && re.find_at(b"", 0, &mut scratch, &mut caps) {
+            emit(end..end);
         }
     }
 

@@ -86,6 +86,10 @@ impl Parser<'_> {
             let (word, rest) = self.rest.split_at(end.unwrap_or(self.rest.len()));
             path.push(word.trim_end_matches('.').to_owned());
             self.rest = rest;
+            // Sublime Text ends at such a bracket, so `text.(html|xml)` is `text`.
+            if rest.starts_with('(') {
+                self.rest = "";
+            }
         }
         Expr::Path(path)
     }

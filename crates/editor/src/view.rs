@@ -196,10 +196,11 @@ impl View {
             0 => self.size.0,
             n => n as f32 * self.measure.em(),
         };
+        let least = if self.options.wrap_width == 0 { 10.0 } else { 1.0 };
         LayoutOptions {
             tab_size: self.options.tab_size,
             wrap: if wraps && rope.len() <= MAX_WRAPPED {
-                width.max(self.measure.em() * 10.0)
+                width.max(self.measure.em() * least)
             } else {
                 f32::INFINITY
             },

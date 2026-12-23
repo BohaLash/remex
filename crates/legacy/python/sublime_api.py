@@ -13,11 +13,22 @@ def plain(x):
     return [plain(y) for y in x] if isinstance(x, list) else x
 
 
+def method(cls, f):
+    return lambda me, *args: plain(f(cls(me), *args))
+
+
+# As they are now: plugins may replace those of the classes, and call these.
+METHODS = {
+    kind + "_" + name: method(cls, f)
+    for kind, cls in CLASSES.items()
+    for name, f in ((name, getattr(cls, name)) for name in dir(cls) if not name.startswith("__"))
+    if callable(f)
+}
+
+
 def __getattr__(name):
-    for kind, cls in CLASSES.items():
-        method = name[len(kind) + 1 :]
-        if name.startswith(kind + "_") and callable(getattr(cls, method, None)):
-            return lambda me, *args: plain(getattr(cls(me), method)(*args))
+    if name in METHODS:
+        return METHODS[name]
     f = None if name.startswith("_") else getattr(sublime, name, None)
     if not callable(f):
         raise AttributeError(name)

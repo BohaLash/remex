@@ -196,48 +196,61 @@ pub fn after_insert(app: &mut App, v: ViewId, text: &str) {
 pub fn shift(app: &mut App, v: ViewId, right: bool) {
     let rope = app.rope(v);
     let o = app.view(v).options.clone();
-    let lines = selected_lines(&rope, &app.view(v).selection);
+    let before = app.view(v).selection.clone();
+    let lines = selected_lines(&rope, &before);
     let many = lines.len() > 1;
     let mut changes: Changes = Vec::new();
     for start in lines {
         let first = m::first_non_blank(&rope, start);
         if right {
-            if many && first == rope.line_end(start) {
-                continue;
+            if !(many && first == rope.line_end(start)) {
+                changes.push((start..start, m::indent_text(o.tab_size, &o).into_bytes()));
             }
-            let columns = m::indent_columns(&rope.text(start..first), o.tab_size);
-            let step = o.tab_size - columns % o.tab_size;
-            changes.push((
-                first..first,
-                m::indent_text(if o.spaces { step } else { o.tab_size }, &o).into_bytes(),
-            ));
         } else if first > start {
-            let text = rope.text(start..first);
-            let columns = m::indent_columns(&text, o.tab_size);
-            let want = (columns - 1) / o.tab_size * o.tab_size;
-            changes.push((start..first, m::indent_text(want, &o).into_bytes()));
+            // One tab, or as many spaces.
+            let blank = rope.text(start..first);
+            let spaces = blank.bytes().take(o.tab_size).take_while(|b| *b == b' ').count();
+            changes.push((start..start + if blank.starts_with('\t') { 1 } else { spaces }, vec![]));
         }
     }
-    app.edit(v, &changes);
+    let batch = app.edit(v, &changes);
+    // Selections from the start of a line still have all of it.
+    app.set_selection(
+        v,
+        before.map(|r| match r.is_empty() {
+            true => batch.map_region(r),
+            false => r.with_range(batch.map(r.begin(), false)..batch.map(r.end(), true)),
+        }),
+    );
 }
 
 pub fn reindent(app: &mut App, v: ViewId, _single: bool) {
     let o = app.view(v).options.clone();
     let mut rope = app.rope(v);
     let s = app.view(v).selection.clone();
-    let whole = !s.has_text() && s.len() == 1 && rope.line_range(rope.byte_to_line(s.first().b)).is_empty();
     let count = selected_lines(&rope, &s).len();
     for n in 0..count {
         // Each line depends on the result for those before.
         let Some(&start) = selected_lines(&rope, &app.view(v).selection.clone()).get(n) else { break };
         let first = m::first_non_blank(&rope, start);
-        if first == rope.line_end(start) && !whole {
+        // Blank lines get their indentation only for a caret.
+        if first == rope.line_end(start) && s.has_text() {
+            continue;
+        }
+        if first == rope.line_end(start) && previous_line(&rope, start).is_none() && start == 0 {
             continue;
         }
         let i = Indenter::at(app, v, start);
-        let want = m::indent_text(i.expected(app, &rope, start, o.tab_size), &o).into_bytes();
+        let columns = i.expected(app, &rope, start, o.tab_size);
+        // As deep as the line before means with the same characters.
+        let same = previous_line(&rope, start)
+            .map(|l| rope.text(l.start..m::first_non_blank(&rope, l.start)))
+            .filter(|t| m::indent_columns(t, o.tab_size) == columns);
+        let want = same.unwrap_or_else(|| m::indent_text(columns, &o)).into_bytes();
         if want != rope.bytes(start..first) {
-            app.edit(v, &[(start..first, want)]);
+            let before = app.view(v).selection.clone();
+            let batch = app.edit(v, &[(start..first, want)]);
+            app.set_selection(v, before.map(|r| batch.map_replaced(r)));
             rope = app.rope(v);
         }
     }
@@ -431,11 +444,8 @@ fn rewrite_lines(app: &mut App, v: ViewId, f: impl Fn(&mut Vec<String>)) {
         changes.push((b, (lines.join("\n") + end).into_bytes()));
     }
     let batch = app.edit(v, &changes);
-    if s.has_text() && !batch.is_empty() {
+    if !batch.is_empty() {
         app.select(v, batch.edits.iter().map(|e| Region::new(e.new_start, e.new_end)).collect());
-    } else {
-        let len = app.buffer(v).rope.len();
-        app.set_selection(v, s.map(|r| Region::new(r.a.min(len), r.b.min(len))));
     }
 }
 
@@ -495,7 +505,52 @@ pub fn permute_selection(app: &mut App, v: ViewId, f: impl Fn(&mut Vec<String>))
     app.select(v, batch.edits.iter().map(|e| Region::new(e.new_start, e.new_end)).collect());
 }
 
-/// Breaks long lines and joins short ones, paragraph by paragraph.
+/// These begin a new item of a list at the start of a line, even many of them.
+const MARKS: &str = "#*-+>:./;%•@\"'&!_,?\\";
+
+/// A line of a paragraph: where its words begin, after blanks and the marker
+/// of a comment, and whether it has such a marker.
+struct WrapLine {
+    range: Range<usize>,
+    body: usize,
+    comment: bool,
+}
+
+/// The part of a line that marks an item of a list, with the blanks behind it.
+fn list_mark(body: &str) -> usize {
+    let mark = body.len() - body.trim_start_matches(|c| MARKS.contains(c)).len();
+    let rest = &body[mark..];
+    if mark == 0 { 0 } else { mark + rest.len() - rest.trim_start().len() }
+}
+
+/// Splits the lines around a position into paragraphs. Comments, code and the
+/// items of lists are apart.
+fn paragraphs(app: &mut App, v: ViewId, at: usize) -> Vec<Vec<WrapLine>> {
+    let rope = app.rope(v);
+    let all = m::paragraph(&rope, at);
+    let scopes = app.buffer_mut(v).scope_at(m::first_non_blank(&rope, all.start));
+    let markers = app.prefs.metadata.comments(scopes).line;
+    let mut out: Vec<Vec<WrapLine>> = Vec::new();
+    let mut start = all.start;
+    for line in rope.text(all).split('\n') {
+        let blank = line.len() - line.trim_start().len();
+        let marker =
+            markers.iter().map(|m| m.0.trim_end()).find(|m| line[blank..].starts_with(m)).unwrap_or("");
+        let after = &line[blank + marker.len()..];
+        let body = line.len() - after.trim_start().len();
+        let new =
+            WrapLine { range: start..start + line.len(), body: start + body, comment: !marker.is_empty() };
+        start += line.len() + 1;
+        match out.last_mut() {
+            Some(p) if p[0].comment == new.comment && list_mark(&line[body..]) == 0 => p.push(new),
+            _ => out.push(vec![new]),
+        }
+    }
+    out
+}
+
+/// Fills the lines of the selected paragraphs up to some width. Only the space
+/// between words changes, so cursors stay at theirs.
 pub fn wrap(app: &mut App, v: ViewId, width: Option<i64>) {
     let view = app.view(v);
     let ruler = view.settings.get("rulers").and_then(|r| r.items().first()?.as_i64());
@@ -503,68 +558,57 @@ pub fn wrap(app: &mut App, v: ViewId, width: Option<i64>) {
     let width = width.filter(|w| *w > 0).or(fixed).or(ruler).unwrap_or(78) as usize;
     let tab = view.options.tab_size;
     let rope = app.rope(v);
-    let s = app.view(v).selection.clone();
-    let mut changes: Changes = Vec::new();
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    for r in s.iter() {
+    let mut wanted: Vec<Vec<WrapLine>> = Vec::new();
+    for r in app.view(v).selection.to_vec() {
         let mut at = r.begin();
         loop {
-            let p = m::paragraph(&rope, at);
-            if ranges.last() != Some(&p) {
-                ranges.push(p.clone());
+            for p in paragraphs(app, v, at) {
+                let (start, end) = (p[0].range.start, p[p.len() - 1].range.end);
+                let is_new = wanted.last().is_none_or(|w| w[0].range.start < start);
+                if is_new && start < r.end().max(r.begin() + 1) && r.begin() <= end {
+                    wanted.push(p);
+                }
             }
-            at = p.end + 1;
+            at = m::paragraph(&rope, at).end + 1;
             if at >= r.end() || at >= rope.len() {
                 break;
             }
         }
     }
-    for p in ranges {
-        let text = rope.text(p.clone());
-        if text.trim().is_empty() {
-            continue;
-        }
-        let scopes = app.buffer_mut(v).scope_at(m::first_non_blank(&rope, p.start));
-        let markers = app.prefs.metadata.comments(scopes).line;
-        let prefix_of = |line: &str| {
-            let blank = line.len() - line.trim_start().len();
-            let body = &line[blank..];
-            let marker = markers.iter().map(|m| m.0.trim_end()).find(|m| body.starts_with(m)).unwrap_or("");
-            let after = &body[marker.len()..];
-            let spaces = after.len() - after.trim_start().len();
-            line[..blank + marker.len() + if marker.is_empty() { 0 } else { spaces }].to_owned()
-        };
-        let lines: Vec<&str> = text.split('\n').collect();
-        let first = prefix_of(lines[0]);
-        let rest = lines.get(1).map_or_else(|| first.clone(), |l| prefix_of(l));
-        let words = lines.iter().enumerate().flat_map(|(i, l)| {
-            let p = if i == 0 { first.len() } else { prefix_of(l).len() };
-            l[p.min(l.len())..].split_whitespace()
-        });
-        let columns = |s: &str| s.chars().fold(0, |n, c| if c == '\t' { n + tab - n % tab } else { n + 1 });
-        let (mut out, mut line, mut empty) = (String::new(), first.clone(), true);
-        for w in words {
-            if !empty && columns(&line) + 1 + w.chars().count() > width {
-                out.push_str(&line);
-                out.push('\n');
-                line.clone_from(&rest);
-                empty = true;
+    let columns =
+        |s: &str, from: usize| s.chars().fold(from, |n, c| if c == '\t' { n + tab - n % tab } else { n + 1 });
+    let mut changes: Changes = Vec::new();
+    for p in wanted {
+        let prefix = rope.text(p[0].range.start..p[0].body);
+        let hang = list_mark(&rope.text(p[0].body..p[0].range.end));
+        let hang = rope.text(p[0].body..p[0].body + hang).chars().count();
+        let next = prefix.clone() + &" ".repeat(hang);
+        let mut column = columns(&prefix, 0);
+        let mut last: Option<usize> = None;
+        for line in &p {
+            let text = rope.text(line.body..line.range.end);
+            for word in text.split_whitespace() {
+                let start = line.body + (word.as_ptr() as usize - text.as_ptr() as usize);
+                let len = word.chars().count();
+                if let Some(end) = last {
+                    let fits = column + 1 + len <= width;
+                    let gap = if fits { " ".to_owned() } else { format!("\n{next}") };
+                    column = if fits { column + 1 } else { columns(&next, 0) };
+                    if rope.text(end..start) != gap {
+                        changes.push((end..start, gap.into_bytes()));
+                    }
+                }
+                column += len;
+                last = Some(start + word.len());
             }
-            if !empty {
-                line.push(' ');
-            }
-            line.push_str(w);
-            empty = false;
-        }
-        out.push_str(&line);
-        if changes.last().is_none_or(|c| c.0.end <= p.start) {
-            changes.push((p, out.into_bytes()));
         }
     }
+    let before = app.view(v).selection.clone();
     let batch = app.edit(v, &changes);
-    if !batch.is_empty() {
-        app.select(v, batch.edits.iter().map(|e| Region::caret(e.new_end)).collect());
-    }
+    app.set_selection(
+        v,
+        before.map(|r| r.with_range(batch.map(r.begin(), false)..batch.map(r.end(), false))),
+    );
 }
 
 pub fn convert_tabs(app: &mut App, v: ViewId, expand: bool, set: bool) {

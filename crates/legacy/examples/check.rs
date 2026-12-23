@@ -268,8 +268,8 @@ fn follow(app: App, w: WindowId, home: &Path, steps: &str) {
 }
 
 fn show(t: &mut common::Test) {
-    println!("--- {}", t.shown());
     let Some(v) = t.app.focused_view() else { return };
+    println!("--- {}", t.shown());
     for (key, r) in &t.app.view(v).regions {
         println!("regions {key}: {:?} {}", r.regions.iter().map(|r| (r.a, r.b)).collect::<Vec<_>>(), r.scope);
     }

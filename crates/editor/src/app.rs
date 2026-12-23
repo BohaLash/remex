@@ -642,6 +642,36 @@ impl App {
         name: &str,
         args: &Value,
     ) -> bool {
+        let post = self.depth == 0;
+        self.run_with(window, view, name, args, true, post)
+    }
+
+    /// Runs a command that a plugin gave to a window. Listeners hear of it.
+    pub fn run_for_plugin(&mut self, window: WindowId, name: &str, args: &Value) -> bool {
+        self.run_with(Some(window), None, name, args, true, true)
+    }
+
+    /// Runs a command that a plugin gave to a view. As in Sublime Text no
+    /// listener hears of it, so that plugins can use what they listen to.
+    pub fn run_quietly(
+        &mut self,
+        window: Option<WindowId>,
+        view: Option<ViewId>,
+        name: &str,
+        args: &Value,
+    ) -> bool {
+        self.run_with(window, view, name, args, false, false)
+    }
+
+    fn run_with(
+        &mut self,
+        window: Option<WindowId>,
+        view: Option<ViewId>,
+        name: &str,
+        args: &Value,
+        rewrite: bool,
+        post: bool,
+    ) -> bool {
         if self.depth > 24 {
             self.log(format!("command {name} is nested too deeply"));
             return false;
@@ -650,7 +680,7 @@ impl App {
         let view = view.or_else(|| self.window(window?)?.focused_view());
         let (mut name, mut args) = (name.to_owned(), args.clone());
         let text = view.filter(|v| !self.is_page(*v));
-        if let Some((n, a)) = self.plugins_rewrite(text, &name, &args) {
+        if rewrite && let Some((n, a)) = self.plugins_rewrite(text, &name, &args) {
             (name, args) = (n, a);
         }
         if self.macros.recording && self.depth == 1 && !name.contains("macro") {
@@ -665,7 +695,7 @@ impl App {
         }
         self.redraw = true;
         self.depth -= 1;
-        if done && self.depth == 0 {
+        if done && post {
             let view = view.filter(|v| !self.is_page(*v));
             self.emit(Event::PostCommand(view, name, args));
         }

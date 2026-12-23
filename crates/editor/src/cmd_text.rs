@@ -789,7 +789,7 @@ fn change_words(app: &mut App, v: ViewId, f: impl Fn(&str) -> String) {
             return Region::caret(r.b.min(batch.map(r.b, true)));
         }
         let e = batch.edits.iter().find(|e| e.start == r.begin());
-        e.map_or(*r, |e| r.with_range(e.new_start..e.new_end))
+        e.map_or(*r, |e| Region::new(e.new_start, e.new_end))
     });
     let s = Selection::new(regions.collect());
     app.set_selection(v, s);

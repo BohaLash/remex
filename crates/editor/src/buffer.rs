@@ -59,6 +59,26 @@ impl Batch {
         r.with_range(start..self.map(r.end(), false).max(start))
     }
 
+    /// The same for a plugin that replaced some text, as Sublime Text does it:
+    /// places in the text keep their distance to its end, and who had selected
+    /// exactly this text still has.
+    pub fn map_replaced(&self, r: &Region) -> Region {
+        let [e] = &self.edits[..] else { return self.map_region(r) };
+        let at = |p: usize| match p {
+            p if p < e.start => p,
+            p => (p + e.new_end).saturating_sub(e.old_end).max(e.new_start),
+        };
+        if r.is_empty() {
+            return Region::caret(at(r.b));
+        }
+        if r.range() == (e.start..e.old_end) {
+            return Region::new(e.new_start, e.new_end);
+        }
+        let start = at(r.begin());
+        let end = if r.end() == e.start { e.new_start } else { at(r.end()) };
+        r.with_range(start..end)
+    }
+
     pub fn inverse(&self) -> Batch {
         let mut shift = 0isize;
         let edits = self.edits.iter().map(|e| {

@@ -186,7 +186,7 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
         "new_window" => id_of_window(Some(app.new_window())),
         "run_command" => {
             let name = a.str(0)?.to_owned();
-            app.run_in(None, None, &name, a.get(1)).into()
+            app.run_quietly(None, None, &name, a.get(1)).into()
         }
         "log" => {
             app.log(a.text(0));
@@ -498,7 +498,7 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
         }
         "run_command" => {
             let name = a.str(0)?.to_owned();
-            app.run_in(Some(w), None, &name, a.get(1)).into()
+            app.run_for_plugin(w, &name, a.get(1)).into()
         }
         "folders" => list(&win.side_bar.folders, |f| path_value(&f.path)),
         "project_file_name" => win.project_file.as_deref().map(path_value).into(),
@@ -715,15 +715,29 @@ pub mod class {
 
 /// What a position is, as flags. Separators can be replaced.
 fn classify(rope: &Rope, at: usize, separators: &str) -> i64 {
-    // 0 is space, 1 punctuation, and 2 a word. Outside is punctuation.
-    let kind = |c: Option<char>, edge: i32| match c {
-        None => edge,
+    // 0 is space, 1 punctuation, and 2 a word. Outside is punctuation too, but
+    // space beside of any.
+    let kind = |c: Option<char>| match c {
+        None => 1,
         Some(c) if c.is_whitespace() => 0,
         Some(c) if separators.contains(c) => 1,
         Some(_) => 2,
     };
     let (before, after) = (rope.char_before(at), rope.char_at(at));
-    let (l, r) = (kind(before, 1), kind(after, 1));
+    let (mut l, mut r) = (kind(before), kind(after));
+    if before.is_none() && after.is_none() {
+        return class::LINE_START
+            | class::LINE_END
+            | class::EMPTY_LINE
+            | class::WORD_START_WITH_PUNCTUATION
+            | class::WORD_END_WITH_PUNCTUATION;
+    }
+    if before.is_none() && r == 1 {
+        l = 0;
+    }
+    if after.is_none() && l == 1 {
+        r = 0;
+    }
     let mut out = 0;
     let mut add = |on: bool, flag: i64| out |= if on { flag } else { 0 };
     add(l != 2 && r == 2, class::WORD_START);
@@ -738,8 +752,9 @@ fn classify(rope: &Rope, at: usize, separators: &str) -> i64 {
     let next_is_lower = || rope.char_at(rope.next_char(at)).is_some_and(char::is_lowercase);
     let hump = r == 2 && a.is_uppercase() && (l != 2 || !b.is_uppercase() || next_is_lower());
     let inside = l == 2 && r == 2;
-    add(hump || inside && b == '_' && a != '_', class::SUB_WORD_START);
-    add(hump || inside && a == '_' && b != '_', class::SUB_WORD_END);
+    let (begins, ends) = (before.is_none() && r == 2 && a != '_', after.is_none() && l == 2 && b != '_');
+    add(hump || begins || inside && b == '_' && a != '_', class::SUB_WORD_START);
+    add(hump || ends || inside && a == '_' && b != '_', class::SUB_WORD_END);
     let (open, close) = ("([{", ")]}");
     let (opens, closes) = (open.contains(b) || open.contains(a), close.contains(b) || close.contains(a));
     add(opens && !closes, class::OPENING_PARENTHESIS);
@@ -845,7 +860,11 @@ fn find_class(rope: &Rope, mut at: usize, forward: bool, classes: i64, separator
 /// Changes text as one step, or as part of the command that is running.
 fn change(app: &mut App, v: ViewId, changes: Vec<(Range<usize>, Vec<u8>)>) {
     let f = |app: &mut App| {
-        app.edit(v, &changes);
+        let before = app.view(v).selection.clone();
+        let batch = app.edit(v, &changes);
+        if !batch.is_empty() {
+            app.set_selection(v, before.map(|r| batch.map_replaced(r)));
+        }
         true
     };
     if app.buffer(v).is_in_step() {
@@ -1030,17 +1049,8 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             if a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64) {
                 return Ok(both(r.range()));
             }
-            let is = |at: usize| classify(&rope, at, &s) & classes != 0;
-            let start = if is(r.begin()) && !r.is_empty() {
-                r.begin()
-            } else {
-                find_class(&rope, r.begin(), false, classes, &s)
-            };
-            let end = if is(r.end()) && !r.is_empty() {
-                r.end()
-            } else {
-                find_class(&rope, r.end(), true, classes, &s)
-            };
+            let start = find_class(&rope, r.begin(), false, classes, &s);
+            let end = find_class(&rope, r.end(), true, classes, &s);
             both(start..end)
         }
         "rowcol" => {
@@ -1292,8 +1302,12 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let scopes = app.buffer_mut(v).scope_at(at(1));
             let key = a.str(0)?;
             let mut value = app.prefs.metadata.get(key, scopes).cloned().unwrap_or_default();
-            if let (Value::Array(vars), "shellVariables") = (&mut value, key) {
-                vars.sort_by(|a, b| a.str("name").cmp(&b.str("name")));
+            match (&mut value, key) {
+                (Value::Array(vars), "shellVariables") => {
+                    vars.sort_by(|a, b| a.str("name").cmp(&b.str("name")));
+                }
+                (Value::Null, "shellVariables") => value = Value::Array(vec![]),
+                _ => {}
             }
             value
         }
@@ -1337,8 +1351,13 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "settings" => Value::Object(Settings::flatten(&app.view(v).settings)),
         // Key, regions, scope, icon, flags, annotations.
         "add_regions" => {
+            let mut regions = regions(&rope, a.get(1))?;
+            // Annotations belong to regions by their order.
+            if a.get(5).items().is_empty() && !regions.is_empty() {
+                regions = crate::region::Selection::new(regions).to_vec();
+            }
             let set = RegionSet {
-                regions: regions(&rope, a.get(1))?,
+                regions,
                 scope: a.text(2).to_owned(),
                 icon: a.text(3).to_owned(),
                 flags: a.int(4, 0) as u32,
@@ -1478,7 +1497,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "is_auto_complete_visible" => app.completions.is_visible(v).into(),
         "run_command" => {
             let name = a.str(0)?.to_owned();
-            app.run_in(app.window_of(v), Some(v), &name, a.get(1)).into()
+            app.run_quietly(app.window_of(v), Some(v), &name, a.get(1)).into()
         }
         "overwrite_status" => app.view(v).overwrite.into(),
         "set_overwrite_status" => {

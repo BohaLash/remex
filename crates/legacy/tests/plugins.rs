@@ -816,6 +816,24 @@ fn projects_cache_and_names() {
 }
 
 #[test]
+fn closed_views_can_be_read_for_the_last_time() {
+    let code = "import sublime, sublime_plugin\n\
+        class L(sublime_plugin.EventListener):\n    def on_close(self, v):\n\
+        \x20       if v.size(): print('closed', v.is_valid(), v.name(), v.size(), v.settings().get('mine'), v.window())\n\
+        \x20       sublime.set_timeout(lambda: print('later', v.is_valid()), 1)\n\
+        class LookCommand(sublime_plugin.WindowCommand):\n    def run(self):\n        v = self.window.new_file()\n\
+        \x20       v.set_scratch(True)\n        v.set_name('it')\n        v.settings().set('mine', 5)\n\
+        \x20       v.run_command('append', {'characters': 'abc'})\n        v.close()\n";
+    let Some(mut l) = with("closing", code) else { return };
+    l.run("look", "null");
+    l.until("the view closes", |l| l.said("closed True it 3 5 None"));
+    l.until("it is gone", |l| l.said("later False"));
+    let v = l.t.open("", "xy");
+    l.t.app.close_view(v);
+    assert!(l.said("closed True"), "the editor waits for listeners: {:?}", l.t.app.console);
+}
+
+#[test]
 fn commands_know_where_the_mouse_is() {
     let code = "import sublime_plugin\n\
         class ClickedCommand(sublime_plugin.TextCommand):\n    def want_event(self): return True\n\

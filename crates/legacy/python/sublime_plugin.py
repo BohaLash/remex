@@ -310,8 +310,6 @@ def tell():
         names.update(n for n in dir(c) if n.startswith("on_"))
     if text_change_classes or any(text_change_listeners.values()):
         names.add("on_text_changed")
-    # What belongs to a view goes with it.
-    names.add("on_close")
     for own, known in zip(all_command_classes, (application_commands, window_commands, text_commands)):
         kinds = [c if isinstance(c, type) else type(c) for c in known.values()]
         for c in own:

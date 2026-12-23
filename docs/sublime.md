@@ -68,9 +68,43 @@ missing or different:
 - Images do not open in a tab yet, so there are no image sheets.
 - `context_backtrace`, `indexed_references`, `set_reference_document` and
   `workspace_file_name` do nothing or give an empty answer.
-- All plugins run in Python 3.14, also those for 3.3 and 3.8. Much of what later
-  versions have removed is added again, as far as the plugins below needed it.
+- All plugins run in Python 3.14, also those for 3.3 and 3.8. Sublime Text Build
+  4215 does the same unless you turn its Python 3.3 on. Much of what later
+  versions of Python have removed is added again, as far as packages needed it.
+- There is no spell checker and no inline diff, so commands for them do nothing.
+  The package Vintage is not part of Remex, and packages that build on it do not
+  load.
 - Plugins with programs of their own for Windows only do not work elsewhere.
+
+## All packages
+
+In December 2026 a program tested every package that Package Control has for
+macOS and Sublime Text Build 4215, 4,796 of them, on a Mac with an M1. Each was
+installed into an empty home folder, with the libraries and packages that it
+asks for, in a sandbox without a network. The test read all of its files,
+started its plugins, typed, saved and asked for completions in files of several
+languages, and ran up to 60 of its commands from the command palette, 9,111 in
+all.
+
+| Packages | | |
+|---|--:|--:|
+| with plugins | 2,902 | |
+| … all plugins load | 2,806 | 96.7% |
+| … some of them load | 45 | 1.6% |
+| … none loads | 51 | 1.8% |
+| without plugins | 1,865 | |
+| … all files are read | 1,838 | 98.6% |
+| … a file has a mistake | 27 | 1.4% |
+| could not be downloaded | 29 | |
+
+The editor never crashed or stopped. *Loads* does not say that every feature
+works: many commands need a program, an account or a network.
+
+Of the 96 packages with plugins that do not load, 95 were tried in Sublime Text
+Build 4215 as well: 93 load there exactly as far as in Remex, one loads further
+there (BSScript) and one further in Remex (SQLPlus). About a quarter are written
+for Python 2. Others contain tests or tools that are no plugins, bring programs
+for other processors, or miss a library, a program or a network.
 
 ## Language servers
 

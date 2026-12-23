@@ -169,6 +169,7 @@ impl App {
             self.drop_view(old);
         }
         if let Some(blank) = blank {
+            self.emit(Event::PreClose(blank));
             self.drop_view(blank);
         }
         self.refresh_settings(view);

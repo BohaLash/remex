@@ -777,8 +777,14 @@ impl PluginHost for Host {
             return;
         }
         let message = ["event".into(), name.into(), target];
-        // Only what has to happen before something else is waited for.
-        if matches!(event, Event::PreSave(_) | Event::PreClose(_) | Event::PreCloseWindow(_) | Event::Exit) {
+        // Only what has to happen before something else is waited for. A view
+        // that is closed is gone after its listeners are done.
+        let waits = match event {
+            Event::PreSave(_) | Event::PreClose(_) | Event::PreCloseWindow(_) | Event::Exit => true,
+            Event::Close(_) => self.listens(name),
+            _ => false,
+        };
+        if waits {
             self.request(app, &message);
         } else {
             self.note(&message);

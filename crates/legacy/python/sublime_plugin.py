@@ -5,6 +5,7 @@ import re
 import sys
 import traceback
 
+import remex_convert
 import remex_host
 import sublime
 
@@ -206,15 +207,23 @@ def unload_module(name):
         attached[:] = [x for x in attached if type(x) not in classes]
 
 
+def load(name):
+    while True:
+        try:
+            if name in sys.modules:
+                return importlib.reload(sys.modules[name])
+            importlib.invalidate_caches()
+            return importlib.import_module(name)
+        except (ImportError, NameError) as e:
+            if not remex_convert.is_old(e):
+                raise
+
+
 def reload_plugin(name, tell=True):
     """Loads the module of a plugin, again if it is loaded already."""
     unload_module(name)
     try:
-        if name in sys.modules:
-            module = importlib.reload(sys.modules[name])
-        else:
-            importlib.invalidate_caches()
-            module = importlib.import_module(name)
+        module = load(name)
     except BaseException:
         remex_host.log("the plugin %s did not load:\n%s" % (name, traceback.format_exc()))
         if tell:

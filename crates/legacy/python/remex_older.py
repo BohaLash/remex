@@ -16,6 +16,8 @@ import sys
 import time
 import warnings
 
+import remex_convert
+
 patches = {}
 
 
@@ -59,7 +61,7 @@ def install():
     # Old code is full of what is now a warning.
     warnings.simplefilter("ignore", SyntaxWarning)
     warnings.simplefilter("ignore", DeprecationWarning)
-    allow_async()
+    allow_old_code()
     sys.meta_path.insert(0, Finder())
     sys.meta_path.append(OldFinder())
     for name in [n for n in patches if n in sys.modules]:
@@ -90,44 +92,28 @@ class OldLoader(importlib.abc.Loader):
         pass
 
 
-def allow_async():
-    """Until Python 3.7 `async` and `await` were names like others. Letters that
-    only look the same make them names again, and are the same to Python."""
+def allow_old_code():
     loader = importlib.machinery.SourceFileLoader
     real = loader.source_to_code
 
-    def source_to_code(self, data, *args, **options):
+    def source_to_code(self, data, path, *args, **options):
+        other = isinstance(data, bytes) and remex_convert.translated(data, path)
+        if other:
+            return real(self, other, path, *args, **options)
         try:
-            return real(self, data, *args, **options)
+            return real(self, data, path, *args, **options)
         except SyntaxError:
-            other = async_as_name(data)
+            if not isinstance(data, bytes):
+                raise
+            other = remex_convert.async_as_name(data)
+            if other and remex_convert.is_right(other, path):
+                return real(self, other, path, *args, **options)
+            other = remex_convert.translate(data, path)
             if other is None:
                 raise
-        return real(self, other, *args, **options)
+        return real(self, other, path, *args, **options)
 
     loader.source_to_code = source_to_code
-
-
-def async_as_name(data):
-    import io
-    import tokenize
-
-    try:
-        text = importlib.util.decode_source(data)
-        tokens = [t for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.string.strip()]
-    except (SyntaxError, UnicodeDecodeError, tokenize.TokenError):
-        return None
-    lines = text.splitlines(True)
-    after = {"async": ("def", "for", "with"), "await": ()}
-    pairs = list(zip(tokens, tokens[1:]))
-    if any(t.string == "async" and n.string == "def" for t, n in pairs):
-        after.pop("await")
-    names = [t for t, n in pairs if t.string in after and n.string not in after[t.string]]
-    for t in reversed([t for t in names if t.type == tokenize.NAME]):
-        row, column = t.start
-        line = lines[row - 1]
-        lines[row - 1] = line[:column] + "\uff41" + line[column + 1 :]
-    return "".join(lines) if names else None
 
 
 def add(module, **names):

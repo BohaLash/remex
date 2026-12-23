@@ -31,6 +31,9 @@ const FILES: &[(&str, &str)] = &[
     ("sublime_api.py", include_str!("../python/sublime_api.py")),
     ("sublime_types.py", include_str!("../python/sublime_types.py")),
     ("remex_older.py", include_str!("../python/remex_older.py")),
+    ("remex_convert.py", include_str!("../python/remex_convert.py")),
+    ("libraries/_dummy_thread.py", include_str!("../python/libraries/_dummy_thread.py")),
+    ("libraries/xdrlib.py", include_str!("../python/libraries/xdrlib.py")),
     ("libraries/certifi.py", include_str!("../python/libraries/certifi.py")),
     ("libraries/cgi.py", include_str!("../python/libraries/cgi.py")),
     ("libraries/imghdr.py", include_str!("../python/libraries/imghdr.py")),
@@ -314,7 +317,7 @@ impl Host {
         command
             .arg("-u")
             .arg(folder.join("remex_host.py"))
-            .args([paths.packages(), paths.installed(), paths.root.join("Lib")])
+            .args([paths.packages(), paths.installed(), paths.root.join("Lib"), install::converter(app)])
             // Plugins see neither the user's own modules nor write next to
             // the files of packages.
             .env_remove("PYTHONPATH")

@@ -393,8 +393,10 @@ def main():
     sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libraries"))
     sys.path_hooks.insert(0, ArchiveFinder)
     sys.meta_path.insert(0, PackageFinder())
+    import remex_convert
     import remex_older
 
+    remex_convert.start(sys.argv[4])
     remex_older.install()
 
     import sublime

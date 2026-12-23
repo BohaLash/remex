@@ -19,6 +19,13 @@ const FILE: (&str, &str) = (
     "9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191",
 );
 
+/// Translates plugins that were made for Python 2.
+const CONVERTER: (&str, &str) = (
+    "https://files.pythonhosted.org/packages/78/62/088c808a2fc4a9f1b6499aee5e3c3c04bcada4a08caaa549f5d6843a676f/\
+     fissix-26.10.29-py3-none-any.whl",
+    "3cdd26fe5ab4f4435dbd84cc3a90641e3cffc8f15fd87a98e974af6fcfae163d",
+);
+
 const ABOUT: &str = "\
 Install support for legacy plugins?
 
@@ -26,7 +33,15 @@ Plugins that were written for Sublime Text in Python are called legacy here. The
 process that uses more memory, starts later, and can make the editor slower. Plugins written in Lua, themes, \
 color schemes, syntaxes, snippets and key bindings do not need this.
 
-It downloads Python 3.14 (24 MB, 66 MB on disk) from github.com/astral-sh/python-build-standalone.";
+It downloads Python 3.14 (24 MB, 66 MB on disk) from github.com/astral-sh/python-build-standalone, and fissix \
+(0.2 MB) from pypi.org, which translates plugins that were made for Python 2.";
+
+const TRANSLATE: &str = "\
+Install what translates old plugins?
+
+Plugins that were made for Python 2 can only run after they are translated. Their files are not changed.
+
+It downloads fissix (0.2 MB) from pypi.org.";
 
 const UPDATE: &str = "\
 Update the Python of legacy plugins?
@@ -46,31 +61,42 @@ pub fn is_old(app: &App) -> bool {
     python(app).is_some_and(|p| p.starts_with(&folder)) && !folder.join("bin/python3.14").exists()
 }
 
+/// The folder of what translates old plugins.
+pub fn converter(app: &App) -> PathBuf {
+    folder(app).join("converter")
+}
+
 pub fn ask(app: &mut App) {
     let old = is_old(app);
-    if python(app).is_some() && !old {
+    let there = python(app).is_some();
+    if there && !old && converter(app).join("fissix").is_dir() {
         app.status(None, "Support for legacy plugins is installed");
         return;
     }
-    let (text, button) = if old { (UPDATE, "Update") } else { (ABOUT, "Install") };
+    let (text, button) = match (there, old) {
+        (_, true) => (UPDATE, "Update"),
+        (true, _) => (TRANSLATE, "Install"),
+        _ => (ABOUT, "Install"),
+    };
     let buttons = vec![button.to_owned(), "Cancel".to_owned()];
     app.effects.push(Effect::Ask(
         text.to_owned(),
         buttons,
-        Box::new(|app, i| {
+        Box::new(move |app, i| {
             if i == 0 {
-                download(app);
+                download(app, !there || old);
             }
         }),
     ));
 }
 
-fn download(app: &mut App) {
-    app.plugins.status = Some("installing Python…".into());
+fn download(app: &mut App, with_python: bool) {
+    app.plugins.status = Some("installing support…".into());
     app.redraw = true;
     let (folder, handle) = (folder(app), app.handle());
     std::thread::spawn(move || {
-        let result = fetch(&folder);
+        let python = if with_python { fetch(&folder) } else { Ok(()) };
+        let result = python.and_then(|()| fetch_converter(&folder));
         handle.post(move |app| {
             app.plugins.status = None;
             app.redraw = true;
@@ -96,24 +122,36 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// Downloads, checks and unpacks. Nothing is left behind if that fails.
+/// Downloads Python.
 pub fn fetch(folder: &Path) -> Result<(), String> {
-    let (name, sum) = FILE;
+    get(folder, &format!("{RELEASE}/{}", FILE.0), FILE.1, "python")
+}
+
+/// Downloads what translates plugins that were made for Python 2.
+pub fn fetch_converter(folder: &Path) -> Result<(), String> {
+    get(folder, CONVERTER.0, CONVERTER.1, "converter")
+}
+
+/// Downloads, checks and unpacks an archive as `folder/name`. Nothing is left
+/// behind if that fails.
+fn get(folder: &Path, from: &str, sum: &str, name: &str) -> Result<(), String> {
     let new = folder.join("new");
     let _ = std::fs::remove_dir_all(&new);
-    std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
-    let archive = new.join("python.tar.gz");
+    std::fs::create_dir_all(new.join("all")).map_err(|e| e.to_string())?;
+    let archive = new.join("archive");
     let result = (|| {
-        let (to, from) = (archive.to_string_lossy(), format!("{RELEASE}/{name}"));
-        run("/usr/bin/curl", &["-fsSL", "--proto", "=https", "--retry", "2", "-o", &to, &from])?;
+        let (to, all) = (archive.to_string_lossy(), new.join("all"));
+        run("/usr/bin/curl", &["-fsSL", "--proto", "=https", "--retry", "2", "-o", &to, from])?;
         let file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
         if sha256::hex(file).map_err(|e| e.to_string())? != sum {
             return Err("the download is damaged, or not what it should be".to_owned());
         }
-        run("/usr/bin/tar", &["-xzf", &to, "-C", &new.to_string_lossy()])?;
-        let python = folder.join("python");
-        let _ = std::fs::remove_dir_all(&python);
-        std::fs::rename(new.join("python"), python).map_err(|e| e.to_string())
+        run("/usr/bin/tar", &["-xf", &to, "-C", &all.to_string_lossy()])?;
+        // Some archives have everything in a folder with the same name.
+        let inner = all.join(name);
+        let _ = std::fs::remove_dir_all(folder.join(name));
+        let from = if inner.is_dir() { inner } else { all };
+        std::fs::rename(from, folder.join(name)).map_err(|e| e.to_string())
     })();
     let _ = std::fs::remove_dir_all(&new);
     result

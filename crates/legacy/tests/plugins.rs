@@ -666,6 +666,8 @@ fn installs() {
     let python = folder.join("python/bin/python3");
     let out = std::process::Command::new(python).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Python 3.14.11");
+    remex_legacy::install::fetch_converter(&folder).unwrap();
+    assert!(folder.join("converter/fissix/refactor.py").is_file());
     assert!(!folder.join("new").exists());
 }
 
@@ -882,4 +884,66 @@ fn new_windows_have_a_view() {
     ] {
         l.until(line, |l| l.said(line));
     }
+}
+
+/// Needs `REMEX_CONVERTER`, the folder with what translates old plugins.
+#[test]
+fn plugins_for_python_2_are_translated() {
+    let (Some(python), Some(converter)) = (python(), std::env::var_os("REMEX_CONVERTER")) else {
+        return eprintln!("skipped, as there is no REMEX_CONVERTER");
+    };
+    let mut t = Test::new("python-2");
+    let own = t.home.join("Local/Legacy Plugins/converter");
+    std::fs::create_dir_all(&own).unwrap();
+    std::os::unix::fs::symlink(PathBuf::from(converter).join("fissix"), own.join("fissix")).unwrap();
+    // One that has all in a folder, and one in an archive.
+    let old = "import sublime, sublime_plugin, beside\n\
+        import HTMLParser, thread\n\
+        from urllib import quote\n\
+        class OldCommand(sublime_plugin.TextCommand):\n\
+        \u{20}   def run(self, edit):\n\
+        \ttry:\n\
+        \t    raise ValueError, 'no'\n\
+        \u{20}       except ValueError, e:\n\
+        \t    print 'said', e, `1`, beside.N, u'x', 010, {'a': 1}.has_key('a'), quote(' ')\n";
+    t.file("Packages/Old/old.py", old);
+    t.file("Packages/Old/beside.py", "N = 5\n");
+    let packed = [("old2.py", old.replace("Old", "Packed")), ("beside.py", "N = 6\n".to_owned())];
+    let packed: Vec<_> = packed.iter().map(|(n, s)| ((*n).to_owned(), s.clone().into_bytes())).collect();
+    let archives = t.home.join("Installed Packages");
+    std::fs::create_dir_all(&archives).unwrap();
+    std::fs::write(archives.join("Packed.sublime-package"), remex_config::zip::write(&packed)).unwrap();
+    // Only what Python cannot read is changed: here a module that is gone,
+    // an encoding that is not told, and a name that became a word.
+    t.file("Packages/Gone/gone.py", "import UserDict\nprint(UserDict.__name__)\nprint('é'.encode())\n");
+    let latin = t.file("Packages/Latin/latin.py", "");
+    std::fs::write(latin, b"# \xe7\nprint('latin loads')\n").unwrap();
+    let decorated = "def async(f): return f\n@async\ndef g(): return 'decorated'\nprint(g())\n";
+    t.file("Packages/Async/named.py", decorated);
+    t.file("Packages/New/fine.py", "try:\n    import Queue\nexcept ImportError:\n    print('new way')\n");
+    t.file("Packages/Broken/broken.py", "def f(:\n");
+    t.app.reload_packages();
+    let host = remex_legacy::install(&mut t.app);
+    host.use_python(python);
+    let mut l = Legacy { t, host };
+    l.until("all load", |l| l.host.loaded().len() == 8);
+    let translated = |file: &str| {
+        let is = |t: &&String| t.starts_with("translated") && t.ends_with(file);
+        l.t.app.console.iter().filter(is).count()
+    };
+    for (file, n) in
+        [("/old.py", 1), ("/old2.py", 1), ("gone.py", 1), ("latin.py", 1), ("fine.py", 0), ("named.py", 0)]
+    {
+        assert_eq!(translated(file), n, "{file}: {:?}", l.t.app.console);
+    }
+    for text in
+        ["collections", "b'\\xc3\\xa9'", "latin loads", "decorated", "new way", "Broken.broken did not load"]
+    {
+        assert!(l.said(text), "{text}: {:?}", l.t.app.console);
+    }
+    l.t.open("", "x");
+    l.run("old", "null");
+    l.until("it runs", |l| l.said("said no 1 5 x 8 True %20"));
+    l.run("packed", "null");
+    l.until("it runs", |l| l.said("said no 1 6 x 8 True %20"));
 }

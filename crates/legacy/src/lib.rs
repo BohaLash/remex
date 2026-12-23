@@ -8,7 +8,7 @@
 pub mod install;
 mod sha256;
 
-use remex_config::{Value, json};
+use remex_config::{Value, json, zip::Zip};
 use remex_editor::api::{self, Callbacks};
 use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
@@ -24,49 +24,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-const FILES: &[(&str, &str)] = &[
-    ("remex_host.py", include_str!("../python/remex_host.py")),
-    ("sublime.py", include_str!("../python/sublime.py")),
-    ("sublime_plugin.py", include_str!("../python/sublime_plugin.py")),
-    ("sublime_api.py", include_str!("../python/sublime_api.py")),
-    ("sublime_types.py", include_str!("../python/sublime_types.py")),
-    ("remex_older.py", include_str!("../python/remex_older.py")),
-    ("remex_convert.py", include_str!("../python/remex_convert.py")),
-    ("libraries/_dummy_thread.py", include_str!("../python/libraries/_dummy_thread.py")),
-    ("libraries/xdrlib.py", include_str!("../python/libraries/xdrlib.py")),
-    ("libraries/certifi.py", include_str!("../python/libraries/certifi.py")),
-    ("libraries/cgi.py", include_str!("../python/libraries/cgi.py")),
-    ("libraries/imghdr.py", include_str!("../python/libraries/imghdr.py")),
-    ("libraries/imp.py", include_str!("../python/libraries/imp.py")),
-    ("libraries/pipes.py", include_str!("../python/libraries/pipes.py")),
-    ("libraries/telnetlib.py", include_str!("../python/libraries/telnetlib.py")),
-    ("libraries/distutils/__init__.py", include_str!("../python/libraries/distutils/__init__.py")),
-    ("libraries/distutils/dir_util.py", include_str!("../python/libraries/distutils/dir_util.py")),
-    ("libraries/distutils/errors.py", include_str!("../python/libraries/distutils/errors.py")),
-    ("libraries/distutils/file_util.py", include_str!("../python/libraries/distutils/file_util.py")),
-    ("libraries/distutils/spawn.py", include_str!("../python/libraries/distutils/spawn.py")),
-    ("libraries/distutils/util.py", include_str!("../python/libraries/distutils/util.py")),
-    ("libraries/distutils/version.py", include_str!("../python/libraries/distutils/version.py")),
-    (
-        "libraries/distutils/versionpredicate.py",
-        include_str!("../python/libraries/distutils/versionpredicate.py"),
-    ),
-    ("fallback/package_control/__init__.py", include_str!("../python/fallback/package_control/__init__.py")),
-    ("fallback/package_control/events.py", include_str!("../python/fallback/package_control/events.py")),
-    ("Default/__init__.py", include_str!("../python/Default/__init__.py")),
-    ("Default/comment.py", include_str!("../python/Default/comment.py")),
-    ("Default/exec.py", include_str!("../python/Default/exec.py")),
-    ("Default/history_list.py", include_str!("../python/Default/history_list.py")),
-    ("Default/indentation.py", include_str!("../python/Default/indentation.py")),
-    ("Default/new_templates.py", include_str!("../python/Default/new_templates.py")),
-    ("Default/open_context_url.py", include_str!("../python/Default/open_context_url.py")),
-    ("Default/paragraph.py", include_str!("../python/Default/paragraph.py")),
-    ("Default/paste_from_history.py", include_str!("../python/Default/paste_from_history.py")),
-    ("Default/send2trash.py", include_str!("../python/Default/send2trash.py")),
-    ("Default/side_bar.py", include_str!("../python/Default/side_bar.py")),
-    ("Default/sort.py", include_str!("../python/Default/sort.py")),
-    ("Default/symbol.py", include_str!("../python/Default/symbol.py")),
-];
+/// What the host consists of: modules for plugins, and parts of Python and of
+/// Package Control that plugins expect. Packed, as few people need them.
+fn files() -> impl Iterator<Item = (String, Vec<u8>)> {
+    let packed = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/python.zip")));
+    let packed = packed.expect("packed when this was built");
+    let names: Vec<String> = packed.names().map(str::to_owned).collect();
+    names.into_iter().filter_map(move |n| packed.read(&n).map(|bytes| (n, bytes)))
+}
 
 /// How long the editor waits for a plugin: for answers it needs while someone
 /// types, for commands, and before it saves or closes something.
@@ -214,9 +179,9 @@ fn program(app: &App) -> std::io::Result<PathBuf> {
             };
             all.entry(package).or_default().push((file.to_owned(), bytes));
         }
-        for (name, text) in FILES {
+        for (name, bytes) in files() {
             if let Some(file) = name.strip_prefix("Default/") {
-                all.entry("Default").or_default().push((file.to_owned(), text.as_bytes().to_vec()));
+                all.entry("Default").or_default().push((file.to_owned(), bytes));
             }
         }
         for (name, mut files) in all {
@@ -302,10 +267,10 @@ impl Host {
         for part in ["Default", "fallback/package_control", "libraries/distutils"] {
             std::fs::create_dir_all(folder.join(part))?;
         }
-        for (name, text) in FILES {
+        for (name, bytes) in files() {
             let path = folder.join(name);
-            if std::fs::read_to_string(&path).ok().as_deref() != Some(*text) {
-                std::fs::write(path, text)?;
+            if std::fs::read(&path).ok().as_ref() != Some(&bytes) {
+                std::fs::write(path, bytes)?;
             }
         }
         let paths = &app.prefs.paths;

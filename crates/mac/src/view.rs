@@ -11,16 +11,17 @@ use objc2_app_kit::{
     NSServicesMenuRequestor, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSViewLayerContentsRedrawPolicy, NSWindow,
 };
+use objc2_core_graphics::CGColor;
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSPoint, NSRange,
     NSRangePointer, NSRect, NSSize, NSString, NSURL,
 };
 use objc2_metal::MTLPixelFormat;
-use objc2_quartz_core::{CADisplayLink, CALayer, CAMetalLayer};
+use objc2_quartz_core::{CADisplayLink, CALayer, CAMetalLayer, CATransaction};
 use remex_editor::context::KeyResult;
 use remex_editor::keymap::mods;
 use remex_editor::{App, WindowId};
-use remex_ui::{Button, Cursor, Ui};
+use remex_ui::{Blink, Button, Cursor, Instance, Ui};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
@@ -28,6 +29,8 @@ pub struct Ivars {
     window: WindowId,
     pub layer: Retained<CAMetalLayer>,
     pub link: RefCell<Option<Retained<CADisplayLink>>>,
+    /// Holds the carets while they are not part of the picture.
+    carets: RefCell<Option<Retained<CALayer>>>,
     /// A key that an input method got first and may give back.
     offered: RefCell<Option<Retained<NSEvent>>>,
     /// The next key press was tried as a shortcut already.
@@ -466,6 +469,7 @@ impl RemexView {
             window,
             layer,
             link: RefCell::default(),
+            carets: RefCell::default(),
             offered: RefCell::default(),
             swallow_key: Cell::new(false),
             tried: Cell::new(false),
@@ -487,12 +491,63 @@ impl RemexView {
         this
     }
 
+    /// Gives the layer its size in pixels. A layer drops the images that it
+    /// keeps for the next frames when its size changes, and goes on to show
+    /// the last one. So one row less frees them.
+    pub fn size_images(&self, drop: bool) {
+        let Some(w) = self.window() else { return };
+        let (scale, size) = (w.backingScaleFactor(), self.bounds().size);
+        let less = if drop { 1.0 } else { 0.0 };
+        let (width, height) = ((size.width * scale).round(), (size.height * scale).round() - less);
+        self.ivars().layer.setDrawableSize(NSSize::new(width, height.max(1.0)));
+    }
+
+    /// Shows carets above the picture. The window server can let them blink,
+    /// so that no frame is drawn while nothing else happens.
+    pub fn lift_carets(&self, carets: &[Instance], scale: f32) {
+        let all = CALayer::new();
+        for c in carets {
+            let one = CALayer::new();
+            let [x, y, w, h] = c.rect.map(|v| f64::from(v / scale));
+            one.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
+            let [r, g, b, a] = c.color.map(f64::from);
+            one.setBackgroundColor(Some(&CGColor::new_srgb(r, g, b, a)));
+            all.addSublayer(&one);
+        }
+        self.ivars().layer.addSublayer(&all);
+        self.ivars().carets.replace(Some(all));
+    }
+
+    pub fn blink(&self, b: &Blink) {
+        let opacity = if b.visible { 1.0 } else { 0.0 };
+        if let Some(l) = self.ivars().carets.borrow().as_ref().filter(|l| l.opacity() != opacity) {
+            CATransaction::begin();
+            CATransaction::setAnimationDuration(b.fade.as_secs_f64());
+            l.setOpacity(opacity);
+            CATransaction::commit();
+        }
+    }
+
+    pub fn has_lifted_carets(&self) -> bool {
+        self.ivars().carets.borrow().is_some()
+    }
+
+    /// The picture has carets again.
+    pub fn drop_carets(&self) {
+        if let Some(l) = self.ivars().carets.take() {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            l.removeFromSuperlayer();
+            CATransaction::commit();
+        }
+    }
+
     pub fn fit_layer(&self) {
         let Some(w) = self.window() else { return };
         let (scale, size) = (w.backingScaleFactor(), self.bounds().size);
         let layer = &self.ivars().layer;
         layer.setContentsScale(scale);
-        layer.setDrawableSize(NSSize::new((size.width * scale).round(), (size.height * scale).round()));
+        self.size_images(false);
         let id = self.ivars().window;
         shell::with(|s| s.resized(id, (size.width as f32, size.height as f32), scale as f32));
     }

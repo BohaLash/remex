@@ -12,6 +12,15 @@ use std::ptr::NonNull;
 
 type Object<T> = Retained<ProtocolObject<T>>;
 
+/// What a window shows.
+pub type Picture = Object<dyn MTLTexture>;
+
+/// Lets the system take the memory of a picture that nobody sees, or not
+/// anymore. Until it needs the memory the picture stays as it is.
+pub fn set_reclaimable(p: &Picture, on: bool) {
+    p.setPurgeableState(if on { MTLPurgeableState::Volatile } else { MTLPurgeableState::NonVolatile });
+}
+
 /// What takes a while to create, and can be created on another thread.
 pub struct Device {
     pub device: Object<dyn MTLDevice>,
@@ -189,8 +198,15 @@ impl Renderer {
         commands
     }
 
-    /// Shows a scene. While a window is resized the frame has to appear
-    /// together with the new size of the window.
+    /// Forgets what the next frame can make again.
+    pub fn rest(&self) {
+        self.buffers.borrow_mut().clear();
+        self.next.set(0);
+    }
+
+    /// Shows a scene, and returns nothing if there is no image to draw to.
+    /// While a window is resized the frame has to appear together with the new
+    /// size of the window.
     pub fn present(
         &self,
         scene: &Scene,
@@ -198,11 +214,12 @@ impl Renderer {
         generation: u64,
         layer: &CAMetalLayer,
         resizing: bool,
-    ) -> bool {
+    ) -> Option<Picture> {
         autoreleasepool(|_| {
             self.upload(atlas, generation);
-            let Some(drawable) = layer.nextDrawable() else { return false };
-            let commands = self.encode(scene, &drawable.texture());
+            let drawable = layer.nextDrawable()?;
+            let picture = drawable.texture();
+            let commands = self.encode(scene, &picture);
             if resizing {
                 commands.commit();
                 commands.waitUntilScheduled();
@@ -211,7 +228,7 @@ impl Renderer {
                 commands.presentDrawable(ProtocolObject::from_ref(&*drawable));
                 commands.commit();
             }
-            true
+            Some(picture)
         })
     }
 

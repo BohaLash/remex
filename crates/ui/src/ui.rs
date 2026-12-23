@@ -1,7 +1,7 @@
 //! The state of one window's interface, and what the mouse does.
 
 use crate::paint::{Animations, Painter};
-use crate::scene::{Backend, Rect, Scene};
+use crate::scene::{Backend, Instance, Rect, Scene};
 use crate::text::{self, ViewCache};
 use crate::{chrome, overlay, panel};
 use remex_config::{Map, Value};
@@ -194,6 +194,24 @@ pub(crate) struct Carets {
     pub style: String,
 }
 
+/// What carets do that are not part of the scene.
+pub struct Blink {
+    pub visible: bool,
+    /// How long it takes until they are.
+    pub fade: Duration,
+    /// When to ask again.
+    pub next: Option<Duration>,
+}
+
+/// How long carets stay as they are, and how long they take to change.
+const HOLD: f32 = 0.55;
+const FADE: f32 = 0.12;
+
+/// Nobody watches a caret for minutes, and it costs energy.
+fn is_solid(style: &str, seconds: f32) -> bool {
+    style == "solid" || seconds > 30.0
+}
+
 pub struct Ui {
     pub window: WindowId,
     pub size: (f32, f32),
@@ -332,10 +350,8 @@ impl Ui {
     /// Opacity of the carets some time after the last movement, and when it
     /// changes.
     fn caret_alpha(style: &str, since: Duration) -> (f32, Option<Duration>) {
-        const HOLD: f32 = 0.55;
         let t = since.as_secs_f32();
-        // Nobody watches a caret for minutes, and it costs energy.
-        if style == "solid" || t > 30.0 {
+        if is_solid(style, t) {
             return (1.0, None);
         }
         let phase = (t / HOLD) as u32;
@@ -345,7 +361,6 @@ impl Ui {
             let next = Duration::from_secs_f32(HOLD - inside + 0.005);
             return (if on { 1.0 } else { 0.0 }, Some(next));
         }
-        const FADE: f32 = 0.12;
         if phase > 0 && inside < FADE {
             let k = inside / FADE;
             return (if on { k } else { 1.0 - k }, Some(Duration::from_millis(30)));
@@ -373,6 +388,51 @@ impl Ui {
         let next = self.fade_carets(app);
         let other = self.due.map(|d| d.saturating_duration_since(Instant::now()));
         next.into_iter().chain(other).min()
+    }
+
+    /// Takes the carets out of the scene and returns them, for a platform that
+    /// can show them above it without drawing. Nothing happens if something
+    /// covers them, or if there are too many.
+    pub fn lift_carets(&mut self) -> Option<Vec<Instance>> {
+        let shapes = self.carets.as_ref()?.shapes.clone();
+        // What can be seen of a shape: left, top, right and bottom.
+        let seen = |i: &Instance| {
+            let ([x, y, w, h], c) = (i.rect, i.clip);
+            [x.max(c[0]), y.max(c[1]), (x + w).min(c[2]), (y + h).min(c[3])]
+        };
+        let (scene, above) = self.scene.instances.split_at_mut(shapes.end);
+        let carets = &mut scene[shapes];
+        let meet = |a: [f32; 4], b: [f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+        let free = |c: &Instance| !above.iter().any(|a| meet(seen(a), seen(c)));
+        if carets.is_empty() || carets.len() > 50 || !carets.iter().all(free) {
+            return None;
+        }
+        let opacity = &self.carets.as_ref()?.opacity;
+        let lifted = carets.iter_mut().zip(opacity).map(|(c, opacity)| {
+            let [x, y, right, bottom] = seen(c);
+            let rect = [x, y, (right - x).max(0.0), (bottom - y).max(0.0)];
+            let color = [c.color[0], c.color[1], c.color[2], *opacity];
+            c.color[3] = 0.0;
+            Instance { rect, color, ..*c }
+        });
+        Some(lifted.collect())
+    }
+
+    /// What the lifted carets do now, or nothing if the window has to be drawn
+    /// anew.
+    pub fn blink_lifted(&self, app: &App) -> Option<Blink> {
+        if self.moving || self.due.is_some_and(|d| d <= Instant::now()) {
+            return None;
+        }
+        let (style, t) = (&self.carets.as_ref()?.style, app.caret_moved.elapsed().as_secs_f32());
+        let other = self.due.map(|d| d.saturating_duration_since(Instant::now()));
+        let solid = is_solid(style, t);
+        let next = (!solid).then(|| Duration::from_secs_f32(HOLD - t % HOLD + 0.002));
+        Some(Blink {
+            visible: solid || ((t / HOLD) as u32).is_multiple_of(2),
+            fade: Duration::from_secs_f32(if style == "blink" { 0.0 } else { FADE }),
+            next: next.into_iter().chain(other).min(),
+        })
     }
 
     /// Draws the window into `scene`. Returns when to draw it next, if

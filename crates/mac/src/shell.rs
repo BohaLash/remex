@@ -4,7 +4,7 @@
 use crate::fonts::{Fonts, ViewFont};
 use crate::keys;
 use crate::menubar;
-use crate::metal::{Device, Renderer};
+use crate::metal::{Device, Picture, Renderer, set_reclaimable};
 use crate::view::{self, RemexView};
 use crate::watch::Watcher;
 use block2::RcBlock;
@@ -66,9 +66,19 @@ pub struct Win {
     /// The title bar is still missing.
     bare: bool,
     presented: Instant,
+    /// The last frame, which the window shows.
+    picture: Option<Picture>,
+    /// When nothing happened for long enough to free memory.
+    rest: Option<Instant>,
+    /// Steps taken since then.
+    rested: u8,
     title: (String, Option<PathBuf>, bool),
     chrome: Option<[f32; 4]>,
 }
+
+/// A window that does not change for this long gives back memory. The next
+/// frame needs 2 ms more to get it again.
+const PAUSE: Duration = Duration::from_secs(2);
 
 pub struct Shell {
     pub app: App,
@@ -462,6 +472,11 @@ impl Shell {
         let mut next = self.app.next_timer();
         for i in 0..self.windows.len() {
             let w = &mut self.windows[i];
+            if w.rest.take_if(|r| *r <= now).is_some() {
+                w.rest();
+                self.renderer.iter().for_each(Renderer::rest);
+            }
+            next = next.into_iter().chain(w.rest).min();
             // A window that nobody sees waits until it is shown again.
             if !w.is_visible() {
                 continue;
@@ -493,6 +508,9 @@ impl Shell {
         }
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        if !w.is_visible() {
+            return w.set_running(false);
+        }
         w.dirty |= w.ui.tick(app);
         let (dirty, idle) = (w.dirty, w.idle);
         if dirty || w.due.is_some_and(|d| d <= Instant::now()) && !self.blink(id) {
@@ -509,8 +527,8 @@ impl Shell {
         }
     }
 
-    /// Draws the last scene again with only the carets changed, which takes
-    /// a fraction of the time. Returns whether that was enough.
+    /// Lets the carets blink without a new scene, and if possible without
+    /// drawing. Returns whether that was enough.
     fn blink(&mut self, id: WindowId) -> bool {
         let generation = remex_ui::Backend::generation(&*self.fonts);
         let (app, renderer) = (&self.app, &self.renderer);
@@ -521,9 +539,23 @@ impl Shell {
         if !w.shown || w.generation != generation {
             return false;
         }
+        if !w.view.has_lifted_carets()
+            && let Some(carets) = w.ui.lift_carets()
+        {
+            w.view.lift_carets(&carets, w.ui.scale);
+            if !w.present(renderer, &self.fonts, false) {
+                return false;
+            }
+        }
+        if w.view.has_lifted_carets() {
+            let Some(blink) = w.ui.blink_lifted(app) else { return false };
+            w.view.blink(&blink);
+            w.due = blink.next.map(|n| Instant::now() + n);
+            return true;
+        }
         let Some(next) = w.ui.blink(app) else { return false };
         w.due = Some(Instant::now() + next);
-        renderer.present(&w.ui.scene, &self.fonts.atlas, generation, &w.view.ivars().layer, false)
+        w.present(renderer, &self.fonts, false)
     }
 
     pub fn draw_now(&mut self, id: WindowId, with_window: bool) {
@@ -565,7 +597,8 @@ impl Shell {
             layer.setDevice(Some(&renderer.device.device));
         }
         w.generation = remex_ui::Backend::generation(&**fonts);
-        let ok = renderer.present(&w.ui.scene, &fonts.atlas, w.generation, layer, sync);
+        w.view.drop_carets();
+        let ok = w.present(renderer, fonts, sync);
         // Without a surface to draw to, try again soon.
         if !ok {
             w.dirty = true;
@@ -612,6 +645,61 @@ impl Shell {
 impl Win {
     fn is_visible(&self) -> bool {
         !self.shown || self.ns.occlusionState().contains(NSWindowOcclusionState::Visible)
+    }
+
+    /// Shows the scene. Returns whether there was an image to draw to.
+    fn present(&mut self, renderer: &Renderer, fonts: &Fonts, sync: bool) -> bool {
+        if std::mem::take(&mut self.rested) > 0 {
+            self.view.size_images(false);
+        }
+        let layer = &self.view.ivars().layer;
+        let new = renderer.present(&self.ui.scene, &fonts.atlas, self.generation, layer, sync);
+        let ok = new.is_some();
+        self.picture = new.or(self.picture.take());
+        self.rest = Some(Instant::now() + PAUSE);
+        ok
+    }
+
+    /// Nobody sees a window in the Dock or of a hidden application, not even
+    /// in Mission Control.
+    fn is_away(&self) -> bool {
+        let hidden = || NSApplication::sharedApplication(self.ns.mtm()).isHidden();
+        !self.is_visible() && (self.ns.isMiniaturized() || hidden())
+    }
+
+    /// Frees all images but the one that is shown, and lets the system take
+    /// that one too if nobody sees it.
+    fn rest(&mut self) {
+        self.rest = None;
+        if self.rested == 0 {
+            self.view.size_images(true);
+        } else {
+            // The window server gives images back when it hears of other
+            // changes, and not always at the first one.
+            let layer = &self.view.ivars().layer;
+            for opaque in [false, true] {
+                layer.setOpaque(opaque);
+                CATransaction::flush();
+            }
+        }
+        let away = self.is_away();
+        self.picture.iter().for_each(|p| set_reclaimable(p, away));
+        self.rested += 1;
+        if self.rested < 4 {
+            self.rest = Some(Instant::now() + Duration::from_secs(1));
+        }
+    }
+
+    /// The window appeared, or nobody sees it anymore.
+    fn seen(&mut self) {
+        if self.is_away() {
+            // An idle window has taken all the steps already.
+            self.rested = self.rested.min(1);
+            self.rest();
+        } else {
+            self.picture.iter().for_each(|p| set_reclaimable(p, false));
+        }
+        self.dirty = true;
     }
 
     fn set_running(&mut self, on: bool) {
@@ -899,6 +987,9 @@ fn open_window(mtm: MainThreadMarker, id: WindowId) {
         drawn,
         bare: false,
         presented: Instant::now(),
+        picture: None,
+        rest: None,
+        rested: 0,
         title: Default::default(),
         chrome: None,
     };
@@ -1182,11 +1273,7 @@ define_class!(
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn occlusion(&self, n: &NSNotification) {
-            on_notification(n, |s, id| {
-                if let Some(w) = s.window(id) {
-                    w.dirty = true;
-                }
-            });
+            on_notification(n, |s, id| s.window(id).into_iter().for_each(Win::seen));
         }
 
         #[unsafe(method(windowDidEnterFullScreen:))]

@@ -569,6 +569,28 @@ fn carets_blink_without_a_new_scene() {
 }
 
 #[test]
+fn carets_can_leave_the_scene() {
+    let mut s = Screen::new("lift");
+    s.t.open("", "one| two| three");
+    s.draw();
+    let before = s.ui.scene.instances.clone();
+    let carets = s.ui.lift_carets().expect("nothing covers them");
+    let changed: Vec<_> = before.iter().zip(&s.ui.scene.instances).filter(|(a, b)| a != b).collect();
+    assert_eq!((carets.len(), changed.len()), (2, 2));
+    assert!(changed.iter().zip(&carets).all(|((a, b), c)| a == &c && b.color[3] == 0.0));
+    for (after, visible) in [(100, true), (800, false), (1200, true), (40_000, true)] {
+        s.t.app.caret_moved = Instant::now() - Duration::from_millis(after);
+        let b = s.ui.blink_lifted(&s.t.app).expect("nothing else is due");
+        assert_eq!((b.visible, b.next.is_some()), (visible, after < 30_000), "after {after} ms");
+    }
+    // They stay where something is above them.
+    s.draw();
+    let caret = before.iter().find(|i| **i == carets[0]).copied().unwrap();
+    s.ui.scene.instances.push(caret);
+    assert!(s.ui.lift_carets().is_none());
+}
+
+#[test]
 fn an_empty_window_says_what_to_do() {
     let mut s = Screen::new("welcome");
     let key = |s: &Screen| s.t.app.prefs.keymap.keys_for("new_file", &Value::Null).unwrap();

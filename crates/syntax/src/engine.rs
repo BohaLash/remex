@@ -194,34 +194,49 @@ fn add_match(
     if captures.is_empty() {
         return add(spans, end, base);
     }
-    let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
+    // Hardly any pattern has more, and this happens for every other match.
+    const FEW: usize = 16;
+    let (mut few, mut many) = ([(0, 0, 0); FEW], Vec::new());
+    let ranges = if captures.len() <= FEW {
+        &mut few[..]
+    } else {
+        many.resize(captures.len(), (0, 0, 0));
+        &mut many[..]
+    };
+    let mut n = 0;
     for (k, (group, _)) in captures.iter().enumerate() {
         if let Some(r) = caps.get(*group) {
             let (s, e) = (r.start.max(start), r.end.min(end));
             if s < e {
-                ranges.push((s, e, k));
+                ranges[n] = (s, e, k);
+                n += 1;
             }
         }
     }
     // Outer captures first; the sort is stable for equal ranges.
+    let ranges = &mut ranges[..n];
     ranges.sort_by_key(|r| (r.0, std::cmp::Reverse(r.1)));
-    let mut open: Vec<(usize, ScopeStack)> = Vec::new();
-    for (s, e, k) in ranges {
-        while let Some(&(oe, scopes)) = open.last() {
-            if oe > s {
-                break;
-            }
-            add(spans, oe, scopes);
-            open.pop();
-        }
-        let (outer_end, outer) = open.last().map_or((end, base), |o| (o.0, o.1));
-        add(spans, s, outer);
-        open.push((e.min(outer_end), outer.extend(&captures[k].1)));
-    }
-    while let Some((e, scopes)) = open.pop() {
-        add(spans, e, scopes);
-    }
+    nest(spans, ranges, end, base, captures);
     add(spans, end, base);
+}
+
+/// Emits captures up to `end`, and what is between them with the scopes around
+/// them. Returns how many of the ranges begin before `end`.
+fn nest(
+    spans: &mut Vec<Span>,
+    ranges: &[(usize, usize, usize)],
+    end: usize,
+    outer: ScopeStack,
+    captures: &CaptureScopes,
+) -> usize {
+    let mut i = 0;
+    while let Some(&(from, to, k)) = ranges.get(i).filter(|r| r.0 < end) {
+        add(spans, from, outer);
+        let (to, scopes) = (to.min(end), outer.extend(&captures[k].1));
+        i += 1 + nest(spans, &ranges[i + 1..], to, scopes, captures);
+        add(spans, to, scopes);
+    }
+    i
 }
 
 /// The match that enters a context. Few contexts want to know its text.
@@ -415,7 +430,7 @@ impl Parser {
     fn take_branch(&self, b: BranchPoint, limit: usize, state: &mut State, spans: &mut Vec<Span>) {
         let Act::Branch { targets, .. } = &b.pattern.act else { unreachable!() };
         let target = &targets.get(&self.set, &b.pattern)[b.alt..=b.alt];
-        *spans = b.prefix.clone();
+        spans.clone_from(&b.prefix);
         let base = match_scopes(b.below.content, target);
         add_match(spans, &b.caps, limit, base, &b.pattern.scope, &b.pattern.captures);
         state.top = self.push(&b.below, target, &b.pattern, Captured::Text(&b.captured));
@@ -432,6 +447,7 @@ impl Parser {
         can_rewind: bool,
     ) -> Option<Rewind> {
         let mut escapes: Vec<(*const Entry, Option<Captures>)> = Vec::new();
+        let mut levels = Vec::new();
         let mut retries = 0;
         // Patterns such as `$` also get a chance after the line break was
         // consumed, so the end of the text is a valid position.
@@ -439,9 +455,9 @@ impl Parser {
             // The outermost escape pattern that matches first bounds what
             // embedded syntaxes get to see.
             let mut limit = text.len();
-            let mut escape_hit: Option<(Arc<Entry>, Captures)> = None;
+            let mut escape_hit = None;
             if state.top.escapable {
-                let mut levels = Vec::new();
+                levels.clear();
                 let mut e = Some(&state.top);
                 while let Some(entry) = e {
                     if entry.escape.is_some() {
@@ -458,7 +474,7 @@ impl Parser {
                         escapes.len() - 1
                     });
                     if fresh {
-                        let mut caps = Captures::default();
+                        let mut caps = escapes[index].1.take().unwrap_or_default();
                         let re = &entry.escape.as_ref().unwrap().regex;
                         let hit = re.find_at(text, pos, &mut self.scratch, &mut caps);
                         escapes[index].1 = hit.then_some(caps);
@@ -467,7 +483,7 @@ impl Parser {
                         && (c.start() < limit || (escape_hit.is_none() && c.start() <= limit))
                     {
                         limit = c.start();
-                        escape_hit = Some((entry.clone(), c.clone()));
+                        escape_hit = Some((entry.clone(), index));
                     }
                 }
             }
@@ -480,7 +496,8 @@ impl Parser {
             let Some(index) = hit else {
                 add(spans, limit, state.top.content);
                 pos = limit;
-                let Some((entry, caps)) = escape_hit else { break };
+                let Some((entry, index)) = escape_hit else { break };
+                let caps = escapes[index].1.take().expect("it matched");
                 let below = entry.parent.clone().unwrap();
                 let escape = entry.escape.as_ref().unwrap();
                 let base = if escape.version >= 2 || below.parent.is_none() {
@@ -678,7 +695,12 @@ impl Parser {
                 let content = base.extend(root).extend(&ctx.meta_content_scope);
                 state.top = self.enter(&wrapper, ctx, base, content, None, captured);
             }
-            Act::Branch { point, .. } => {
+            Act::Branch { point, targets } => {
+                let mut contexts = targets.get(&self.set, p).iter();
+                let protos = self.exempt.as_ref().unwrap_or(&below.protos);
+                let needs_text = p.with_prototype.is_some()
+                    || contexts.any(|c| c.needs_captures())
+                    || protos.iter().any(|c| c.needs_captures());
                 let b = BranchPoint {
                     origin: top,
                     step,
@@ -690,7 +712,7 @@ impl Parser {
                     earlier: state.branches.clone(),
                     prefix: spans.clone(),
                     caps: caps.clone(),
-                    captured: captured_text(text, caps),
+                    captured: if needs_text { captured_text(text, caps) } else { vec![] },
                     idle: idle.clone(),
                 };
                 self.take_branch(b, limit, state, spans);

@@ -70,8 +70,8 @@ pub(crate) struct Context {
 
 pub(crate) enum MatchRegex {
     Shared,
-    /// Compiled with captured text filled in.
-    Own(Regex),
+    /// Compiled with captured text filled in. Rare, so it takes little space.
+    Own(Box<Regex>),
 }
 
 /// All patterns that apply in a stack position, indexed by first byte.
@@ -82,8 +82,10 @@ pub(crate) struct Matcher {
     /// Index into `lists` for each byte, then for the end of the line; first
     /// at the start of a line and then elsewhere.
     table: [[u16; 257]; 2],
+    /// Where a list begins and ends in `tries`.
+    lists: Box<[(u32, u32)]>,
     /// Patterns to try, each with the second bytes it allows.
-    lists: Vec<Box<[(u16, u32)]>>,
+    tries: Box<[(u16, u32)]>,
 }
 
 #[derive(Default)]
@@ -203,6 +205,13 @@ impl Context {
     }
 }
 
+fn regex((p, own): &(Arc<Pattern>, MatchRegex)) -> Option<&Regex> {
+    match own {
+        MatchRegex::Own(r) => Some(r),
+        MatchRegex::Shared => p.regex(),
+    }
+}
+
 impl Matcher {
     fn new(contexts: &[&Arc<Context>], captured: &[String]) -> Matcher {
         let mut patterns = Vec::new();
@@ -212,7 +221,7 @@ impl Matcher {
             for p in &c.patterns {
                 let re = if c.needs_captures() && p.uses_pushed_captures() {
                     match p.compile(&substitute(&p.source, p.only_pops(), captured)) {
-                        Ok(r) => MatchRegex::Own(r),
+                        Ok(r) => MatchRegex::Own(Box::new(r)),
                         Err(_) => continue,
                     }
                 } else {
@@ -222,25 +231,27 @@ impl Matcher {
             }
             counts.push(patterns.len() - before);
         }
-        let mut m = Matcher { patterns, counts, table: [[0; 257]; 2], lists: vec![] };
+        let mut table = [[0; 257]; 2];
+        // Most bytes share their list with others.
+        let (mut lists, mut tries, mut list) = (Vec::<(u32, u32)>::new(), Vec::new(), Vec::new());
+        let regexes: Vec<_> = (0..).zip(&patterns).filter_map(|(i, p)| Some((i, regex(p)?))).collect();
         for (inside, b) in [false, true].into_iter().flat_map(|i| (0..=256usize).map(move |b| (i, b))) {
-            let entry = |i: u16| {
-                let r = m.regex(i as usize)?;
-                let fits = match u8::try_from(b) {
-                    _ if inside && r.is_at_line_start() => false,
-                    Ok(b) => r.first_bytes().contains(b),
-                    Err(_) => r.can_match_at_end(),
-                };
-                fits.then(|| (i, u8::try_from(b).map_or(u32::MAX, |b| r.second_bytes(b))))
-            };
-            let list: Box<[(u16, u32)]> = (0..m.patterns.len() as u16).filter_map(entry).collect();
-            let i = m.lists.iter().position(|l| *l == list).unwrap_or_else(|| {
-                m.lists.push(list);
-                m.lists.len() - 1
+            list.clear();
+            list.extend(regexes.iter().filter_map(|&(i, r)| match u8::try_from(b) {
+                _ if inside && r.is_at_line_start() => None,
+                Ok(b) => r.first_bytes().contains(b).then(|| (i, r.second_bytes(b))),
+                Err(_) => r.can_match_at_end().then_some((i, u32::MAX)),
+            }));
+            let known = lists.iter().position(|l| tries[l.0 as usize..l.1 as usize] == list[..]);
+            let i = known.unwrap_or_else(|| {
+                let from = tries.len() as u32;
+                tries.extend_from_slice(&list);
+                lists.push((from, tries.len() as u32));
+                lists.len() - 1
             });
-            m.table[inside as usize][b] = i as u16;
+            table[inside as usize][b] = i as u16;
         }
-        m
+        Matcher { patterns, counts, table, lists: lists.into(), tries: tries.into() }
     }
 
     /// Index of the `with_prototype` context a pattern came from, if any.
@@ -251,13 +262,6 @@ impl Matcher {
             pattern < end
         })?;
         (owner + 1 < self.counts.len()).then_some(owner)
-    }
-
-    fn regex(&self, i: usize) -> Option<&Regex> {
-        match &self.patterns[i] {
-            (_, MatchRegex::Own(r)) => Some(r),
-            (p, _) => p.regex(),
-        }
     }
 
     /// Finds the leftmost match in `text[from..]`; among matches at the same
@@ -278,11 +282,12 @@ impl Matcher {
             let b = text.get(at).map_or(256, |&b| b as usize);
             // Lines have their only line break at the end.
             let second = text.get(at + 1).map_or(u32::MAX, |b| 1 << (b & 31));
-            for &(i, allowed) in &self.lists[self.table[(at > 0) as usize][b] as usize] {
+            let (first, last) = self.lists[self.table[(at > 0) as usize][b] as usize];
+            for &(i, allowed) in &self.tries[first as usize..last as usize] {
                 if allowed & second == 0 {
                     continue;
                 }
-                let Some(re) = self.regex(i as usize) else { continue };
+                let Some(re) = regex(&self.patterns[i as usize]) else { continue };
                 let hit = re.match_at(text, at, from, scratch, caps);
                 if hit && !skip(at, i) {
                     return Some(i as usize);

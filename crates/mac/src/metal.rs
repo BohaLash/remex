@@ -79,6 +79,19 @@ pub struct Renderer {
 
 const FRAMES: usize = 4;
 
+/// Copies what a texture holds to the top of a higher one.
+fn copy(from: &ProtocolObject<dyn MTLTexture>, to: &ProtocolObject<dyn MTLTexture>, bytes: usize) {
+    let (width, height) = (from.width(), from.height());
+    let region =
+        MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width, height, depth: 1 } };
+    let mut pixels = vec![0u8; width * height * bytes];
+    let p = NonNull::from(&mut pixels[0]).cast();
+    unsafe {
+        from.getBytes_bytesPerRow_fromRegion_mipmapLevel(p, width * bytes, region, 0);
+        to.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, p, width * bytes);
+    }
+}
+
 impl Renderer {
     pub fn new(device: Device) -> Renderer {
         Renderer {
@@ -97,13 +110,16 @@ impl Renderer {
             // Frames on their way still use the old ones.
             *textures = Default::default();
         }
+        let heights = atlas.heights();
         for (i, list) in atlas.take_uploads().into_iter().enumerate() {
             let (format, bytes) =
                 if i == 0 { (MTLPixelFormat::R8Unorm, 1) } else { (MTLPixelFormat::BGRA8Unorm, 4) };
-            // The page of colors is rarely needed.
-            let size = if i == 1 && list.is_empty() && textures[1].is_none() { 1 } else { atlas::SIZE };
-            if textures[i].as_ref().is_none_or(|t| t.width() < size) {
-                textures[i] = Some(self.device.texture(format, size, size, MTLTextureUsage::ShaderRead));
+            let (w, h) = if heights[i] == 0 { (1, 1) } else { (atlas::SIZE, heights[i]) };
+            if textures[i].as_ref().is_none_or(|t| t.height() < h) {
+                let new = self.device.texture(format, w, h, MTLTextureUsage::ShaderRead);
+                if let Some(old) = textures[i].replace(new).filter(|t| t.width() == w) {
+                    copy(&old, textures[i].as_ref().expect("just created"), bytes);
+                }
             }
             let texture = textures[i].as_ref().expect("just created");
             for u in list {
@@ -125,7 +141,7 @@ impl Renderer {
         self.next.set((i + 1) % FRAMES);
         let mut buffers = self.buffers.borrow_mut();
         if buffers.get(i).is_none_or(|b| b.1 < bytes) {
-            let size = (bytes * 3 / 2).next_multiple_of(1 << 16);
+            let size = (bytes * 5 / 4).next_multiple_of(1 << 14);
             let options = MTLResourceOptions::StorageModeShared;
             let new = self.device.device.newBufferWithLength_options(size, options).expect("enough memory");
             if i < buffers.len() { buffers[i] = (new, size) } else { buffers.push((new, size)) }

@@ -3,7 +3,12 @@
 
 use std::cell::RefCell;
 
+/// Width of a page, and how high it can become.
 pub const SIZE: usize = 2048;
+
+/// Pages begin this high and double when they are full, since most windows
+/// need little.
+const FIRST: usize = 256;
 
 /// Pixels to copy into the texture before the next frame.
 pub struct Upload {
@@ -54,18 +59,27 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    /// Adds a bitmap and returns its place as left, top, right and bottom
-    /// between 0 and 1, or nothing if the page is full.
+    /// Adds a bitmap and returns its place as left, top, right and bottom in
+    /// pixels, or nothing if the page is full.
     pub fn add(&self, colored: bool, w: usize, h: usize, pixels: Vec<u8>) -> Option<[f32; 4]> {
         debug_assert_eq!(pixels.len(), w * h * if colored { 4 } else { 1 });
         let page = &mut self.pages.borrow_mut()[usize::from(colored)];
         let (x, y) = page.place(w, h)?;
         page.uploads.push(Upload { x, y, w, h, pixels });
-        Some([x, y, x + w, y + h].map(|v| v as f32 / SIZE as f32))
+        Some([x, y, x + w, y + h].map(|v| v as f32))
     }
 
     pub fn clear(&self) {
         *self.pages.borrow_mut() = Default::default();
+    }
+
+    /// How high the textures have to be. Without colors, which are rarely
+    /// needed, their page is empty.
+    pub fn heights(&self) -> [usize; 2] {
+        self.pages.borrow().each_ref().map(|p| match p.bottom {
+            0 => 0,
+            b => b.next_power_of_two().max(FIRST),
+        })
     }
 
     pub fn take_uploads(&self) -> [Vec<Upload>; 2] {
@@ -84,10 +98,11 @@ mod tests {
         let a = Atlas::default();
         let mut places: Vec<[usize; 4]> = vec![];
         let mut full = false;
+        assert_eq!(a.heights(), [0, 0]);
         for i in 0..40_000 {
             let (w, h) = (10 + i * 7 % 23, 14 + i * 5 % 19);
             match a.add(false, w, h, vec![0; w * h]) {
-                Some(uv) => places.push(uv.map(|v| (v * SIZE as f32) as usize)),
+                Some(uv) => places.push(uv.map(|v| v as usize)),
                 None => {
                     full = true;
                     break;
@@ -95,6 +110,7 @@ mod tests {
             }
         }
         assert!(full && places.len() > 4000, "{}", places.len());
+        assert_eq!(a.heights(), [SIZE, 0]);
         let mut used = vec![false; SIZE * SIZE];
         for [x, y, right, bottom] in places {
             for y in y..bottom {
@@ -105,5 +121,6 @@ mod tests {
         }
         a.clear();
         assert!(a.add(false, 10, 10, vec![0; 100]).is_some());
+        assert_eq!(a.heights(), [FIRST, 0]);
     }
 }

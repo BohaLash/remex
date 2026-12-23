@@ -52,8 +52,8 @@ static float gauss_edge(float x, float sigma) {
 
 fragment float4 fragment_main(Pixel in [[stage_in]], constant Shape* shapes [[buffer(0)]],
                               texture2d<float> mask [[texture(0)]], texture2d<float> colors [[texture(1)]]) {
-    constexpr sampler near(filter::nearest);
-    constexpr sampler smooth(filter::linear);
+    constexpr sampler near(coord::pixel, filter::nearest);
+    constexpr sampler smooth(coord::pixel, filter::linear);
     constant Shape& s = shapes[in.id];
     float4 c = s.color;
     float2 p = in.at.xy;
@@ -64,8 +64,7 @@ fragment float4 fragment_main(Pixel in [[stage_in]], constant Shape* shapes [[bu
     } else if (kind == 2) {
         // Colors are already multiplied with alpha.
         // Nothing of the neighbors in the atlas may come in at the edges.
-        float2 half_pixel = 0.5 / float2(colors.get_width(), colors.get_height());
-        float4 t = colors.sample(smooth, clamp(in.uv, s.uv.xy + half_pixel, s.uv.zw - half_pixel));
+        float4 t = colors.sample(smooth, clamp(in.uv, s.uv.xy + 0.5, s.uv.zw - 0.5));
         return float4(t.rgb * c.rgb, t.a) * c.a;
     } else if (kind == 0) {
         if (s.shape.x > 0.0 || s.shape.y > 0.0) {

@@ -33,12 +33,13 @@ reimagined, Remex is Sublime Text reimagined.
 
 | Memory | Remex | Sublime Text | Zed |
 |---|--:|--:|--:|
-| An empty window | **67 MB** | 149 MB | 106 MB |
-| A source file with 800 lines | **79 MB** | 174 MB | 119 MB |
-| 50 tabs | **82 MB** | 185 MB | 168 MB |
-| A Rust file with 60,000 lines | **84 MB** | 181 MB | 199 MB |
-| A log of 200 MB | **79 MB** | 507 MB | 701 MB |
-| A log of 1 GB | **94 MB** | not measured | not measured |
+| An empty window | **29 MB** | 149 MB | 106 MB |
+| A source file with 800 lines | **31 MB** | 174 MB | 119 MB |
+| 50 tabs | **32 MB** | 185 MB | 168 MB |
+| A Rust file with 60,000 lines | **35 MB** | 181 MB | 199 MB |
+| A log of 200 MB | **31 MB** | 507 MB | 701 MB |
+| A log of 1 GB | **31 MB** | not measured | not measured |
+| A minimized window with 100 lines | **16 MB** | 154 MB | 115 MB |
 
 From a key to the first change on the screen:
 
@@ -69,9 +70,12 @@ settings; Zed ran without language servers and AI. How to read this:
   launch after a restart of the computer were not measured.
 - *Memory* is what the Activity Monitor shows, with all child processes, four to
   ten seconds after the launch, in windows of the size that each editor chooses.
-  macOS keeps two or three pictures of a window, and for Remex each is 13 MB.
-  The table shows it with two, but for the log of 1 GB; with a third one all of
-  its numbers are 13 MB higher. Support for Python plugins adds 29 MB, once
+  By then Remex has nothing to do and gives back what it needs only for drawing.
+  While you type or scroll it takes about 20 MB more, and for a moment up to
+  33 MB: macOS keeps two or three pictures of a window then, each of 13 MB in
+  a window of this size. In one that fills the screen of the MacBook the 100
+  lines take 37 MB. A minimized window does not count its picture, which macOS
+  may take when it needs the memory. Support for Python plugins adds 16 MB, once
   there is such a plugin.
 - The times of keys are medians of 7 to 24 presses. Differences of a few
   milliseconds, as for Find, mean nothing. The minimap of Zed is off by default,

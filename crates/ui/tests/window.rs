@@ -897,3 +897,19 @@ fn panels_with_input() {
     assert!(s.t.app.effects.iter().any(|e| matches!(e, Effect::OpenUrl(u) if u == "hello")));
     assert!(!s.sees("hello"));
 }
+
+#[test]
+fn closed_tabs_are_forgotten() {
+    let mut s = Screen::new("ui-forget");
+    s.t.open("", "first");
+    s.draw();
+    let few = s.ui.remembered();
+    for _ in 0..5 {
+        let v = s.t.open("Rust", "fn f() {}\n");
+        s.draw();
+        assert!(s.ui.remembered() > few);
+        s.t.app.close_view(v);
+        s.draw();
+        assert_eq!(s.ui.remembered(), few);
+    }
+}

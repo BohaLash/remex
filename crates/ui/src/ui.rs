@@ -468,6 +468,8 @@ impl Ui {
             let rows = &self.tab_rows;
             self.tab_slides.retain(|v, _| rows.iter().any(|r| r.tabs.iter().any(|t| t.0 == *v)));
         }
+        // Nothing is kept for tabs that were closed.
+        self.views.retain(|v, _| app.views.contains_key(v));
         self.scene = scene;
         self.animations = animations;
         app.parse_in_background();
@@ -551,6 +553,11 @@ impl Ui {
 
     pub(crate) fn target(&self, at: (f32, f32)) -> Option<(Rect, Target)> {
         self.hits.iter().rev().find(|h| h.0.contains(at)).cloned()
+    }
+
+    /// For how many views something is remembered.
+    pub fn remembered(&self) -> usize {
+        self.views.len()
     }
 
     pub fn cursor(&self) -> Cursor {

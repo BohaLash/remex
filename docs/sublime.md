@@ -19,6 +19,11 @@ your own, and `Installed Packages/<Name>.sublime-package`.
 | `.tmPreferences` | Comments, indentation and symbols |
 | `.sublime-project` | Projects |
 
+On the Mac, shortcuts that you give to menu items in System Settings → Keyboard →
+Keyboard Shortcuts → App Shortcuts come before every key map. So do the keys with
+which the system arranges windows, such as globe+ctrl+F. Shortcuts that work in
+all applications never reach Remex.
+
 **Preferences › Import from Sublime Text…** copies your packages and settings.
 It changes nothing in Sublime Text and overwrites nothing in Remex.
 

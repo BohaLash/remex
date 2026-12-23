@@ -524,8 +524,11 @@ impl RemexView {
     /// Runs a shortcut before the system looks for it in the menus. Returns
     /// whether there was one.
     pub fn shortcut_first(&self, e: &NSEvent) -> bool {
-        let done = keys::is_for_key_map(e) && self.shortcut(e);
-        self.ivars().tried.set(!done && keys::is_for_key_map(e));
+        // The system arranges windows with the globe key. What it does not use
+        // comes back as a normal key press.
+        let last = keys::may_have_globe(e);
+        let done = !last && keys::is_for_key_map(e) && self.shortcut(e);
+        self.ivars().tried.set(last || !done && keys::is_for_key_map(e));
         done
     }
 

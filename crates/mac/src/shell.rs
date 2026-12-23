@@ -321,6 +321,10 @@ fn send_keys_directly(mtm: MainThreadMarker) {
         let Some((w, view)) = window.and_then(|w| Some((w.clone(), view::of_window(&w)?))) else {
             return e.as_ptr();
         };
+        // Who gave a menu item another key wants that more than any key map.
+        if menubar::run_custom(mtm, event) {
+            return null_mut();
+        }
         if !keys::may_be_in_menu(event) {
             w.sendEvent(event);
             return null_mut();
@@ -721,7 +725,6 @@ fn run_effect(e: Effect) {
             }
         }
         Effect::MenuChanged => {
-            menubar::changed();
             with(|s| {
                 if s.watcher.is_some() {
                     s.watch();
@@ -1117,6 +1120,7 @@ define_class!(
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn active(&self, _: &NSNotification) {
+            keys::read_custom();
             // Files may have changed where nobody watches.
             later(|s| {
                 for v in s.app.views.keys().copied().collect::<Vec<_>>() {
@@ -1143,7 +1147,6 @@ define_class!(
                 s.app.window_focused(id, true);
                 s.app.redraw = true;
             });
-            menubar::changed();
         }
 
         #[unsafe(method(windowDidResignKey:))]

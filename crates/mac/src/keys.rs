@@ -1,8 +1,95 @@
 //! From key events to the names that keymaps use, and to menu shortcuts.
 
+use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags as Flags};
+use objc2_foundation::{NSDictionary, NSString, NSUserDefaults, ns_string};
 use remex_editor::context::KeyPress;
 use remex_editor::keymap::{Key, mods};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+thread_local! {
+    /// The keys that the user gave to menu items in the system's settings, and
+    /// the titles of these items.
+    static CUSTOM: RefCell<Vec<(u8, char, String)>> = const { RefCell::new(vec![]) };
+}
+
+/// Reads the shortcuts that the user made for this application or for all.
+pub fn read_custom() {
+    let name = ns_string!("NSUserKeyEquivalents");
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let all = defaults.persistentDomainForName(ns_string!("NSGlobalDomain"));
+    let all = all.and_then(|d| d.objectForKey(name));
+    let mut found = HashMap::new();
+    // Those for this application are the last, and win.
+    let both = all.into_iter().chain(defaults.objectForKey(name));
+    for d in both.filter_map(|d| d.downcast::<NSDictionary>().ok()) {
+        for title in d.allKeys().iter() {
+            let key = d.objectForKey(&title).and_then(|k| k.downcast::<NSString>().ok());
+            if let (Ok(title), Some(key)) = (title.downcast::<NSString>(), key) {
+                found.insert(title.to_string(), custom(&key.to_string()));
+            }
+        }
+    }
+    let found = found.into_iter().filter_map(|(title, key)| key.map(|(held, c)| (held, c, title)));
+    CUSTOM.with(|c| c.replace(found.collect()));
+}
+
+/// Reads a shortcut as the system writes it, such as `@$k` for shift+cmd+k.
+fn custom(text: &str) -> Option<(u8, char)> {
+    let mut held = 0;
+    let mut rest = text.chars();
+    loop {
+        held |= match rest.next()? {
+            '@' if !rest.as_str().is_empty() => mods::SUPER,
+            '^' if !rest.as_str().is_empty() => mods::CTRL,
+            '~' if !rest.as_str().is_empty() => mods::ALT,
+            '$' if !rest.as_str().is_empty() => mods::SHIFT,
+            '\0' => return None,
+            c => {
+                let shift = if c.is_uppercase() { mods::SHIFT } else { 0 };
+                return Some((held | shift, c.to_lowercase().next()?));
+            }
+        }
+    }
+}
+
+/// The titles of the menu items that the user gave this key.
+pub fn custom_items(e: &NSEvent) -> Vec<String> {
+    CUSTOM.with(|all| {
+        let all = all.borrow();
+        let held = modifiers(e.modifierFlags());
+        if !all.iter().any(|(m, ..)| *m == held) {
+            return vec![];
+        }
+        let first =
+            |s: Option<Retained<NSString>>| s.and_then(|s| s.to_string().to_lowercase().chars().next());
+        let mut names = [
+            first(e.charactersIgnoringModifiers()),
+            first(e.charactersByApplyingModifiers(Flags::empty())),
+            None,
+        ];
+        // Layouts without Latin letters.
+        if !names[1].is_some_and(|c| c.is_ascii()) && !names[0].is_some_and(is_named) {
+            names[2] = US.get(usize::from(e.keyCode())).and_then(|k| k.chars().next());
+        }
+        let fits = all.iter().filter(|(m, k, _)| *m == held && names.contains(&Some(*k)));
+        fits.map(|(.., title)| title.clone()).collect()
+    })
+}
+
+/// May this be made with the globe key? Arrows and the like always look so. The
+/// system arranges windows with them and the control key.
+pub fn may_have_globe(e: &NSEvent) -> bool {
+    let flags = e.modifierFlags();
+    let first = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+    flags.contains(Flags::Function) && first.is_some_and(|c| !is_named(c) || flags.contains(Flags::Control))
+}
+
+/// Is this an arrow, a function key or the like?
+fn is_named(c: char) -> bool {
+    ('\u{F700}'..='\u{F8FF}').contains(&c)
+}
 
 pub fn modifiers(f: Flags) -> u8 {
     [
@@ -21,7 +108,7 @@ pub fn modifiers(f: Flags) -> u8 {
 pub fn may_be_in_menu(e: &NSEvent) -> bool {
     let flags = e.modifierFlags();
     let first = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
-    let named = first.is_some_and(|c| ('\u{F700}'..='\u{F8FF}').contains(&c));
+    let named = first.is_some_and(is_named);
     flags.intersects(Flags::Command | Flags::Control) || flags.contains(Flags::Function) && !named
 }
 
@@ -135,4 +222,19 @@ pub fn equivalent(k: &Key) -> Option<(String, Flags)> {
     flags.set(Flags::Option, k.mods & mods::ALT != 0);
     flags.set(Flags::Shift, k.mods & mods::SHIFT != 0);
     Some((c.to_string(), flags))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_of_the_system_settings() {
+        assert_eq!(custom("@~^d"), Some((mods::SUPER | mods::ALT | mods::CTRL, 'd')));
+        assert_eq!(custom("$@K"), Some((mods::SUPER | mods::SHIFT, 'k')));
+        assert_eq!(custom("\u{F708}"), Some((0, '\u{F708}')));
+        assert_eq!(custom("@$"), Some((mods::SUPER, '$')));
+        assert_eq!(custom("\0"), None);
+        assert_eq!(custom(""), None);
+    }
 }

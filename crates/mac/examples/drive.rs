@@ -13,7 +13,8 @@ fn main() {}
 mod mac {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Flags, NSEventType};
-    use objc2_foundation::{NSPoint, NSString};
+    use objc2_core_graphics::{CGEvent, CGEventFlags};
+    use objc2_foundation::{NSArgumentDomain, NSDictionary, NSPoint, NSString, NSUserDefaults, ns_string};
     use remex_editor::app::Handle;
     use remex_editor::prefs::{Bundle, Paths};
     use remex_editor::{App, preload};
@@ -102,6 +103,80 @@ mod mac {
         }
     }
 
+    /// Sends control and globe with a key. The system only takes real events.
+    fn globe_key(code: u16) {
+        for down in [true, false] {
+            let e = CGEvent::new_keyboard_event(None, code, down).unwrap();
+            CGEvent::set_flags(Some(&e), CGEventFlags::MaskControl | CGEventFlags::MaskSecondaryFn);
+            CGEvent::post_to_pid(std::process::id() as i32, Some(&e));
+        }
+    }
+
+    /// Gives menu items other keys, as the system's settings do, for this run.
+    fn give_custom_keys() {
+        let names = ["Upper Case", "Lower Case", "Title Case", "Swap Case"].map(NSString::from_str);
+        let keys = ["@~^u", "\u{F708}", "~$j", "@d"].map(NSString::from_str);
+        let keys = NSDictionary::from_retained_objects(&names.each_ref().map(|n| &**n), &keys);
+        let all = NSDictionary::from_slices(&[ns_string!("NSUserKeyEquivalents")], &[keys.as_ref()]);
+        unsafe { NSUserDefaults::standardUserDefaults().setVolatileDomain_forName(&all, NSArgumentDomain) };
+    }
+
+    /// The size of the front window, and whether all are in the Dock.
+    fn front(d: &Driver) -> (f64, f64, bool) {
+        d.get(|_| {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            let size = app.keyWindow().map_or((0.0, 0.0), |w| (w.frame().size.width, w.frame().size.height));
+            (size.0, size.1, app.windows().iter().any(|w| w.isMiniaturized()))
+        })
+    }
+
+    /// Shortcuts that belong to the user or the system come before key maps.
+    fn system_keys(d: &Driver) {
+        let check = |what: &str, ok: bool, seen: &dyn std::fmt::Debug| {
+            println!("{} {what}: {seen:?}", if ok { "ok  " } else { "FAIL" });
+        };
+        let own = Flags::Command | Flags::Control | Flags::Option;
+        d.act(|| key("a", "a", 0, Flags::Command));
+        d.act(move || key("\u{15}", "u", 32, own));
+        d.expect("a custom key", "«AB C»");
+        d.act(|| key("\u{F708}", "\u{F708}", 96, Flags::Function));
+        d.expect("a custom function key", "«ab c»");
+        d.act(|| key("Ô", "J", 38, Flags::Option | Flags::Shift));
+        d.expect("a custom key that would type", "«Ab C»");
+        d.act(|| key("d", "d", 2, Flags::Command));
+        d.expect("a custom key that a key map has, too", "«aB c»");
+        d.act(move || key("\u{13}", "г", 32, own));
+        d.expect("a custom key in another alphabet", "«AB C»");
+        for _ in 0..5 {
+            d.act(|| key("z", "z", 6, Flags::Command));
+        }
+        d.expect("undo of all these", "«ab c»");
+        let wait = || std::thread::sleep(Duration::from_millis(1000));
+        let before = front(d);
+        d.act(|| globe_key(3));
+        wait();
+        let after = front(d);
+        check("globe+ctrl+f fills the screen", after.0 > before.0 && after.1 > before.1, &(before, after));
+        d.act(|| globe_key(15));
+        wait();
+        check("globe+ctrl+r brings the size back", front(d).0 < after.0, &front(d));
+        d.expect("these keys do not reach the text", "«ab c»");
+        let arrow = Flags::Control | Flags::Function | Flags::NumericPad;
+        d.act(move || key("\u{F702}", "\u{F702}", 123, arrow));
+        d.expect("control with an arrow", "ab |c");
+        d.act(|| key("a", "a", 0, Flags::Command));
+        d.act(|| key("m", "m", 46, Flags::Command));
+        wait();
+        check("cmd+m", front(d).2, &front(d));
+        d.act(|| {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            for w in app.windows().iter().filter(|w| w.isMiniaturized()) {
+                w.makeKeyAndOrderFront(None);
+            }
+        });
+        wait();
+    }
+
     fn script(d: &Driver) {
         while d.get(|app| app.focused_view().is_none() && app.windows.is_empty()) {}
         std::thread::sleep(Duration::from_millis(500));
@@ -133,6 +208,7 @@ mod mac {
         d.act(|| key("z", "z", 6, Flags::Command));
         d.act(|| key("9", "9", 25, Flags::Command | Flags::Control | Flags::Option));
         d.expect("a shortcut without a meaning", "«ab c»");
+        system_keys(d);
         let tabs = || d.get(|app| app.windows[0].groups[0].tabs.len());
         let before = tabs();
         d.act(|| key("n", "n", 45, Flags::Command));
@@ -184,6 +260,7 @@ mod mac {
                     .unwrap();
             }
         }
+        give_custom_keys();
         remex_mac::run(remex_mac::Options {
             preloaded: preload::start(Paths { root: home }, Bundle::default, vec![], false),
             open: Box::new(|app| {

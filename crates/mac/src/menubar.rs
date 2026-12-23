@@ -7,24 +7,25 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSEventType, NSMenu,
-    NSMenuItem,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSEventType,
+    NSMenu, NSMenuItem,
 };
 use objc2_foundation::{NSPoint, NSString, ns_string};
 use remex_editor::WindowId;
 use remex_ui::menu::{self, MenuItem};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+/// Tags of items count from here, far from those that the system uses.
+const FIRST_TAG: isize = 1 << 32;
+/// The tag of own lines in the window menu.
+const LINE: isize = FIRST_TAG;
 
 thread_local! {
     static MAIN: RefCell<Vec<MenuItem>> = const { RefCell::new(vec![]) };
-    static STALE: Cell<bool> = const { Cell::new(true) };
-    /// Commands of the items that were created, by their tag.
-    static ITEMS: RefCell<Vec<(Option<WindowId>, MenuItem)>> = const { RefCell::new(vec![]) };
-}
-
-/// The next menu that opens is read again.
-pub fn changed() {
-    STALE.set(true);
+    /// Commands of the items that there are, by their tag.
+    static ITEMS: RefCell<HashMap<isize, (Option<WindowId>, MenuItem)>> = RefCell::default();
+    static LAST_TAG: Cell<isize> = const { Cell::new(FIRST_TAG) };
 }
 
 const TITLES: [&str; 11] =
@@ -46,16 +47,82 @@ pub fn install(mtm: MainThreadMarker, delegate: &Delegate) {
         item.setSubmenu(Some(&menu));
         bar.addItem(&item);
         if title.to_string() == "Window" {
-            NSApplication::sharedApplication(mtm).setWindowsMenu(Some(&menu));
+            window_menu(mtm, &menu);
         }
     }
     NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
 }
 
-fn load() {
-    if STALE.replace(false) {
-        ITEMS.with(|i| i.borrow_mut().retain(|x| x.0.is_some()));
+/// The system adds the windows to this menu, and its own ways to arrange them.
+fn window_menu(mtm: MainThreadMarker, menu: &NSMenu) {
+    menu.setAutoenablesItems(true);
+    menu.addItem(&plain(mtm, "Minimize", sel!(performMiniaturize:), "m"));
+    menu.addItem(&plain(mtm, "Zoom", sel!(performZoom:), ""));
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
+    menu.addItem(&plain(mtm, "Bring All to Front", sel!(arrangeInFront:), ""));
+    let app = NSApplication::sharedApplication(mtm);
+    app.setWindowsMenu(Some(menu));
+    // The first window had its title before there was a menu.
+    for w in app.windows().iter().filter(|w| !w.isExcludedFromWindowsMenu()) {
+        app.changeWindowsItem_title_filename(&w, &w.title(), false);
     }
+}
+
+/// Runs the menu item to which the user gave this key, if there is one.
+pub fn run_custom(mtm: MainThreadMarker, e: &NSEvent) -> bool {
+    let titles = keys::custom_items(e);
+    if titles.is_empty() {
+        return false;
+    }
+    load();
+    titles.iter().any(|t| {
+        // The system writes a path as `\u{1b}Edit\u{1b}Copy`.
+        let path: Vec<&str> = t.split('\u{1b}').filter(|s| !s.is_empty()).collect();
+        let exact = t.starts_with('\u{1b}');
+        // Making the menus of the system takes longer than all the rest.
+        if let Some(m) = MAIN.with(|m| find(&m.borrow(), &path, exact).cloned()) {
+            if !m.disabled {
+                run(None, m);
+            }
+            return true;
+        }
+        let bar = NSApplication::sharedApplication(mtm).mainMenu();
+        bar.is_some_and(|bar| run_item(&bar, &path, exact))
+    })
+}
+
+/// The first item with this title, or at this path.
+fn find<'a>(items: &'a [MenuItem], path: &[&str], exact: bool) -> Option<&'a MenuItem> {
+    let (first, rest) = path.split_first()?;
+    items.iter().filter(|i| !i.separator).find_map(|i| match i.children.is_empty() {
+        true => Some(i).filter(|i| i.caption == *first && rest.is_empty() && !i.command.is_empty()),
+        false if exact => find(&i.children, rest, true).filter(|_| i.caption == *first),
+        false => find(&i.children, path, false),
+    })
+}
+
+/// Runs the first item of the system with this title, or at this path.
+fn run_item(menu: &NSMenu, path: &[&str], exact: bool) -> bool {
+    let Some((first, rest)) = path.split_first() else { return false };
+    menu.itemArray().iter().enumerate().any(|(at, i)| {
+        let sub = i.submenu();
+        // Items of the bar have the title of their menu.
+        let title = sub.as_ref().map_or(i.title(), |m| m.title()).to_string();
+        match sub {
+            Some(m) if exact => title == *first && run_item(&m, rest, true),
+            Some(m) => run_item(&m, path, false),
+            None if title == *first && rest.is_empty() && !i.isHidden() => {
+                if i.isEnabled() {
+                    menu.performActionForItemAtIndex(at as isize);
+                }
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+fn load() {
     // Check marks may have changed at any time.
     if let Some(m) = with(|s| menu::load(&mut s.app, "Main")) {
         MAIN.with(|x| x.replace(m));
@@ -72,19 +139,51 @@ fn only_looks_for_key(mtm: MainThreadMarker) -> bool {
 }
 
 pub fn fill(menu: &NSMenu, delegate: &Delegate) {
+    if !only_looks_for_key(delegate.mtm()) {
+        load();
+        make(menu, delegate);
+    }
+}
+
+/// Makes the items of a menu again.
+fn make(menu: &NSMenu, delegate: &Delegate) {
     let mtm = delegate.mtm();
     let title = menu.title().to_string();
-    if only_looks_for_key(mtm) {
+    let is_own = |i: &NSMenuItem| {
+        i.isSeparatorItem() && i.tag() == LINE || ITEMS.with(|x| x.borrow().contains_key(&i.tag()))
+    };
+    let own: Vec<_> = menu.itemArray().iter().filter(|i| is_own(i)).collect();
+    forget(menu);
+    let items = MAIN.with(|m| m.borrow().iter().find(|m| m.caption == title).map(|m| m.children.clone()));
+    let items = items.unwrap_or_default();
+    if title == "Window" {
+        // The other items belong to the system.
+        own.iter().for_each(|i| menu.removeItem(i));
+        for (at, i) in items.iter().enumerate() {
+            let item = build(mtm, None, i, delegate);
+            if i.separator {
+                item.setTag(LINE);
+            }
+            menu.insertItem_atIndex(&item, at as isize);
+        }
         return;
     }
-    load();
     menu.removeAllItems();
     if title == "Remex" {
         return application_menu(mtm, menu, delegate);
     }
-    let items = MAIN.with(|m| m.borrow().iter().find(|m| m.caption == title).map(|m| m.children.clone()));
-    for i in items.unwrap_or_default() {
-        menu.addItem(&build(mtm, None, &i, delegate));
+    for i in &items {
+        menu.addItem(&build(mtm, None, i, delegate));
+    }
+}
+
+/// Drops the commands of items that are about to be made again.
+fn forget(menu: &NSMenu) {
+    for i in menu.itemArray().iter() {
+        ITEMS.with(|x| x.borrow_mut().remove(&i.tag()));
+        if let Some(m) = i.submenu() {
+            forget(&m);
+        }
     }
 }
 
@@ -144,12 +243,10 @@ fn build(
     let item = plain(mtm, &m.caption, shared.unwrap_or(sel!(menuCommand:)), "");
     if shared.is_none() {
         unsafe { item.setTarget(Some(delegate)) };
-        let tag = ITEMS.with(|i| {
-            let mut items = i.borrow_mut();
-            items.push((window, MenuItem { children: vec![], ..m.clone() }));
-            items.len() - 1
-        });
-        item.setTag(tag as isize);
+        let tag = LAST_TAG.get() + 1;
+        LAST_TAG.set(tag);
+        ITEMS.with(|i| i.borrow_mut().insert(tag, (window, MenuItem { children: vec![], ..m.clone() })));
+        item.setTag(tag);
     }
     if let Some((key, flags)) = m.key.as_ref().and_then(keys::equivalent) {
         item.setKeyEquivalent(&NSString::from_str(&key));
@@ -171,13 +268,16 @@ fn build(
 }
 
 pub fn activate(tag: isize) {
-    let item = ITEMS.with(|i| i.borrow().get(tag as usize).cloned());
-    if let Some((window, m)) = item {
-        shell::later(move |s| {
-            let window = window.or(s.app.active_window).filter(|w| s.app.window(*w).is_some());
-            menu::activate(&mut s.app, window, &m);
-        });
+    if let Some((window, m)) = ITEMS.with(|i| i.borrow().get(&tag).cloned()) {
+        run(window, m);
     }
+}
+
+fn run(window: Option<WindowId>, m: MenuItem) {
+    shell::later(move |s| {
+        let window = window.or(s.app.active_window).filter(|w| s.app.window(*w).is_some());
+        menu::activate(&mut s.app, window, &m);
+    });
 }
 
 /// Shows a context menu and waits until it is closed.
@@ -186,12 +286,36 @@ pub fn pop_up(mtm: MainThreadMarker, window: WindowId, name: &str, view: &RemexV
     if items.is_empty() {
         return;
     }
-    ITEMS.with(|i| i.borrow_mut().clear());
-    changed();
+    // Those of the last context menu.
+    ITEMS.with(|i| i.borrow_mut().retain(|_, x| x.0.is_none()));
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
     menu.setAutoenablesItems(false);
     for i in &items {
         menu.addItem(&build(mtm, Some(window), i, &delegate));
     }
     menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(view));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_of_custom_shortcuts() {
+        let item = |caption: &str, command: &str, children| MenuItem {
+            caption: caption.into(),
+            command: command.into(),
+            children,
+            ..Default::default()
+        };
+        let case = item("Case", "", vec![item("Upper", "upper", vec![]), item("Copy", "other", vec![])]);
+        let bar = [item("Edit", "", vec![case, item("Copy", "copy", vec![])])];
+        let run = |path: &[&str], exact| find(&bar, path, exact).map(|m| m.command.clone());
+        assert_eq!(run(&["Upper"], false).as_deref(), Some("upper"));
+        assert_eq!(run(&["Edit", "Copy"], true).as_deref(), Some("copy"));
+        assert_eq!(run(&["Edit", "Case", "Copy"], true).as_deref(), Some("other"));
+        assert_eq!(run(&["Upper"], true), None);
+        assert_eq!(run(&["Case"], false), None);
+        assert_eq!(run(&[], false), None);
+    }
 }

@@ -11,6 +11,7 @@ use remex_editor::find::{FindFlags, Finder};
 use remex_editor::highlight::{Highlighter, LineSpans, Part};
 use remex_editor::layout::GlyphKind;
 use remex_editor::phantom::{Phantom, Place};
+use remex_editor::spell;
 use remex_editor::view::region_flags as rf;
 use remex_editor::{App, Region, ViewId, WindowId};
 use remex_text::Rope;
@@ -433,6 +434,9 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
         selection(p, app, v, &scheme, &rows, x0, h, em, look.focused);
         glyphs(p, &mut app.buffer_mut(v).highlighter, &scheme, &rows, &rope, &fonts, x0, h);
         old_text(ui, p, app, v, &scheme, &old, &fonts, x0, h);
+        if spell::is_on(app, v) {
+            misspellings(p, app, v, &scheme, &rows, &fonts, x0, h, em);
+        }
         white_space(p, app, v, &scheme, &rows, &rope, x0, h, em);
         regions(p, app, v, &scheme, &rows, x0, h, em, true);
         if look.focused || !widget {
@@ -840,6 +844,30 @@ fn glyphs(
                 }
                 GlyphKind::Tab | GlyphKind::Phantom(_) => {}
             }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn misspellings(
+    p: &mut Painter,
+    app: &mut App,
+    v: ViewId,
+    s: &ColorScheme,
+    rows: &[Row],
+    fonts: &Fonts,
+    x: f32,
+    h: f32,
+    em: f32,
+) {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
+    let words = spell::in_lines(app, v, first.line..last.line + 1);
+    let m = p.backend.metrics(fonts.variants[0]);
+    let y = (h + m.ascent - m.descent) / 2.0 + 1.5;
+    let color = s.global("misspelling").unwrap_or(Color::from_rgba8([0xe0, 0x40, 0x40, 255]));
+    for word in words {
+        for (i, x0, x1) in extents(rows, &Region::new(word.start, word.end), em) {
+            p.squiggle(x + x0, rows[i].y + y, x1 - x0, color);
         }
     }
 }

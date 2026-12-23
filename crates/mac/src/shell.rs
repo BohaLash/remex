@@ -23,6 +23,7 @@ use remex_editor::app::{ChoiceDone, FileDialog, FontDone, PathsDone};
 use remex_editor::layout::Measure;
 use remex_editor::prefs::Prefs;
 use remex_editor::preload::Preloaded;
+use remex_editor::spell::Checked;
 use remex_editor::{App, Effect, Platform, WindowId};
 use remex_ui::scene::kind;
 use remex_ui::{Instance, Ui};
@@ -156,6 +157,18 @@ impl Platform for Mac {
 
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         self.waker.clone()
+    }
+
+    fn check_spelling(&self, texts: Vec<String>, language: Option<String>, done: Checked) {
+        crate::spelling::check(&texts, language, done);
+    }
+
+    fn suggest_spelling(&self, word: &str, language: Option<String>) -> Vec<String> {
+        crate::spelling::suggest(word, language)
+    }
+
+    fn spelling_languages(&self) -> Vec<String> {
+        crate::spelling::languages()
     }
 }
 

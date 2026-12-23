@@ -27,6 +27,15 @@
 	// Compare with what is staged ("index") or with the last commit ("head")
 	"git_diff_target": "index",
 
+	// Spelling, checked by the system. The dictionary is a language such as
+	// "en_GB", or empty to find it out. In code only comments and strings are
+	// checked, as the selector says.
+	"spell_check": false,
+	"dictionary": "",
+	"spelling_selector": "(text, source comment, source string.quoted) - (text source - comment - string.quoted) - markup.raw - markup.underline.link - meta.tag - (entity - entity.name.section) - constant - punctuation - variable - keyword - storage - support - meta.interpolation - meta.path",
+	"added_words": [],
+	"ignored_words": [],
+
 	// Decorations of the text
 	"rulers": [],
 	"highlight_line": false,

@@ -32,6 +32,17 @@ pub trait Platform {
     fn set_clipboard(&self, text: &str);
     /// Wakes the main thread to run tasks.
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync>;
+    /// Finds misspelled words in the background. Without a language it is found
+    /// out from the texts.
+    fn check_spelling(&self, _texts: Vec<String>, _language: Option<String>, done: crate::spell::Checked) {
+        done(vec![]);
+    }
+    fn suggest_spelling(&self, _word: &str, _language: Option<String>) -> Vec<String> {
+        vec![]
+    }
+    fn spelling_languages(&self) -> Vec<String> {
+        vec![]
+    }
 }
 
 /// Gets each font that is chosen, and nothing if none was.
@@ -133,6 +144,7 @@ pub struct App {
     /// Text copied without a selection is pasted as whole lines.
     pub line_clipboard: Option<String>,
     pub macros: Macro,
+    pub spelling: crate::spell::Spelling,
     pub completions: crate::complete::Completions,
     pub popup: Option<Popup>,
     pub index: crate::symbols::Index,
@@ -192,6 +204,7 @@ impl App {
             clipboard_history: vec![],
             line_clipboard: None,
             macros: Macro::default(),
+            spelling: Default::default(),
             completions: Default::default(),
             popup: None,
             index: Default::default(),

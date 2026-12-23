@@ -1,5 +1,6 @@
 mod common;
 use common::Test;
+use remex_editor::spell;
 
 #[test]
 fn pairs_and_indentation() {
@@ -336,4 +337,60 @@ fn other_applications_get_and_replace_the_selection() {
     assert!(!t.app.can_share_selection(w));
     t.app.select(v, vec![remex_editor::Region::new(0, 16 << 20)]);
     assert!(t.app.can_share_selection(w));
+}
+
+#[test]
+fn misspelled_words_are_found() {
+    let mut t = Test::new("spelling");
+    let line = |t: &mut Test, v, n: usize| {
+        let mut found = vec![];
+        t.until(|app| {
+            found = spell::in_lines(app, v, n..n + 1);
+            !found.is_empty()
+        });
+        found.iter().map(|r| t.app.buffer(v).rope.text(r.clone())).collect::<Vec<_>>()
+    };
+    let v = t.open("Plain Text", "|a wordzz, my_zzname and wzzrd.\nfine\nlastzz here");
+    assert!(!spell::is_on(&t.app, v));
+    t.keys("f6");
+    assert!(spell::is_on(&t.app, v));
+    assert_eq!(line(&mut t, v, 0), ["wordzz", "wzzrd"]);
+    // Around the text and back.
+    let selected = |t: &mut Test, keys: &str, want: &str| {
+        t.keys(keys);
+        let v = t.app.focused_view().unwrap();
+        let is_there = t.until(|app| app.buffer(v).rope.text(app.view(v).selection.first().range()) == want);
+        assert!(is_there, "{keys}: {want}");
+    };
+    for want in ["wordzz", "wzzrd", "lastzz", "wordzz"] {
+        selected(&mut t, "ctrl+f6", want);
+    }
+    selected(&mut t, "ctrl+shift+f6", "lastzz");
+    selected(&mut t, "ctrl+f6", "wordzz");
+    assert_eq!(spell::suggestions(&t.app, v, "wordzz"), ["wordz"]);
+    t.run("correct_word", r#"{"word": "word"}"#);
+    assert!(t.app.text(v).starts_with("a word, my"));
+    t.run("undo", "");
+    assert!(t.app.text(v).starts_with("a wordzz, my"));
+    // Words that the user adds are fine, also in other places.
+    t.run("add_word", r#"{"word": "wordzz"}"#);
+    t.run("ignore_word", r#"{"word": "Lastzz"}"#);
+    assert_eq!(line(&mut t, v, 0), ["wzzrd"]);
+    assert!(spell::in_lines(&mut t.app, v, 2..3).is_empty());
+    // A word that is typed is not wrong yet.
+    t.keys("primary+down");
+    t.type_(" xzz");
+    for _ in 0..20 {
+        assert!(spell::in_lines(&mut t.app, v, 2..3).is_empty());
+        t.app.wait(std::time::Duration::from_millis(5));
+        t.settle();
+    }
+    t.type_(" ");
+    assert_eq!(line(&mut t, v, 2), ["xzz"]);
+    // In code only comments and strings are text.
+    let v = t.open("Python", "|import zzos\n# see zzcomment\nzzname = \"a zzstring\\n\"\n");
+    t.keys("f6");
+    assert_eq!(line(&mut t, v, 1), ["zzcomment"]);
+    assert_eq!(line(&mut t, v, 2), ["zzstring"]);
+    assert!(spell::in_lines(&mut t.app, v, 0..1).is_empty());
 }

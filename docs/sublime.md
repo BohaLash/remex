@@ -79,8 +79,11 @@ missing or different:
 - All plugins run in Python 3.14, also those for 3.3 and 3.8. Sublime Text Build
   4215 does the same unless you turn its Python 3.3 on. Much of what later
   versions of Python have removed is added again, as far as packages needed it.
-- There is no spell checker, so commands for it do nothing. The package Vintage is not part of Remex, and packages that build on it do not
-  load.
+- Spelling is checked by macOS, not with the dictionaries of Hunspell. `dictionary`
+  is a language, or empty to find it out for each sentence. A setting that names
+  a file, such as `en_US.dic`, counts as that language.
+- The package Vintage is not part of Remex, and packages that build on it do not
+  load. NeoVintageous does work.
 - Plugins with programs of their own for Windows only do not work elsewhere.
 
 ## All packages

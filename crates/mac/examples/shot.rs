@@ -35,6 +35,14 @@ mod mac {
             None
         }
         fn set_clipboard(&self, _: &str) {}
+        fn check_spelling(
+            &self,
+            texts: Vec<String>,
+            language: Option<String>,
+            done: remex_editor::spell::Checked,
+        ) {
+            remex_mac::spelling::check(&texts, language, done);
+        }
         fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
             Arc::new(|| {})
         }

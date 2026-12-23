@@ -28,6 +28,22 @@ impl Platform for Fake {
     fn set_clipboard(&self, text: &str) {
         *self.clipboard.borrow_mut() = text.to_owned();
     }
+    /// All words with `zz` are misspelled.
+    fn check_spelling(&self, texts: Vec<String>, _: Option<String>, done: remex_editor::spell::Checked) {
+        std::thread::spawn(move || {
+            let find = |t: &String| {
+                let word = |w: &str| {
+                    let at = w.as_ptr() as usize - t.as_ptr() as usize;
+                    w.contains("zz").then_some(at..at + w.len())
+                };
+                t.split(|c: char| !c.is_alphabetic()).filter_map(word).collect()
+            };
+            done(texts.iter().map(find).collect());
+        });
+    }
+    fn suggest_spelling(&self, word: &str, _: Option<String>) -> Vec<String> {
+        vec![word.replace("zz", "z")]
+    }
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         Arc::new(|| {})
     }

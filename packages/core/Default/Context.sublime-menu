@@ -1,4 +1,6 @@
 [
+	{ "caption": "Spelling", "command": "$spelling" },
+	{ "caption": "-", "id": "spelling" },
 	{ "caption": "Show Diff Hunk", "command": "toggle_inline_diff" },
 	{ "caption": "Revert Diff Hunk", "command": "revert_hunk" },
 	{ "caption": "-", "id": "diff" },

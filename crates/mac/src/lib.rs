@@ -7,6 +7,7 @@ mod keys;
 mod menubar;
 pub mod metal;
 mod shell;
+pub mod spelling;
 mod tabs;
 mod view;
 mod watch;

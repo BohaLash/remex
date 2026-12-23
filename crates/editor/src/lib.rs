@@ -40,6 +40,7 @@ pub mod quick;
 pub mod region;
 pub mod sidebar;
 pub mod snippet;
+pub mod spell;
 pub mod symbols;
 pub mod view;
 pub mod walk;

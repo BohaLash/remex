@@ -95,7 +95,7 @@ fn merge(into: &mut Vec<MenuItem>, items: &[Value]) {
 }
 
 /// Fills in lists such as recent files, key bindings and check marks.
-fn expand(app: &App, mut m: MenuItem) -> Vec<MenuItem> {
+fn expand(app: &mut App, mut m: MenuItem) -> Vec<MenuItem> {
     let path_items = |list: &[std::path::PathBuf], command: &str| {
         let item = |(i, p): (usize, &std::path::PathBuf)| {
             MenuItem::new(p.display().to_string(), command, &[("index", Value::Int(i as i64))])
@@ -107,6 +107,7 @@ fn expand(app: &App, mut m: MenuItem) -> Vec<MenuItem> {
         "$recent_folders" | "$recent_projects" => {
             return path_items(&app.recent_projects, "open_recent_project_or_workspace");
         }
+        "$spelling" => return spelling(app),
         "$file_types" => {
             m.command.clear();
             m.children = syntaxes(app);
@@ -143,6 +144,21 @@ fn expand(app: &App, mut m: MenuItem) -> Vec<MenuItem> {
         m.checked = is_checked(app, &m);
     }
     vec![m]
+}
+
+/// What to do about the misspelled word at the cursor.
+fn spelling(app: &mut App) -> Vec<MenuItem> {
+    let Some(v) = app.focused_view() else { return vec![] };
+    let Some((_, word)) = remex_editor::spell::word_at_caret(app, v) else { return vec![] };
+    let item =
+        |caption: &str, command: &str, word: &str| MenuItem::new(caption, command, &[("word", word.into())]);
+    let mut out: Vec<_> = (remex_editor::spell::suggestions(app, v, &word).iter().take(6))
+        .map(|w| item(w, "correct_word", w))
+        .collect();
+    out.push(MenuItem { separator: true, ..MenuItem::default() });
+    out.push(item("Add to Dictionary", "add_word", &word));
+    out.push(item("Ignore Word", "ignore_word", &word));
+    out
 }
 
 fn syntaxes(app: &App) -> Vec<MenuItem> {

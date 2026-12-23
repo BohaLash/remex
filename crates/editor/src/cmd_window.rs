@@ -150,6 +150,7 @@ pub const NAMES: &[&str] = &[
     "select",
     "select_by_index",
     "select_color_scheme",
+    "select_dictionary",
     "select_last_tab",
     "select_syntax",
     "select_theme",
@@ -683,6 +684,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         "set_file_type_menu" | "select_syntax" => quick::show_commands(app, w, "Set Syntax: "),
         "select_color_scheme" => select_resource(app, w, "color_scheme"),
         "select_theme" => select_resource(app, w, "theme"),
+        "select_dictionary" => crate::spell::select_dictionary(app, w),
         "show_menu" => {
             let menu = args.str("menu").unwrap_or("Context").to_owned();
             app.effects.push(Effect::ContextMenu(w, menu));

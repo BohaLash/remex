@@ -206,6 +206,11 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         }
         "next_modification" => crate::cmd_diff::go(app, v, true),
         "prev_modification" => crate::cmd_diff::go(app, v, false),
+        "next_misspelling" => crate::spell::go(app, v, true),
+        "prev_misspelling" => crate::spell::go(app, v, false),
+        "correct_word" => crate::spell::correct(app, v, args.str("word").unwrap_or("")),
+        "add_word" => crate::spell::learn(app, v, args, "added_words"),
+        "ignore_word" => crate::spell::learn(app, v, args, "ignored_words"),
         "toggle_inline_diff" => crate::cmd_diff::toggle(app, v, args),
         "revert_hunk" | "revert_modification" => crate::cmd_diff::revert(app, v),
         "drag_select" => app.drag_select = Some((v, args.clone())),

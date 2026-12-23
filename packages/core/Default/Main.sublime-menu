@@ -244,6 +244,13 @@
 			{ "caption": "Mac OS 9", "command": "set_line_ending", "args": {"type": "cr"} }
 		] },
 		{ "caption": "-" },
+		{ "caption": "Spelling", "children": [
+			{ "caption": "Check Spelling", "command": "toggle_setting", "args": {"setting": "spell_check"} },
+			{ "caption": "Next Misspelling", "command": "next_misspelling" },
+			{ "caption": "Previous Misspelling", "command": "prev_misspelling" },
+			{ "caption": "-" },
+			{ "caption": "Select Language…", "command": "select_dictionary" }
+		] },
 		{ "caption": "Word Wrap", "command": "toggle_setting", "args": {"setting": "word_wrap"} },
 		{ "caption": "Word Wrap Column", "children": [
 			{ "caption": "Automatic", "command": "set_setting", "args": {"setting": "wrap_width", "value": 0} },

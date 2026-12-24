@@ -71,9 +71,9 @@ settings; Zed ran without language servers and AI. How to read this:
 - *Memory* is what the Activity Monitor shows, with all child processes, four to
   ten seconds after the launch, in windows of the size that each editor chooses.
   By then Remex has nothing to do and gives back what it needs only for drawing.
-  While you type or scroll it takes about 20 MB more, and for a moment up to
-  33 MB: macOS keeps two or three pictures of a window then, each of 13 MB in
-  a window of this size. In one that fills the screen of the MacBook the 100
+  While you type it takes about 20 MB more, and while you scroll about 35 MB,
+  with short peaks of 50 MB: macOS keeps two or more pictures of a window then,
+  each of 13 MB in a window of this size. In one that fills the screen of the MacBook the 100
   lines take 37 MB. A minimized window does not count its picture, which macOS
   may take when it needs the memory. Support for Python plugins adds 16 MB, once
   there is such a plugin.

@@ -1223,12 +1223,16 @@ class Window(_Thing):
             self._do("show_quick_panel", shown, max(selected_index, 0), placeholder, select, highlight)
 
     def show_input_panel(self, caption, initial_text, on_done=None, on_change=None, on_cancel=None):
-        with _Group("overlay") as group:
-            f = [_callback(f, group) for f in (on_done, on_change, on_cancel)]
-            view = _view(self._do("show_input_panel", str(caption), str(initial_text), *f))
+        view = self._input(caption, initial_text, on_done, on_change, on_cancel)
+        # The first text counts as a change.
         if on_change:
             _host.guarded(on_change, str(initial_text))
         return view
+
+    def _input(self, caption, initial_text, *callbacks):
+        with _Group("overlay") as group:
+            f = [_callback(f, group) for f in callbacks]
+            return _view(self._do("show_input_panel", str(caption), str(initial_text), *f))
 
     def folders(self):
         return self._do("folders")

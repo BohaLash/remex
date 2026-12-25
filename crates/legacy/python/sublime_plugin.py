@@ -497,7 +497,7 @@ def ask_input(command, name, args, handler, done):
             else:
                 ask_input(command, name, args, handler, done)
 
-        window.show_input_panel(
+        window._input(
             handler.placeholder() or handler.name(), handler.initial_text(), enter, handler.preview_, handler.cancel_
         )
 

@@ -157,8 +157,9 @@ def serve(m):
 def guarded(f, *args, **kw):
     try:
         return f(*args, **kw)
-    except (Exception, SystemExit):
-        # A plugin that wants to exit does not end the others.
+    except BaseException:
+        # A plugin that wants to exit does not end the others, and some derive
+        # their errors from this class.
         log(traceback.format_exc())
 
 

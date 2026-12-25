@@ -321,7 +321,7 @@ def reload_plugin(name, tell=True):
             continue
         try:
             register(c, classes)
-        except Exception:
+        except BaseException:
             remex_host.log(traceback.format_exc())
     modules[name] = (module, classes)
     # Plugins find their own listeners and commands by this.

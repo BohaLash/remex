@@ -420,7 +420,8 @@ impl Host {
     }
 
     fn send(&self, message: Vec<Value>) -> bool {
-        let mut line = json::to_string(&Value::Array(message));
+        // Plugins see settings in this order in Sublime Text, and some list them.
+        let mut line = json::to_sorted_string(&Value::Array(message));
         line.push('\n');
         let mut p = self.process.borrow_mut();
         p.as_mut().is_some_and(|p| p.input.write_all(line.as_bytes()).is_ok())

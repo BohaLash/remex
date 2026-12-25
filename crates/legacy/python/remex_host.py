@@ -15,6 +15,7 @@ import importlib.abc
 import importlib.machinery
 import importlib.util
 import json
+import marshal
 import os
 import sys
 import threading
@@ -281,7 +282,7 @@ class ArchiveFinder:
 
     def with_capitals(self, inside):
         """Plugins made on a system that ignores capitals may mix them up."""
-        ends = "", ".py", "/__init__.py"
+        ends = "", ".py", "/__init__.py", ".pyc", "/__init__.pyc"
         for file in self.files()[1]:
             for end in ends:
                 if file.lower() == (inside + end).lower():
@@ -292,7 +293,10 @@ class ArchiveFinder:
         if inside is None:
             return None
         _, files, folders = self.files()
-        for file, is_package in (inside + "/__init__.py", True), (inside + ".py", False):
+        # Some packages have only the compiled form of their modules.
+        ends = ("/__init__.py", True), ("/__init__.pyc", True), (".py", False), (".pyc", False)
+        for end, is_package in ends:
+            file = inside + end
             if file in files:
                 loader = ArchiveLoader(self, file, is_package)
                 origin = os.path.join(self.archive, file)
@@ -326,10 +330,17 @@ class ArchiveLoader(importlib.abc.InspectLoader):
             raise FileNotFoundError(path) from None
 
     def get_source(self, name):
+        if self.file.endswith(".pyc"):
+            return None
         return importlib.util.decode_source(self.get_data(self.get_filename()))
 
     def get_code(self, name):
         path = self.get_filename()
+        if self.file.endswith(".pyc"):
+            data = self.get_data(path)
+            if data[:4] != importlib.util.MAGIC_NUMBER:
+                raise ImportError("%s was compiled for another version of Python" % path, name=name)
+            return marshal.loads(data[16:])
         return importlib.machinery.SourceFileLoader(name, path).source_to_code(self.get_data(path), path)
 
     def get_resource_reader(self, name):

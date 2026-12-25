@@ -392,11 +392,19 @@ from .Pack import NAME
 print(__package__, tool.PLACE, NAME, pkgutil.get_data("Packed.pack", "data.txt"))
 print(sublime.load_resource("Packages/Packed/pack/data.txt"))
 import importlib.resources as r
+from .bare import WORD
+try: from .bare import old
+except ImportError as e: print(WORD, "for another version" in str(e))
 with r.as_file(r.files(__package__ + ".pack").joinpath("data.txt")) as f: print("file", f.read_bytes())
 """)
 z.writestr("lib/deep/tool.py", "from ...pack import NAME\nPLACE = __package__")
 z.writestr("pack/__init__.py", "NAME = 'é'")
 z.writestr("pack/data.txt", "data")
+import importlib.util, marshal
+def compiled(text, magic=importlib.util.MAGIC_NUMBER): return magic + bytes(12) + marshal.dumps(compile(text, "x", "exec"))
+z.writestr("bare/__init__.pyc", compiled("from .code import WORD"))
+z.writestr("bare/code.pyc", compiled("WORD = 'compiled'"))
+z.writestr("bare/old.pyc", compiled("", b"1234"))
 z.close()
 "#;
     let ok = std::process::Command::new(&python).args(["-c", pack]).current_dir(&folder).status().unwrap();
@@ -406,6 +414,7 @@ z.close()
     host.use_python(python);
     let mut l = Legacy { t, host };
     l.until("the archive loads", |l| l.said("Packed Packed.lib.deep é b'data'"));
+    l.until("compiled modules load", |l| l.said("compiled True"));
     l.until("a file stands for data", |l| l.said("file b'data'"));
     l.until("the resource is read", |l| l.t.app.console.iter().any(|c| c == "data"));
 }
@@ -919,6 +928,9 @@ fn small_things_that_packages_rely_on() {
         \x20       v = self.view\n        w = v.window()\n\
         \x20       print('prefix', [self.extract_prefix(v.line(sublime.Region(a, b))) for a, b in ((0, 12), (13, 20), (22, 26))])\n\
         \x20       print('groups', w.active_view_in_group(0) == v, w.active_view_in_group(1), w.active_view_in_group(-1))\n\
+        \x20       v.settings().set('m', {'z': 1, 'b': {'y': 1, 'c': 2}})\n\
+        \x20       print('sorted', v.settings().get('m'), sublime.decode_value('{\"q\": 1, \"d\": 2}'), int(v.classify(-1)))\n\
+        \x20       v.replace(edit, sublime.Region(900, 901), 'zz')\n\
         \x20       print('asserts', __debug__, 'Tool.tool' in profile_text(), self.width_in_spaces('\\ta', 4))\n";
     let Some(mut l) = with("small", code) else { return };
     l.t.open("", "  // a\n  // b\n  c\n  d\n\nefg");
@@ -926,6 +938,9 @@ fn small_things_that_packages_rely_on() {
     l.until("all is there", |l| l.said("asserts False True 5"));
     assert!(l.said("prefix ['  // ', '  ', None]"), "{:?}", l.t.app.console);
     assert!(l.said("groups True None None"), "{:?}", l.t.app.console);
+    let sorted = "sorted {'b': {'c': 2, 'y': 1}, 'z': 1} {'d': 2, 'q': 1} 3520";
+    assert!(l.said(sorted), "{:?}", l.t.app.console);
+    assert!(!l.t.shown().contains("zz"));
 }
 
 #[test]

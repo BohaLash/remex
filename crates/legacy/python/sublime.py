@@ -296,6 +296,12 @@ def encode_value(value, pretty=False, update_text=None):
     return _pretty(_json.loads(_json.dumps(value, default=_host.plain)), "") + "\n"
 
 
+def _copied(value):
+    """A copy of plain values, with sorted keys as all settings have."""
+    text = _json.dumps(value, default=_host.plain)
+    return _json.loads(text, object_pairs_hook=lambda pairs: dict(sorted(pairs, key=lambda p: p[0])))
+
+
 def _pretty(value, indent):
     """As in the files that Sublime Text writes: brackets have their own lines."""
     if not isinstance(value, (dict, list)):
@@ -447,7 +453,7 @@ class Settings:
             return
         values = self._all()
         # Lists and the like must not change when the plugin changes its own.
-        value = _json.loads(_json.dumps(value, default=_host.plain))
+        value = _copied(value)
         if key not in values or values[key] != value:
             values[key] = value
             _changes.setdefault(self._name, {})[key] = value
@@ -505,7 +511,7 @@ class _WindowSettings(Settings):
         self._values = self._own = {}
 
     def set(self, key, value):
-        value = _json.loads(_json.dumps(value, default=_host.plain))
+        value = _copied(value)
         if key not in self._own or self._own[key] != value:
             self._own[key] = value
             _notify(self._key())

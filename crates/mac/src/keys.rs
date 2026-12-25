@@ -1,6 +1,7 @@
 //! From key events to the names that keymaps use, and to menu shortcuts.
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags as Flags};
 use objc2_foundation::{NSDictionary, NSString, NSUserDefaults, ns_string};
 use remex_editor::context::KeyPress;
@@ -12,6 +13,8 @@ thread_local! {
     /// The keys that the user gave to menu items in the system's settings, and
     /// the titles of these items.
     static CUSTOM: RefCell<Vec<(u8, char, String)>> = const { RefCell::new(vec![]) };
+    /// The keys that the user gave to services, also with the Shortcuts app.
+    static SERVICES: RefCell<Vec<(u8, char)>> = const { RefCell::new(vec![]) };
 }
 
 /// Reads the shortcuts that the user made for this application or for all.
@@ -33,6 +36,21 @@ pub fn read_custom() {
     }
     let found = found.into_iter().filter_map(|(title, key)| key.map(|(held, c)| (held, c, title)));
     CUSTOM.with(|c| c.replace(found.collect()));
+    let services = defaults.persistentDomainForName(ns_string!("pbs"));
+    SERVICES.with(|s| s.replace(services.map_or(vec![], |d| keys_of_services(&d))));
+}
+
+/// Reads what the system notes about services. It has a key only for those to
+/// which the user gave one, and not for those that came with one.
+fn keys_of_services(settings: &NSDictionary<NSString>) -> Vec<(u8, char)> {
+    let all = settings.objectForKey(ns_string!("NSServicesStatus"));
+    let Some(all) = all.and_then(|a| a.downcast::<NSDictionary>().ok()) else { return vec![] };
+    let key = |service: Retained<AnyObject>| {
+        let service = service.downcast::<NSDictionary>().ok()?;
+        let key = service.objectForKey(ns_string!("key_equivalent"))?;
+        custom(&key.downcast::<NSString>().ok()?.to_string())
+    };
+    all.allValues().iter().filter_map(key).collect()
 }
 
 /// Reads a shortcut as the system writes it, such as `@$k` for shift+cmd+k.
@@ -58,24 +76,36 @@ fn custom(text: &str) -> Option<(u8, char)> {
 pub fn custom_items(e: &NSEvent) -> Vec<String> {
     CUSTOM.with(|all| {
         let all = all.borrow();
-        let held = modifiers(e.modifierFlags());
-        if !all.iter().any(|(m, ..)| *m == held) {
-            return vec![];
-        }
+        let is_pressed = pressed(e, all.iter().map(|c| c.0));
+        all.iter().filter(|(held, c, _)| is_pressed(*held, *c)).map(|c| c.2.clone()).collect()
+    })
+}
+
+/// Did the user give this key to a service?
+pub fn is_for_service(e: &NSEvent) -> bool {
+    SERVICES.with(|all| {
+        let all = all.borrow();
+        let is_pressed = pressed(e, all.iter().map(|s| s.0));
+        all.iter().any(|(held, c)| is_pressed(*held, *c))
+    })
+}
+
+/// Tells whether an event is a shortcut from the settings of the system. Most
+/// keys are none of them, as their modifiers show already.
+fn pressed(e: &NSEvent, mut known: impl Iterator<Item = u8>) -> impl Fn(u8, char) -> bool {
+    let held = modifiers(e.modifierFlags());
+    let mut names = [None; 3];
+    if known.any(|k| k == held) {
         let first =
             |s: Option<Retained<NSString>>| s.and_then(|s| s.to_string().to_lowercase().chars().next());
-        let mut names = [
-            first(e.charactersIgnoringModifiers()),
-            first(e.charactersByApplyingModifiers(Flags::empty())),
-            None,
-        ];
+        names[0] = first(e.charactersIgnoringModifiers());
+        names[1] = first(e.charactersByApplyingModifiers(Flags::empty()));
         // Layouts without Latin letters.
-        if !names[1].is_some_and(|c| c.is_ascii()) && !names[0].is_some_and(is_named) {
+        if !names[1].is_some_and(|c: char| c.is_ascii()) && !names[0].is_some_and(is_named) {
             names[2] = US.get(usize::from(e.keyCode())).and_then(|k| k.chars().next());
         }
-        let fits = all.iter().filter(|(m, k, _)| *m == held && names.contains(&Some(*k)));
-        fits.map(|(.., title)| title.clone()).collect()
-    })
+    }
+    move |modifiers, c| modifiers == held && names.contains(&Some(c))
 }
 
 /// May this be made with the globe key? Arrows and the like always look so. With
@@ -228,6 +258,7 @@ pub fn equivalent(k: &Key) -> Option<(String, Flags)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2_foundation::NSNumber;
 
     #[test]
     fn shortcuts_of_the_system_settings() {
@@ -237,5 +268,23 @@ mod tests {
         assert_eq!(custom("@$"), Some((mods::SUPER, '$')));
         assert_eq!(custom("\0"), None);
         assert_eq!(custom(""), None);
+    }
+
+    #[test]
+    fn shortcuts_of_services() {
+        let text = |s: &str| NSString::from_str(s).into_super().into_super();
+        let one = |name: &NSString, value: &AnyObject| NSDictionary::from_slices(&[name], &[value]);
+        let key = ns_string!("key_equivalent");
+        let with_key = one(key, &text("@~^c"));
+        let without = one(ns_string!("enabled_services_menu"), &NSNumber::new_bool(true));
+        let removed = one(key, &text(""));
+        let names = ["a - A - a", "b - B - b", "c - C - c", "d - D - d"].map(NSString::from_str);
+        let services: Retained<NSDictionary<NSString>> = NSDictionary::from_slices(
+            &names.each_ref().map(|n| &**n),
+            &[with_key.as_ref(), without.as_ref(), removed.as_ref(), &*text("odd")],
+        );
+        let all = one(ns_string!("NSServicesStatus"), &services);
+        assert_eq!(keys_of_services(&all), [(mods::SUPER | mods::ALT | mods::CTRL, 'c')]);
+        assert_eq!(keys_of_services(&one(key, &text("@c"))), []);
     }
 }

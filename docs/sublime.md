@@ -25,7 +25,10 @@ which the system arranges windows, such as globe+ctrl+F. Shortcuts that work in
 all applications never reach Remex.
 
 The menu *Remex → Services* has what other applications can do with the selected
-text. Their shortcuts work where no key map uses the same keys.
+text. A shortcut that you gave to one of them, in System Settings or in the
+Shortcuts app, comes before every key map. If the service has nothing to do, as
+without a selection, the key map gets the key. A shortcut that came with a
+service works where no key map uses the same keys.
 
 **Preferences › Import from Sublime Text…** copies your packages and settings.
 It changes nothing in Sublime Text and overwrites nothing in Remex.

@@ -348,6 +348,12 @@ fn send_keys_directly(mtm: MainThreadMarker) {
         if menubar::run_custom(mtm, event) {
             return null_mut();
         }
+        // The same goes for services. If there is none for the key now, it comes
+        // back as a normal key press.
+        if keys::is_for_service(event) {
+            view.leave_to_system();
+            return e.as_ptr();
+        }
         if !keys::may_be_in_menu(event) {
             w.sendEvent(event);
             return null_mut();

@@ -636,6 +636,12 @@ impl RemexView {
         done
     }
 
+    /// The next shortcut is for the menus first, and for the key map only if
+    /// they do not have it.
+    pub fn leave_to_system(&self) {
+        self.ivars().tried.set(true);
+    }
+
     fn key(&self, p: &remex_editor::context::KeyPress) -> bool {
         let id = self.ivars().window;
         shell::with(|s| s.app.key_press(id, p) == KeyResult::Handled).unwrap_or(false)

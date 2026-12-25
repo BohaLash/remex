@@ -157,8 +157,8 @@ fn module(path: &str) -> Option<String> {
 /// Plugins look for the default packages next to the program. This makes a
 /// folder that is like that, with a link to the real program.
 fn program(app: &App) -> std::io::Result<PathBuf> {
-    // As on a Mac: some also start `subl`, which they find from here.
-    let root = install::folder(app).join("app");
+    // As on a Mac: some also start `subl`, which they find by the `.app` in here.
+    let root = install::folder(app).join("Remex.app/Contents");
     let folder = root.join("MacOS");
     let link = folder.join("remex");
     let real = std::env::current_exe()?;

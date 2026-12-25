@@ -366,9 +366,10 @@ def register(c, classes):
         if issubclass(c, ApplicationCommand):
             application_commands[name] = c()
             classes.add(type(application_commands[name]))
-        elif issubclass(c, WindowCommand):
+        # A class can be more than one of them.
+        if issubclass(c, WindowCommand):
             window_commands[name] = c
-        elif issubclass(c, TextCommand):
+        if issubclass(c, TextCommand):
             text_commands[name] = c
         classes.add(c)
     elif issubclass(c, EventListener):
@@ -409,7 +410,7 @@ def tell():
                 kinds.append(c)
         own[:] = kinds
     commands = {}
-    for kind, known in (("text", text_commands), ("window", window_commands), ("app", application_commands)):
+    for kind, known in (("window", window_commands), ("text", text_commands), ("app", application_commands)):
         for name, c in known.items():
             t = c if isinstance(c, type) else type(c)
             asks = any(getattr(t, f) is not getattr(Command, f) for f in QUESTIONS)

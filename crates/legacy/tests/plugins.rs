@@ -971,12 +971,15 @@ fn views_and_panels_change_as_plugins_expect() {
         \x20       w.run_command('hide_panel', {'cancel': True})\n        print('hidden', w.active_panel())\n\
         \x20       w.run_command('quick_panel', {'items': [{'caption': 'One', 'command': 'told', 'args': {'n': 1}}]})\n\
         \x20       w.run_command('select')\n\
-        class ToldCommand(sublime_plugin.WindowCommand):\n    def run(self, n):\n        print('told', n)\n";
+        class ToldCommand(sublime_plugin.WindowCommand):\n    def run(self, n):\n        print('told', n)\n\
+        class BothCommand(sublime_plugin.TextCommand, sublime_plugin.WindowCommand):\n    def run(self, edit):\n        print('both', self.view.size())\n";
     let Some(mut l) = with("live", code) else { return };
     l.t.open("", "abcdef");
     l.run("live", "null");
     l.run("gone", "null");
+    l.run("both", "null");
     for line in [
+        "both 0",
         "live [(0, 1), (4, 4), (7, 8)] a--b--cd--ef",
         "gone 0 (0, 0) 7 (0.0, 0.0) (0, 0)",
         "new 1 /tmp",

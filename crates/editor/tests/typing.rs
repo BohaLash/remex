@@ -415,6 +415,25 @@ fn indenting_like_sublime_text() {
 }
 
 #[test]
+fn tab_indents_empty_lines() {
+    let mut t = Test::new("tab-empty");
+    let v = t.open("", "a\n|\nb\n");
+    t.keys("tab");
+    t.expect("a\n\t|\nb\n");
+    for (before, args, after) in [
+        ("|\na\n|\n", "", "\t|\na\n\t|\n"),
+        ("a\nb|c\n", r#"{"single_line": true}"#, "a\n\tb|c\n"),
+        ("a\n|\nb\n", r#"{"force_indent": false}"#, "a\n|\nb\n"),
+        ("a\n«\t\tbc\nd»\n", "", "a\n«bc\nd»\n"),
+        ("\ta\n|\n", "", "\ta\n\t|\n"),
+    ] {
+        t.set(v, before);
+        t.run("reindent", args);
+        t.expect(after);
+    }
+}
+
+#[test]
 fn wrapping_keeps_lists_and_code_apart() {
     let mut t = Test::new("wrapping");
     let v = t.open("Python", "x = 1\n\n    # aaa| bbb\n    # ccc ddd\n    f()\n");

@@ -110,7 +110,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         }
         "paste_text" => paste(app, v, args.str("text").unwrap_or(""), false),
         "indent" | "unindent" => crate::cmd_lines::shift(app, v, name == "indent"),
-        "reindent" => crate::cmd_lines::reindent(app, v, flag("single_line", false)),
+        "reindent" => crate::cmd_lines::reindent(app, v, flag("force_indent", true)),
         "toggle_comment" => crate::cmd_lines::toggle_comment(app, v, flag("block", false)),
         "join_lines" => crate::cmd_lines::join(app, v),
         "duplicate_line" => crate::cmd_lines::duplicate(app, v),

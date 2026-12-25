@@ -224,10 +224,13 @@ pub fn shift(app: &mut App, v: ViewId, right: bool) {
     );
 }
 
-pub fn reindent(app: &mut App, v: ViewId, _single: bool) {
+/// Gives lines the indentation that fits those before. With `force`, carets
+/// get at least one level, so that Tab always does something.
+pub fn reindent(app: &mut App, v: ViewId, force: bool) {
     let o = app.view(v).options.clone();
     let mut rope = app.rope(v);
     let s = app.view(v).selection.clone();
+    let least = if force && !s.has_text() { o.tab_size } else { 0 };
     let count = selected_lines(&rope, &s).len();
     for n in 0..count {
         // Each line depends on the result for those before.
@@ -237,11 +240,11 @@ pub fn reindent(app: &mut App, v: ViewId, _single: bool) {
         if first == rope.line_end(start) && s.has_text() {
             continue;
         }
-        if first == rope.line_end(start) && previous_line(&rope, start).is_none() && start == 0 {
+        if first == rope.line_end(start) && start == 0 && least == 0 {
             continue;
         }
         let i = Indenter::at(app, v, start);
-        let columns = i.expected(app, &rope, start, o.tab_size);
+        let columns = i.expected(app, &rope, start, o.tab_size).max(least);
         // As deep as the line before means with the same characters.
         let same = previous_line(&rope, start)
             .map(|l| rope.text(l.start..m::first_non_blank(&rope, l.start)))

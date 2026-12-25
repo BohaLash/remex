@@ -8,7 +8,7 @@ use remex_config::{Map, Value};
 use remex_editor::api::{self, Callbacks};
 use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
-use remex_editor::{App, ViewId, WindowId, complete};
+use remex_editor::{App, ViewId, WindowId, complete, environment};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -331,6 +331,8 @@ fn spawn(app: &mut App, command: &Value, options: &Value, id: i64) {
     if let Some(dir) = options.str("cwd") {
         c.current_dir(dir);
     }
+    environment::load(app);
+    environment::give(&mut c);
     for (k, v) in options.get("env").and_then(Value::as_object).iter().flat_map(|m| m.iter()) {
         c.env(k, v.to_text().unwrap_or_default());
     }

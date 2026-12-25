@@ -17,6 +17,7 @@ pub mod cmd_window;
 pub mod complete;
 pub mod context;
 pub mod disk;
+pub mod environment;
 pub mod exec;
 pub mod files;
 pub mod find;

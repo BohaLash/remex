@@ -1,6 +1,7 @@
 //! Build systems and the results they print.
 
 use crate::app::App;
+use crate::environment;
 use crate::region::Region;
 use crate::view::ViewId;
 use crate::window::WindowId;
@@ -263,15 +264,17 @@ pub fn exec(app: &mut App, w: WindowId, args: &Value) {
         }
         _ => return app.status(Some(w), "The build system has no command"),
     };
+    environment::load(app);
+    environment::give(&mut command);
     if let Some(dir) = args.str("working_dir").filter(|d| Path::new(d).is_dir()) {
         command.current_dir(dir);
     }
     if let Some(p) = args.str("path") {
-        command.env("PATH", p.replace("$PATH", &std::env::var("PATH").unwrap_or_default()));
+        command.env("PATH", p.replace("$PATH", &environment::var("PATH")));
     }
     for (k, x) in args.get("env").and_then(Value::as_object).iter().flat_map(|m| m.iter()) {
         let text = x.to_text().unwrap_or_default();
-        let old = std::env::var(k).unwrap_or_default();
+        let old = environment::var(k);
         command.env(k, text.replace(&format!("${k}"), &old));
     }
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

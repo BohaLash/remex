@@ -154,6 +154,10 @@
 	// Builds
 	"save_all_on_build": true,
 	"show_panel_on_build": true,
+	// On the Mac, programs of builds and plugins get the variables of your login
+	// shell, such as PATH. This can also be the path of a shell. It counts after a
+	// restart.
+	"shell_environment": true,
 
 	// Packages listed here are not loaded.
 	"ignored_packages": [],

@@ -12,7 +12,7 @@ use remex_config::{Value, json, zip::Zip};
 use remex_editor::api::{self, Callbacks};
 use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
-use remex_editor::{App, Effect, ViewId, WindowId, complete};
+use remex_editor::{App, Effect, ViewId, WindowId, complete, environment};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -249,6 +249,11 @@ impl Host {
             app.redraw = true;
             return;
         };
+        environment::load(app);
+        if !environment::is_ready() {
+            let host = self.me.upgrade();
+            return app.after(Duration::from_millis(5), move |app| host.iter().for_each(|h| h.start(app)));
+        }
         if let Err(e) = self.launch(app, &python) {
             return app.log(format!("legacy plugins cannot start: {e}"));
         }
@@ -279,8 +284,10 @@ impl Host {
         // Plugins make folders of their own in there.
         std::fs::create_dir_all(paths.local().join("Cache"))?;
         let mut command = Command::new(python);
+        environment::give(&mut command);
         command
-            .arg("-u")
+            // Without `assert`, as in Sublime Text
+            .args(["-u", "-O"])
             .arg(folder.join("remex_host.py"))
             .args([paths.packages(), paths.installed(), paths.root.join("Lib"), install::converter(app)])
             // Plugins see neither the user's own modules nor write next to

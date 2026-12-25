@@ -61,6 +61,10 @@ If the process crashes, it starts again by itself. After three crashes within a
 minute it stays off until **Legacy Plugins › Restart**. The console tells which
 command was the last one.
 
+Plugins and builds find the same programs as your terminal, also if Remex was
+started from the Dock: on the Mac it asks your login shell for its variables,
+such as `PATH`. The setting `shell_environment` turns that off.
+
 The setting `legacy_python` can name another Python, such as
 `"/opt/homebrew/bin/python3.12"`. A few plugins were made for Python 3.8 only and
 need that one.

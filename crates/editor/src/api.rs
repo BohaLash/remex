@@ -258,8 +258,9 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
         }
         "score_selector" => score(ScopeStack::parse(a.str(0)?), a.str(1)?),
         "find_resources" => {
-            let pattern = a.str(0)?;
-            let name = |f: &str| crate::sidebar::glob(pattern, f.rsplit('/').next().unwrap_or(f));
+            let pattern = a.str(0)?.to_lowercase();
+            let name =
+                |f: &str| crate::sidebar::glob(&pattern, &f.rsplit('/').next().unwrap_or(f).to_lowercase());
             strings(app.prefs.packages.find(name))
         }
         "load_resource" => {
@@ -824,7 +825,12 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             id_of_window(app.window_of(v).or_else(|| app.windows.iter().find(owner).map(|w| w.id)))
         }
         "file_name" => app.buffer(v).file.as_deref().map(path_value).into(),
-        "name" => app.buffer(v).name.as_str().into(),
+        "name" => {
+            let b = app.buffer(v);
+            let is_plain = b.name.is_empty() && b.file.is_none() && !app.view(v).is_widget();
+            // Text without a name is called like its first line.
+            if is_plain { b.title().into() } else { b.name.as_str().into() }
+        }
         "set_name" => {
             app.buffer_mut(v).name = a.text(0).to_owned();
             app.redraw = true;

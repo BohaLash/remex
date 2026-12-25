@@ -115,7 +115,8 @@ def call(name, *args):
         del waiting[me]
     ok, value = replies.pop(me)
     if not ok:
-        raise ValueError(value)
+        wrong_type = " must be " in value or value.endswith(" is missing")
+        raise (TypeError if wrong_type else ValueError)(value)
     return value
 
 

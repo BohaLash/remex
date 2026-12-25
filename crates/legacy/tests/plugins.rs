@@ -963,6 +963,9 @@ fn views_and_panels_change_as_plugins_expect() {
         class GoneCommand(sublime_plugin.WindowCommand):\n    def run(self):\n\
         \x20       w, events = self.window, []\n        v = w.new_file()\n        v.set_scratch(True)\n        v.close()\n\
         \x20       print('gone', v.buffer_id(), v.rowcol(0), v.settings().get('tab_size', 7), v.viewport_position(), v.line(0))\n\
+        \x20       u = w.new_file()\n        u.run_command('append', {'characters': 'first\\nsecond'})\n\
+        \x20       print('called', u.name())\n        u.set_scratch(True)\n        u.close()\n\
+        \x20       try: v.window() or w.active_view().replace(None, R(0, 1), None)\n        except TypeError as e: print('wrong', e)\n\
         \x20       n = len(w.views())\n        w.run_command('open_file', {'file': '${nothing}'})\n\
         \x20       w.run_command('new_file_at', {'dirs': ['/tmp']})\n\
         \x20       print('new', len(w.views()) - n, w.active_view().settings().get('default_dir'))\n\
@@ -982,6 +985,8 @@ fn views_and_panels_change_as_plugins_expect() {
         "both 0",
         "live [(0, 1), (4, 4), (7, 8)] a--b--cd--ef",
         "gone 0 (0, 0) 7 (0.0, 0.0) (0, 0)",
+        "called first",
+        "wrong view.replace: argument 2 must be a string",
         "new 1 /tmp",
         "input ['ab'] input [(2, 2)]",
         "hidden None",

@@ -679,3 +679,14 @@ fn settings_of_the_platform_follow_those_of_their_package() {
     assert_eq!(["a", "b", "c", "d"].map(get), [Some(1), Some(2), Some(3), Some(4)]);
     assert_eq!(t.app.prefs.settings_file("Zr.sublime-settings").len(), 1);
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_file_is_open_once_whatever_the_case_of_its_name() {
+    let mut t = Test::new("case");
+    let w = t.app.windows[0].id;
+    let path = t.home.join("Some.txt");
+    std::fs::write(&path, "x").unwrap();
+    let v = t.app.open_file(w, &path, Default::default());
+    assert_eq!(t.app.open_file(w, &t.home.join("some.TXT"), Default::default()), v);
+}

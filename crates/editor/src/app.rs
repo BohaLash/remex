@@ -14,6 +14,7 @@ use remex_config::{Map, Settings, Value};
 use remex_text::Rope;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -824,7 +825,17 @@ impl App {
 
     /// The view shown for a file, in any window.
     pub fn view_of_file(&self, path: &Path) -> Option<ViewId> {
-        let shown = |v: &&View| !v.is_widget() && self.buffers[&v.buffer].file.as_deref() == Some(path);
+        let lower = path.as_os_str().to_ascii_lowercase();
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        // The disk of a Mac does not tell letters of another case apart.
+        let is_same = |f: &Path| {
+            f == path
+                || f.as_os_str().len() == lower.len()
+                    && f.as_os_str().to_ascii_lowercase() == lower
+                    && id(f).is_some_and(|x| Some(x) == id(path))
+        };
+        let shown =
+            |v: &&View| !v.is_widget() && self.buffers[&v.buffer].file.as_deref().is_some_and(is_same);
         let mut found: Vec<ViewId> = self.views.values().filter(shown).map(|v| v.id).collect();
         found.sort_unstable();
         found.first().copied()

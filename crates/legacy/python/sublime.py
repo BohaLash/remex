@@ -1436,7 +1436,10 @@ class View(_Thing):
         return [tuple(r) for r in self._do("find_all_results")]
 
     def begin_edit(self, edit_token=0, cmd="", args=None):
-        return Edit(self)
+        edit = Edit(self)
+        # Some plugins call this in a `run_` and give on the edit they got.
+        edit.edit_token = getattr(edit_token, "edit_token", edit_token)
+        return edit
 
     def end_edit(self, edit):
         pass

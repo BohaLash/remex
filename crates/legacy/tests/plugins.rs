@@ -857,6 +857,61 @@ fn commands_know_where_the_mouse_is() {
 }
 
 #[test]
+fn plugins_can_replace_how_commands_start() {
+    let Some(mut l) = with(
+        "py-start",
+        r#"
+import sublime_plugin
+
+class Base(sublime_plugin.TextCommand):
+    def run_(self, edit_token, args):
+        print("before", sorted(args or {}))
+        return super().run_(edit_token, dict(args or {}, token=5))
+
+class ForwardCommand(Base):
+    def _run(self): raise Exception("not ours")
+    def run(self, edit, token):
+        self.view.insert(edit, 0, str(token))
+
+class OnlyCommand(sublime_plugin.TextCommand):
+    def run_(self, edit_token, args):
+        args = self.filter_args(args)
+        edit = self.view.begin_edit(edit_token, self.name(), args)
+        try:
+            self.view.insert(edit, 0, args["text"])
+        finally:
+            self.view.end_edit(edit)
+
+class NeverCommand(sublime_plugin.WindowCommand):
+    def is_enabled_(self, args): return False
+
+class WhoInputHandler(sublime_plugin.TextInputHandler):
+    def want_event(self): return True
+    def validate(self, text, event): return "modifier_keys" in event
+    def confirm(self, text, event): print("confirmed", text)
+
+class GreetCommand(sublime_plugin.WindowCommand):
+    def run(self, who): print("hello", who)
+    def input(self, args): return WhoInputHandler()
+"#,
+    ) else {
+        return;
+    };
+    let v = l.t.open("", "|x");
+    l.run("forward", r#"{"event": {}}"#);
+    l.until("the event is there", |l| l.said("before ['event']"));
+    l.until("both ran", |l| l.t.app.text(v) == "5x");
+    l.run("only", r#"{"text": "a", "event": {}}"#);
+    l.until("it ran without `run`", |l| l.t.app.text(v) == "a5x");
+    assert!(!l.t.app.is_enabled("never", &Value::Null));
+    l.run("greet", "null");
+    l.until("it asks", |l| l.t.app.window(l.t.w).is_some_and(|w| w.overlay.is_some()));
+    l.t.type_("you");
+    l.run("select", "null");
+    l.until("the answer arrives", |l| l.said("confirmed you") && l.said("hello you"));
+}
+
+#[test]
 fn new_windows_have_a_view() {
     let code = "import sublime, sublime_plugin\n\
         def show(at):\n    w = sublime.active_window()\n    v = w.active_view()\n\

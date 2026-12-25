@@ -35,6 +35,10 @@ all_callbacks = {
 }
 
 
+# What input handlers get as the event of a key.
+NO_MOUSE = {"modifier_keys": {}}
+
+
 class CommandInputHandler:
     def name(self):
         return command_name(type(self).__name__, "_input_handler")
@@ -65,6 +69,26 @@ class CommandInputHandler:
 
     def want_event(self):
         return False
+
+    # The editor calls the methods that end with a line. Some plugins replace
+    # these, and others call them.
+    def create_input_handler_(self, args):
+        return self.next_input(args)
+
+    def preview_(self, value):
+        return self.preview(value)
+
+    def validate_(self, value, event=None):
+        return self.validate(value, event or NO_MOUSE) if self.want_event() else self.validate(value)
+
+    def cancel_(self):
+        self.cancel()
+
+    def confirm_(self, value, event=None):
+        if self.want_event():
+            self.confirm(value, event or NO_MOUSE)
+        else:
+            self.confirm(value)
 
 
 class BackInputHandler(CommandInputHandler):
@@ -110,6 +134,54 @@ class Command:
     def input_description(self):
         return ""
 
+    def filter_args(self, args):
+        if args and "event" in args and not self.want_event():
+            args = {k: v for k, v in args.items() if k != "event"}
+        return args
+
+    def is_enabled_(self, args=None):
+        return ask(self.is_enabled, self.filter_args(args))
+
+    def is_visible_(self, args=None):
+        return ask(self.is_visible, self.filter_args(args))
+
+    def is_checked_(self, args=None):
+        return ask(self.is_checked, self.filter_args(args))
+
+    def description_(self, args=None):
+        try:
+            return self.description(**(self.filter_args(args) or {})) or ""
+        except TypeError:
+            return ""
+
+    def create_input_handler_(self, args):
+        return self.input(args)
+
+    def run_(self, edit_token, args=None):
+        args = self.filter_args(args) or {}
+        try:
+            return self.run(**args)
+        except TypeError as e:
+            ask_missing(self, args, e)
+
+
+def ask(f, args):
+    """Many commands forget that these get the arguments, too."""
+    try:
+        return f(**(args or {}))
+    except TypeError:
+        return f()
+
+
+def ask_missing(command, args, error):
+    """Arguments that are missing may be asked for."""
+    if "required positional argument" not in str(error) and "required keyword-only" not in str(error):
+        raise error
+    handler = command.create_input_handler_(args)
+    if handler is None:
+        raise error
+    ask_input(command, command.name(), dict(args), handler, [])
+
 
 class ApplicationCommand(Command):
     def run(self, **args):
@@ -130,6 +202,16 @@ class TextCommand(Command):
 
     def run(self, edit, **args):
         pass
+
+    def run_(self, edit_token, args=None):
+        args = self.filter_args(args) or {}
+        edit = self.view.begin_edit(edit_token, "", args)
+        try:
+            return self.run(edit, **args)
+        except TypeError as e:
+            ask_missing(self, args, e)
+        finally:
+            self.view.end_edit(edit)
 
 
 class EventListener:
@@ -330,12 +412,14 @@ def tell():
     for kind, known in (("text", text_commands), ("window", window_commands), ("app", application_commands)):
         for name, c in known.items():
             t = c if isinstance(c, type) else type(c)
-            asks = t.is_enabled is not Command.is_enabled or t.is_visible is not Command.is_visible
+            asks = any(getattr(t, f) is not getattr(Command, f) for f in QUESTIONS)
             commands[name] = [kind, asks]
     remex_host.send(["x", "plugins", commands, sorted(names), sorted(modules)])
 
 
 # Requests of the editor
+
+QUESTIONS = ("is_enabled", "is_visible", "is_enabled_", "is_visible_")
 
 
 # Commands keep what they store on themselves, for each view or window.
@@ -358,34 +442,10 @@ def instance(name, window, view):
     return own[name]
 
 
-def drop_event(command, args):
-    args = dict(args or {})
-    if "event" in args and not command.want_event():
-        del args["event"]
-    return args
-
-
 def run_command(name, window, view, args):
     command = instance(name, window, view)
-    if command is None:
-        return
-    args = drop_event(command, args)
-    if not ask(command.is_enabled, args):
-        return
-    try:
-        if isinstance(command, TextCommand):
-            edit = sublime.Edit(command.view)
-            command.run(edit, **args)
-        else:
-            command.run(**args)
-    except TypeError as e:
-        # Arguments that are missing may be asked for.
-        if "required positional argument" not in str(e) and "required keyword-only" not in str(e):
-            raise
-        handler = command.input(args)
-        if handler is None:
-            raise
-        ask_input(command, name, dict(args), handler, [])
+    if command is not None and command.is_enabled_(args):
+        command.run_(1, args)
 
 
 def ask_input(command, name, args, handler, done):
@@ -393,9 +453,9 @@ def ask_input(command, name, args, handler, done):
     window = getattr(command, "window", None) or (view.window() if view else None) or sublime.active_window()
 
     def finish(value):
-        handler.confirm(value)
+        handler.confirm_(value)
         args[handler.name()] = value
-        following = handler.next_input(args) or command.input(args)
+        following = handler.create_input_handler_(args) or command.create_input_handler_(args)
         if following is not None and following.name() not in args:
             return ask_input(command, name, args, following, done + [handler])
         (view or window).run_command(name, args)
@@ -419,25 +479,25 @@ def ask_input(command, name, args, handler, done):
 
         def pick(i):
             if i < 0:
-                return handler.cancel()
-            if handler.validate(values[i]):
+                return handler.cancel_()
+            if handler.validate_(values[i]):
                 finish(values[i])
 
         def highlight(i):
             if 0 <= i < len(values):
-                handler.preview(values[i])
+                handler.preview_(values[i])
 
         window.show_quick_panel(shown, pick, 0, start, highlight, handler.placeholder())
     else:
 
         def enter(text):
-            if handler.validate(text):
+            if handler.validate_(text):
                 finish(text)
             else:
                 ask_input(command, name, args, handler, done)
 
         window.show_input_panel(
-            handler.placeholder() or handler.name(), handler.initial_text(), enter, handler.preview, handler.cancel
+            handler.placeholder() or handler.name(), handler.initial_text(), enter, handler.preview_, handler.cancel_
         )
 
 
@@ -445,16 +505,7 @@ def is_enabled(name, window, view, args):
     command = instance(name, window, view)
     if command is None:
         return False
-    args = drop_event(command, args)
-    return bool(ask(command.is_enabled, args)) and ask(command.is_visible, args) is not False
-
-
-def ask(f, args):
-    """Many commands forget that these get the arguments, too."""
-    try:
-        return f(**args)
-    except TypeError:
-        return f()
+    return bool(command.is_enabled_(args)) and command.is_visible_(args) is not False
 
 
 def attach(view, classes):

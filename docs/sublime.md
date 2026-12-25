@@ -151,7 +151,7 @@ macOS, each package in an empty home folder.
   stopped. A command may still need a program, an account or a network that
   the tests did not have, so this does not say that every feature works.
 
-Of 159 files with plugins in 72 packages 158 load, and almost 500 commands were
+All plugins of the 72 packages with plugins load, and almost 500 commands were
 run.
 
 | | Package | Made of | Result | |
@@ -173,7 +173,7 @@ run.
 | 15 | HTML-CSS-JS Prettify | Python | loads |  |
 | 16 | Pretty JSON | Python | used |  |
 | 17 | A File Icon | Python | loads |  |
-| 18 | SFTP | Python | no | Version 2.1 is compiled for Python 3.8 only |
+| 18 | SFTP | Python | loads | Version 3; version 2 is compiled for Python 3.8 only |
 | 19 | Color Highlighter | Python | loads |  |
 | 20 | Git | Python | loads |  |
 | 21 | DocBlockr | Python | used |  |

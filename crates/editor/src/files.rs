@@ -632,7 +632,8 @@ impl App {
     pub fn save_as(&mut self, view: ViewId, done: impl FnOnce(&mut App, ViewId) + 'static) {
         let Some(window) = self.window_of(view) else { return };
         let b = self.buffer(view);
-        let directory = b.file.as_ref().and_then(|f| f.parent()).map(Path::to_owned);
+        let own = self.view(view).settings.str("default_dir").filter(|d| !d.is_empty()).map(PathBuf::from);
+        let directory = b.file.as_ref().and_then(|f| f.parent()).map(Path::to_owned).or(own);
         let directory =
             directory.or_else(|| Some(self.window(window)?.side_bar.folders.first()?.path.clone()));
         let mut name = b.display_name();

@@ -534,6 +534,11 @@ impl View {
         (content - view * (1.0 - past)).min(content - h).max(content - view).max(0.0)
     }
 
+    /// Where the end of the text is just visible.
+    pub fn end_scroll(&self) -> f64 {
+        (self.content_height() - f64::from(self.size.1)).clamp(0.0, self.max_scroll())
+    }
+
     pub fn clamp_scroll(&mut self) {
         self.scroll.1 = self.scroll.1.clamp(0.0, self.max_scroll());
         self.scroll.0 = self.scroll.0.max(0.0);

@@ -319,7 +319,7 @@ impl SnippetFile {
     pub fn parse(text: &str) -> Option<SnippetFile> {
         let tokens = xml::tokenize(text);
         let get = |name| xml::element_text(&tokens, name);
-        let content = get("content")?;
+        let content = get("content")?.replace("\r\n", "\n");
         // The first and last line break belong to the markup.
         let content = content.strip_prefix('\n').unwrap_or(&content);
         let content = content.strip_suffix('\n').unwrap_or(content);

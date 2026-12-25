@@ -48,14 +48,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         "split_selection_into_lines" => split_into_lines(app, v),
         "select_lines" => select_lines(app, v, flag("forward", true)),
         "expand_selection" => crate::cmd_select::expand(app, v, args.str("to").unwrap_or("smart")),
-        "expand_selection_to_paragraph" => {
-            let rope = app.rope(v);
-            let s = app.view(v).selection.map(|r| {
-                let (a, b) = (m::paragraph(&rope, r.begin()), m::paragraph(&rope, r.end()));
-                Region::new(a.start, b.end)
-            });
-            app.set_selection(v, s);
-        }
+        "expand_selection_to_paragraph" => crate::cmd_select::to_paragraph(app, v),
         "undo" => drop(app.undo(v, false)),
         "redo" => drop(app.undo(v, true)),
         "redo_or_repeat" => {
@@ -373,23 +366,30 @@ fn insert(app: &mut App, v: ViewId, text: &str) {
     crate::cmd_lines::after_insert(app, v, text);
 }
 
+/// Adds text at the end. A caret there goes along, if there was any text.
 fn append(app: &mut App, v: ViewId, args: &Value) {
-    let b = app.buffer_mut(v);
-    let len = b.rope.len();
-    let read_only = std::mem::take(&mut b.read_only);
-    let was_at_end = app.view(v).selection.last().end() == len;
-    let selection = app.view(v).selection.clone();
+    let force = args.bool("force").unwrap_or(false);
+    if app.buffer(v).read_only && !force {
+        return;
+    }
+    let view = app.view(v);
+    let follows = args.bool("scroll_to_end").unwrap_or(false) && view.scroll.1 >= view.end_scroll();
     let rope = app.rope(v);
+    let len = rope.len();
+    let selection = view.selection.clone();
     let text = crate::api::without_tabs(app, v, &rope, len, args.str("characters").unwrap_or(""));
-    app.edit(v, &[(len..len, text.into_bytes())]);
+    let b = app.buffer_mut(v);
+    let read_only = std::mem::take(&mut b.read_only);
+    let batch = app.edit(v, &[(len..len, text.into_bytes())]);
     app.buffer_mut(v).read_only = read_only;
     let end = app.buffer(v).rope.len();
-    if args.bool("scroll_to_end").unwrap_or(false) && was_at_end || args.bool("force").unwrap_or(false) {
-        app.select(v, vec![Region::caret(end)]);
+    if !batch.is_empty() {
+        let to = |at: usize| if at == len && len > 0 { end } else { at };
+        app.set_selection(v, selection.map(|r| Region { a: to(r.a), b: to(r.b), ..*r }));
+    }
+    if follows {
         let (view, b) = app.both(v);
         view.show(&b.rope, end, false);
-    } else {
-        app.set_selection(v, selection);
     }
 }
 
@@ -562,17 +562,37 @@ fn move_to(app: &mut App, v: ViewId, args: &Value) {
     }
 }
 
+/// Splits selections at the ends of lines, or if there are none into words.
 fn split_into_lines(app: &mut App, v: ViewId) {
     let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
     let mut out = Vec::new();
-    for r in app.view(v).selection.iter() {
-        let mut at = r.begin();
-        while rope.line_end(at) < r.end() {
-            out.push(Region::new(at, rope.line_end(at)));
-            at = rope.line_end(at) + 1;
+    if s.iter().any(|r| rope.line_end(r.begin()) < r.end()) {
+        for r in s.iter() {
+            let mut at = r.begin();
+            while rope.line_end(at) < r.end() {
+                out.push(Region::new(at, rope.line_end(at)));
+                at = rope.line_end(at) + 1;
+            }
+            if at < r.end() || r.is_empty() {
+                out.push(Region::new(at, r.end()));
+            }
         }
-        if at < r.end() || r.is_empty() {
-            out.push(Region::new(at, r.end()));
+    } else {
+        let o = app.view(v).options.clone();
+        for r in s.iter() {
+            let mut at = r.begin();
+            while at <= r.end() {
+                let w = m::word_at(&rope, at, &o);
+                let is_word = rope.char_at(w.start).is_some_and(|c| m::is_word_char(c, &o));
+                if is_word && !w.is_empty() && !(w.start < r.begin() && r.end() < w.end) {
+                    out.push(Region::new(w.start.max(r.begin()), w.end.min(r.end())));
+                }
+                at = if is_word { w.end.max(at) + 1 } else { m::next_cluster(&rope, at).max(at + 1) };
+            }
+        }
+        if out.is_empty() {
+            out.push(s.first());
         }
     }
     app.select(v, out);
@@ -732,16 +752,17 @@ fn transpose(app: &mut App, v: ViewId) {
     }
     let mut changes: Changes = Vec::new();
     for r in s.iter().filter(|r| r.is_empty()) {
-        let end = rope.line_end(r.b);
-        let mid = if r.b == end { m::prev_cluster(&rope, r.b) } else { r.b };
+        let mid = r.b;
         let (a, b) = (m::prev_cluster(&rope, mid), m::next_cluster(&rope, mid));
-        if a < mid && mid < b && a >= rope.line_start(r.b) && changes.last().is_none_or(|c| c.0.end <= a) {
+        if a < mid && mid < b && changes.last().is_none_or(|c| c.0.end <= a) {
             changes.push((a..b, [rope.bytes(mid..b), rope.bytes(a..mid)].concat()));
         }
     }
     let batch = app.edit(v, &changes);
     if !batch.is_empty() {
         app.select(v, batch.edits.iter().map(|e| Region::caret(e.new_end)).collect());
+    } else if s.len() == 1 && s.first() == Region::caret(0) {
+        app.select(v, vec![Region::caret(m::next_cluster(&rope, 0))]);
     }
 }
 

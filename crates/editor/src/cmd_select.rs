@@ -153,6 +153,51 @@ pub fn brackets_around(app: &mut App, v: ViewId, range: Range<usize>) -> Pair {
     Brackets::default().around(app, v, range).ok().flatten()
 }
 
+/// The text around a place that has all of its scopes.
+pub fn scope_range(app: &mut App, v: ViewId, at: usize) -> Range<usize> {
+    let rope = app.rope(v);
+    let scopes = app.buffer_mut(v).scope_at(at);
+    let (first, last) = (rope.byte_to_line(at).saturating_sub(200), rope.byte_to_line(at) + 200);
+    let last = last.min(rope.line_count() - 1);
+    let start = rope.line_to_byte(first);
+    let depth = scope_names(scopes).len();
+    let inside = |s: remex_syntax::ScopeStack| scope_names(s).get(..depth) == Some(&scope_names(scopes)[..]);
+    let (mut from, mut found) = (start, at..at);
+    for (end, s) in app.buffer_mut(v).scopes_in(start..rope.line_end(rope.line_to_byte(last))) {
+        if !inside(s) {
+            if from > at {
+                break;
+            }
+            found = end..end;
+        } else {
+            found = (if found.is_empty() { from } else { found.start })..end;
+        }
+        from = end;
+        if !inside(s) && from > at {
+            break;
+        }
+    }
+    found
+}
+
+/// The same for places where a selector matches.
+pub fn matching_range(app: &mut App, v: ViewId, at: usize, selector: &Selector) -> Range<usize> {
+    let rope = app.rope(v);
+    let last = (rope.byte_to_line(at) + 200).min(rope.line_count() - 1);
+    let start = rope.line_to_byte(rope.byte_to_line(at).saturating_sub(200));
+    let (mut from, mut found) = (start, start);
+    for (end, s) in app.buffer_mut(v).scopes_in(start..rope.line_end(rope.line_to_byte(last))) {
+        if !selector.matches(s) {
+            if from > at || (from..end).contains(&at) {
+                return found.min(at)..from.max(at);
+            }
+            found = end;
+        }
+        from = end;
+    }
+    found.min(at)..from.max(at)
+}
+
 pub fn pair_at(app: &mut App, v: ViewId, at: usize) -> Pair {
     Brackets::default().pair_at(app, v, at).ok().flatten()
 }
@@ -189,6 +234,14 @@ pub fn expand(app: &mut App, v: ViewId, to: &str) {
                     start,
                 )
             }
+            // This one stays if it ends with a line.
+            "line_strict" => {
+                let end = r.end().max(r.begin() + 1).min(rope.len());
+                Region::new(
+                    rope.line_start(r.begin()),
+                    (rope.line_end(end.saturating_sub(1)) + 1).min(rope.len()),
+                )
+            }
             "word" => {
                 let o = &app.view(v).options;
                 let end = m::word_to_select(&rope, r.end(), o).end;
@@ -198,14 +251,56 @@ pub fn expand(app: &mut App, v: ViewId, to: &str) {
             "scope" => scope(app, v, r).unwrap_or(*r),
             "indentation" => indentation(app, v, &rope, r),
             "tag" => tag(&rope, r).unwrap_or(*r),
-            _ => smart(app, v, &rope, r),
+            "smart" => smart(app, v, &rope, r),
+            _ => *r,
         });
+    }
+    app.select(v, out);
+}
+
+/// Selects the lines with text around each region. From a comment only lines
+/// that begin with the same mark.
+pub fn to_paragraph(app: &mut App, v: ViewId) {
+    let rope = app.rope(v);
+    let mut out = Vec::new();
+    for r in app.view(v).selection.to_vec() {
+        let (mut start, mut end) = (rope.line_start(r.begin()), rope.line_end(r.end()));
+        let line = |start: usize| rope.text(start..rope.line_end(start).min(start + 4096));
+        let first = line(start);
+        if first.trim().is_empty() && rope.line_end(start) == end {
+            out.push(Region::new(start, (end + 1).min(rope.len())));
+            continue;
+        }
+        let blank = first.len() - first.trim_start().len();
+        let scopes = app.buffer_mut(v).scope_at(start + blank);
+        let marks = app.prefs.metadata.comments(scopes).line;
+        let mark = marks.iter().find(|m| first[blank..].starts_with(m.0.trim_end()));
+        let mark = mark.map_or("", |m| &first[..blank + m.0.trim_end().len()]);
+        let belongs = |at: usize| {
+            let text = line(at);
+            !text.trim().is_empty() && text.starts_with(mark)
+        };
+        while start > 0 && !first.trim().is_empty() && belongs(rope.line_start(start - 1)) {
+            start = rope.line_start(start - 1);
+        }
+        while end < rope.len() && belongs(end + 1) {
+            end = rope.line_end(end + 1);
+        }
+        out.push(Region::new(start, (end + 1).min(rope.len())));
     }
     app.select(v, out);
 }
 
 /// Inside of the brackets first, then including them.
 fn brackets(app: &mut App, v: ViewId, r: &Region) -> Region {
+    // Beside a bracket that pair counts, not the one around both.
+    if r.is_empty() {
+        let before = r.b.checked_sub(1).and_then(|at| pair_at(app, v, at)).filter(|p| p.1 + 1 == r.b);
+        let beside = before.or_else(|| pair_at(app, v, r.b).filter(|p| p.0 == r.b));
+        if let Some((open, close)) = beside {
+            return Region::new(open + 1, close);
+        }
+    }
     match brackets_around(app, v, r.range()) {
         Some((open, close)) if r.begin() == open + 1 && r.end() == close => Region::new(open, close + 1),
         Some((open, close)) => Region::new(open + 1, close),
@@ -244,13 +339,21 @@ fn indentation(app: &App, v: ViewId, rope: &Rope, r: &Region) -> Region {
     };
     let first = rope.line_start(r.begin());
     let level = columns(first).unwrap_or(0);
+    if level == 0 {
+        return *r;
+    }
     let grow = |level: usize| {
         let (mut start, mut end) = (first, rope.line_end(r.end()));
         while start > 0 && columns(rope.line_start(start - 1)).is_none_or(|c| c >= level) {
             start = rope.line_start(start - 1);
         }
-        while end < rope.len() && columns(end + 1).is_none_or(|c| c >= level) {
-            end = rope.line_end(end + 1);
+        let mut at = end;
+        while at < rope.len() && columns(at + 1).is_none_or(|c| c >= level) {
+            at = rope.line_end(at + 1);
+            // Empty lines at the end stay out.
+            if columns(rope.line_start(at)).is_some() {
+                end = at;
+            }
         }
         Region::new(start, (end + 1).min(rope.len()))
     };

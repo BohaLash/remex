@@ -363,6 +363,7 @@ fn print(app: &mut App, v: ViewId, text: &str) {
     let mut args = Map::new();
     args.insert("characters", text);
     args.insert("force", true);
+    args.insert("scroll_to_end", true);
     app.run_text(v, "append", &Value::Object(args));
 }
 

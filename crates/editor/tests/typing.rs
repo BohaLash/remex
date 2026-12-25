@@ -110,7 +110,7 @@ fn line_commands() {
     assert_eq!(t.app.text(v), "a\nb\nc\n");
     t.set(v, "|a\n  b\n");
     t.keys("primary+shift+j");
-    t.expect("a |b\n");
+    t.expect("a| b\n");
     t.set(v, "if x:\n    y|\n");
     t.run("detect_indentation", "");
     t.keys("primary+enter");
@@ -508,4 +508,49 @@ fn searches_find_the_last_empty_line() {
     assert_eq!(find("^", "a\n"), [(0, 0), (2, 2)]);
     assert_eq!(find("a?$", "a\n"), [(0, 1), (2, 2)]);
     assert_eq!(find("$", "a"), [(1, 1)]);
+}
+
+#[test]
+fn line_commands_like_sublime_text() {
+    let mut t = Test::new("lines-like");
+    let v = t.open("JavaScript", "|");
+    let cases = [
+        // No blank next to brackets.
+        ("join_lines", "", "f(|\n  a\n)\n", "f(|a\n)\n"),
+        ("join_lines", "", "«a\n\n\nb» \nc\n", "«a b» \nc\n"),
+        ("transpose", "", "ab|\ncd\n", "a\nb|cd\n"),
+        ("transpose", "", "|ab\n", "a|b\n"),
+        ("duplicate_line", "", "a|b|\n", "ab\na|b\nab|\n"),
+        ("sort_lines", "", "\nc|\na\n\n", "\n«a\nc»\n\n"),
+        ("sort_lines", "", "«c\n»b\na\n", "«b\nc»\na\n"),
+        ("permute_selection", r#"{"operation": "reverse"}"#, "«a» «bc»\n", "«bc» «a»\n"),
+        ("split_selection_into_lines", "", "«ab c.d» e\n", "«ab» «c».«d» e\n"),
+        ("split_selection_into_lines", "", "«ab c\nd» e\n", "«ab c»\n«d» e\n"),
+        ("expand_selection_to_paragraph", "", "// a|\n//b\nc\n", "«// a\n//b\n»c\n"),
+        ("expand_selection_to_paragraph", "", "\na|\nb\n\nc\n", "\n«a\nb\n»\nc\n"),
+        ("wrap_block", r#"{"begin": "{", "end": "}"}"#, "if «a»\n  b\nc\n", "if {|\n  b\n}\nc\n"),
+        ("wrap_block", r#"{"begin": "{", "end": "}"}"#, "a |b\nc\n", "a {|b\n}\nc\n"),
+        ("toggle_comment", r#"{"block": true}"#, "a |b;\n", "a /*|*/b;\n"),
+        ("toggle_comment", r#"{"block": true}"#, "a /*| b */ c;\n", "a | b  c;\n"),
+        ("toggle_comment", r#"{"block": true}"#, "// |a\n", "|a\n"),
+        ("toggle_comment", "", "a; /* |b */\n", "a;  |b \n"),
+        ("expand_selection", r#"{"to": "line_strict"}"#, "«a\n»b\n", "«a\n»b\n"),
+        ("expand_selection", r#"{"to": "brackets"}"#, "f(a(b)|)\n", "f(a(«b»))\n"),
+        ("expand_selection", r#"{"to": "indentation"}"#, "a |b\n  c\n", "a |b\n  c\n"),
+        ("expand_selection", r#"{"to": "something"}"#, "a |b\n", "a |b\n"),
+        ("find_under_expand", "", "«foo» Foo fo\n", "«foo» «Foo» fo\n"),
+        ("find_under_expand_skip", "", "f|oo a foo\n", "foo a «foo»\n"),
+        ("find_under_expand_skip", "", "«a» «b» c\n", "«a» b c\n"),
+        ("find_under", "", "foo| food foo\n", "foo food «foo»\n"),
+        ("find_all_under", "", "|foo food foo\n", "«foo» food «foo»\n"),
+        // A caret at the end goes along with what is added there.
+        ("append", r#"{"characters": "x"}"#, "ab|", "abx|"),
+        ("append", r#"{"characters": "x", "force": true}"#, "a|b", "a|bx"),
+        ("append", r#"{"characters": "x", "force": true}"#, "|", "|x"),
+    ];
+    for (command, args, before, after) in cases {
+        t.set(v, before);
+        t.run(command, args);
+        assert_eq!(t.shown(), after, "{command} {args} {before:?}");
+    }
 }

@@ -571,7 +571,10 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
             }
             Value::Null
         }
-        "active_panel" => win.panel.as_deref().into(),
+        "active_panel" => match &win.overlay {
+            Some(o) if o.kind_name() == "input" => "input".into(),
+            _ => win.panel.as_deref().into(),
+        },
         "panels" => {
             let outputs = win.widgets.keys().filter(|k| k.starts_with("output."));
             let own = ["console", "find", "replace", "find_in_files"].into_iter().map(str::to_owned);
@@ -630,7 +633,11 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
                     }
                 })),
             );
-            id_of_view(app.window(w).and_then(|w| w.overlay.as_ref()).map(|o| o.input))
+            let input = app.window(w).and_then(|w| w.overlay.as_ref()).map(|o| o.input);
+            if let Some(v) = input {
+                app.select(v, vec![Region::caret(text.len())]);
+            }
+            id_of_view(input)
         }
         "layout" => win.layout.to_value(),
         "set_layout" => {
@@ -906,6 +913,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             Value::Null
         }
         "sel" => list(&*app.view(v).selection, |r| from_region(&rope, r)),
+        "sel_at" => app.view(v).selection.get(a.index(0)).map(|r| from_region(&rope, r)).into(),
         "set_sel" => {
             let new = regions(&rope, a.get(0))?;
             if app.buffer(v).is_in_step() {
@@ -1146,31 +1154,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             }
             style.into()
         }
-        "extract_scope" => {
-            let at = at(0);
-            let scopes = app.buffer_mut(v).scope_at(at);
-            let (first, last) = (rope.byte_to_line(at).saturating_sub(200), rope.byte_to_line(at) + 200);
-            let last = last.min(rope.line_count() - 1);
-            let start = rope.line_to_byte(first);
-            let depth = scope_names(scopes).len();
-            let inside = |s: ScopeStack| scope_names(s).get(..depth) == Some(&scope_names(scopes)[..]);
-            let (mut from, mut found) = (start, at..at);
-            for (end, s) in app.buffer_mut(v).scopes_in(start..rope.line_end(rope.line_to_byte(last))) {
-                if !inside(s) {
-                    if from > at {
-                        break;
-                    }
-                    found = end..end;
-                } else {
-                    found = (if found.is_empty() { from } else { found.start })..end;
-                }
-                from = end;
-                if !inside(s) && from > at {
-                    break;
-                }
-            }
-            both(found)
-        }
+        "extract_scope" => both(crate::cmd_select::scope_range(app, v, at(0))),
         "find_by_selector" => {
             let selector = Selector::new(a.str(0)?);
             let mut out: Vec<Range<usize>> = Vec::new();

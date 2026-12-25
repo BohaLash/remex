@@ -103,6 +103,8 @@ pub struct FindState {
     pub regex: bool,
     pub case: bool,
     pub word: bool,
+    /// A pattern that came from a caret and is searched as a whole word.
+    pub whole: Option<String>,
     pub wrap: bool,
     pub in_selection: bool,
     pub highlight: bool,
@@ -189,6 +191,7 @@ impl App {
             drag_select: None,
             plugins: Plugins::default(),
             find: FindState {
+                whole: None,
                 pattern: String::new(),
                 replacement: String::new(),
                 regex: false,

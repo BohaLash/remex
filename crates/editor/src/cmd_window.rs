@@ -162,6 +162,7 @@ pub const NAMES: &[&str] = &[
     "set_user_setting",
     "show_menu",
     "show_overlay",
+    "quick_panel",
     "show_panel",
     "show_scope_name",
     "switch_file",
@@ -187,6 +188,13 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
     let then = || Box::new(|_: &mut App| {});
     match name {
         "new_file" => drop(app.new_file(w)),
+        // Plugins name folders and want a new tab, the side bar asks for a name.
+        "new_file_at" if args.get("dirs").is_some() => {
+            let dir = target_paths(app, w, args).into_iter().next().unwrap_or_default();
+            let v = app.new_file(w);
+            let dir = dir.to_string_lossy().into_owned();
+            app.view_mut(v).settings.set("default_dir", dir.into());
+        }
         "new_file_at" => {
             let dir = target_paths(app, w, args).into_iter().next();
             let Some(dir) = dir.map(|d| if d.is_dir() { d } else { d.parent().unwrap_or(&d).to_owned() })
@@ -323,6 +331,9 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             let Some(file) = args.str("file").map(|f| crate::exec::expand_text(f, &vars)) else {
                 return true;
             };
+            if file.is_empty() {
+                return true;
+            }
             let path = PathBuf::from(&file);
             let is_new = !path.exists();
             let v = app.open_file(w, &path, OpenFlags::default());
@@ -612,6 +623,18 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             "command_palette" => quick::show_commands(app, w, args.str("text").unwrap_or("")),
             _ => quick::show_goto(app, w, args.str("text").unwrap_or(""), flag("show_files")),
         },
+        "quick_panel" => {
+            let items = args.get("items").map_or(&[][..], Value::items);
+            let named = items.iter().filter_map(|i| Some((quick::Item::new(i.str("caption")?), i.clone())));
+            let (shown, commands): (Vec<_>, Vec<_>) = named.unzip();
+            let run = move |app: &mut App, i: usize| {
+                let c: &Value = &commands[i];
+                if let Some(name) = c.str("command") {
+                    app.run(name, c.get("args").unwrap_or(&Value::Null));
+                }
+            };
+            quick::show(app, w, "", shown, Box::new(run));
+        }
         "hide_overlay" => quick::close(app, w, true),
         "select" if app.window(w).is_some_and(|x| x.overlay.is_some()) => {
             quick::accept(app, w, flag("side_by_side") || flag("extend"));
@@ -803,6 +826,10 @@ pub fn move_view(app: &mut App, w: WindowId, v: ViewId, group: usize) {
 }
 
 pub fn hide_panel(app: &mut App, w: WindowId, cancel: bool) {
+    // The input of a plugin counts as a panel.
+    if app.window(w).and_then(|x| x.overlay.as_ref()).is_some_and(|o| o.kind_name() == "input") {
+        return quick::close(app, w, cancel);
+    }
     let Some(x) = app.window_mut(w) else { return };
     let panel = x.panel.take();
     x.focus = Focus::Tabs;
@@ -893,6 +920,7 @@ pub fn console_changed(app: &mut App) {
         let mut m = Map::new();
         m.insert("characters", if empty { line.clone() } else { format!("\n{line}") });
         m.insert("force", true);
+        m.insert("scroll_to_end", true);
         app.run_text(v, "append", &Value::Object(m));
     }
 }

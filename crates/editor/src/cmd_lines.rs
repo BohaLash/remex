@@ -263,28 +263,91 @@ pub fn toggle_comment(app: &mut App, v: ViewId, block: bool) {
     let rope = app.rope(v);
     let s = app.view(v).selection.clone();
     let mut changes: Changes = Vec::new();
+    // Carets between the marks of a new and empty comment.
+    let mut inside: Vec<(usize, usize)> = Vec::new();
     for r in s.iter() {
         let at = m::first_non_blank(&rope, rope.line_start(r.begin()));
         let scopes = app.buffer_mut(v).scope_at(at.min(rope.line_end(at)));
         let c = app.prefs.metadata.comments(scopes);
-        let done = if block || c.line.is_empty() {
-            c.block.first().and_then(|(start, end, _)| block_comment(&rope, r, start, end, block, &c.block))
+        let done = if let Some(done) = remove_block_comment(app, v, r.range(), &c.block) {
+            done
+        } else if let Some(done) = remove_line_comments(&rope, r, &c.line) {
+            done
+        } else if !c.line.is_empty() && (!block || c.block.is_empty()) {
+            line_comment(&rope, r, &c.line)
+        } else if let Some((start, end, _)) = c.block.first() {
+            let line = m::first_non_blank(&rope, rope.line_start(r.b))..rope.line_end(r.b);
+            // Without marks for lines a selection within one stands for all of it.
+            let whole = !block && r.end() <= rope.line_end(r.begin());
+            if whole && let Some(done) = remove_block_comment(app, v, line.clone(), &c.block) {
+                done
+            } else if r.is_empty() && (block || line.is_empty()) {
+                inside.push((r.b, start.len()));
+                vec![(r.b..r.b, format!("{start}{end}").into_bytes())]
+            } else {
+                let range = if whole { line } else { r.range() };
+                let (start, end) = (start.clone().into_bytes(), end.clone().into_bytes());
+                vec![(range.start..range.start, start), (range.end..range.end, end)]
+            }
         } else {
-            Some(line_comment(&rope, r, &c.line))
+            vec![]
         };
-        for change in done.unwrap_or_default() {
+        for change in done {
             if changes.last().is_none_or(|c| c.0.end <= change.0.start && c.0 != change.0) {
                 changes.push(change);
             }
         }
     }
-    app.edit(v, &changes);
+    let batch = app.edit(v, &changes);
+    if !batch.is_empty() && !inside.is_empty() {
+        let regions = s.iter().map(|r| match inside.iter().find(|x| r.is_empty() && x.0 == r.b) {
+            Some((at, len)) => Region::caret(batch.map(*at, false) + len),
+            None => batch.map_region(r),
+        });
+        app.select(v, regions.collect());
+    }
 }
 
-fn line_comment(rope: &Rope, r: &Region, markers: &[(String, bool)]) -> Changes {
-    let lines = selected_lines(rope, &Selection::single(*r));
-    let filled: Vec<usize> =
-        lines.iter().copied().filter(|l| m::first_non_blank(rope, *l) < rope.line_end(*l)).collect();
+/// What removes the marks of the block comment that a range is in.
+fn remove_block_comment(
+    app: &mut App,
+    v: ViewId,
+    range: Range<usize>,
+    all: &[(String, String, bool)],
+) -> Option<Changes> {
+    if all.is_empty() {
+        return None;
+    }
+    // From one of the marks the comment is wider than their own scope.
+    let comment = remex_syntax::Selector::new("comment");
+    let own = crate::cmd_select::scope_range(app, v, range.start);
+    let wide = crate::cmd_select::matching_range(app, v, range.start, &comment);
+    [own, wide].into_iter().find_map(|whole| remove_marks(&app.rope(v), &range, whole, all))
+}
+
+fn remove_marks(
+    rope: &Rope,
+    range: &Range<usize>,
+    whole: Range<usize>,
+    all: &[(String, String, bool)],
+) -> Option<Changes> {
+    if range.end > whole.end || whole.len() > 1 << 20 {
+        return None;
+    }
+    let text = rope.text(whole.clone());
+    let trimmed = text.trim_end();
+    all.iter().find_map(|(s, e, _)| {
+        // The blanks that belong to the marks may be missing.
+        [(&s[..], &e[..]), (s.trim(), e.trim())].into_iter().find_map(|(s, e)| {
+            let fits = trimmed.len() >= s.len() + e.len() && trimmed.starts_with(s) && trimmed.ends_with(e);
+            let end = whole.start + trimmed.len();
+            fits.then(|| vec![(whole.start..whole.start + s.len(), vec![]), (end - e.len()..end, vec![])])
+        })
+    })
+}
+
+/// What removes the marks of line comments, if all lines with text have them.
+fn remove_line_comments(rope: &Rope, r: &Region, markers: &[(String, bool)]) -> Option<Changes> {
     let starts =
         |at: usize, marker: &str| rope.bytes(at..(at + marker.len()).min(rope.len())) == marker.as_bytes();
     let found = |line: usize| {
@@ -295,12 +358,18 @@ fn line_comment(rope: &Rope, r: &Region, markers: &[(String, bool)]) -> Changes 
             starts(at, mark)
                 .then_some(mark.len())
                 .or(starts(at, bare).then_some(bare.len()))
-                .map(|n| at..at + n)
+                .map(|n| (at..at + n, vec![]))
         })
     };
-    if !filled.is_empty() && filled.iter().all(|l| found(*l).is_some()) {
-        return filled.into_iter().filter_map(|l| Some((found(l)?, vec![]))).collect();
-    }
+    let mut lines = selected_lines(rope, &Selection::single(*r));
+    lines.retain(|l| m::first_non_blank(rope, *l) < rope.line_end(*l));
+    lines.into_iter().map(found).collect::<Option<Changes>>().filter(|c| !c.is_empty())
+}
+
+fn line_comment(rope: &Rope, r: &Region, markers: &[(String, bool)]) -> Changes {
+    let lines = selected_lines(rope, &Selection::single(*r));
+    let filled: Vec<usize> =
+        lines.iter().copied().filter(|l| m::first_non_blank(rope, *l) < rope.line_end(*l)).collect();
     let (marker, no_indent) = &markers[0];
     let targets = if filled.is_empty() { lines } else { filled };
     let column = targets.iter().map(|l| m::first_non_blank(rope, *l) - l).min().unwrap_or(0);
@@ -308,90 +377,81 @@ fn line_comment(rope: &Rope, r: &Region, markers: &[(String, bool)]) -> Changes 
     targets.into_iter().map(|l| (l + column..l + column, marker.as_bytes().to_vec())).collect()
 }
 
-fn block_comment(
-    rope: &Rope,
-    r: &Region,
-    start: &str,
-    end: &str,
-    block: bool,
-    all: &[(String, String, bool)],
-) -> Option<Changes> {
-    let range = if r.is_empty() || !block {
-        let line = rope.line_start(r.begin());
-        m::first_non_blank(rope, line)..rope.line_end(r.end())
-    } else {
-        r.range()
-    };
-    let text = rope.text(range.clone());
-    let body = text.trim();
-    let from = range.start + (text.len() - text.trim_start().len());
-    for (s, e, _) in all {
-        let (s, e) = (s.trim(), e.trim());
-        if body.len() >= s.len() + e.len() && body.starts_with(s) && body.ends_with(e) {
-            let inner = &body[s.len()..body.len() - e.len()];
-            let (lead, tail) =
-                (usize::from(inner.starts_with(' ')), usize::from(inner.len() > 1 && inner.ends_with(' ')));
-            let to = from + body.len();
-            return Some(vec![(from..from + s.len() + lead, vec![]), (to - e.len() - tail..to, vec![])]);
-        }
-    }
-    Some(vec![(range.start..range.start, start.into()), (range.end..range.end, end.into())])
-}
-
+/// Joins lines with a blank between them, but not inside of brackets.
 pub fn join(app: &mut App, v: ViewId) {
     let rope = app.rope(v);
+    let s = app.view(v).selection.clone();
     let mut changes: Changes = Vec::new();
-    for r in app.view(v).selection.iter() {
-        let mut at = r.begin();
-        loop {
-            let end = rope.line_end(at);
-            if end >= rope.len() || (end >= r.end() && !(r.is_empty() && at == r.begin())) && at != r.begin()
-            {
-                break;
-            }
-            let next = m::first_non_blank(&rope, end + 1);
+    let is_blank = |at: usize| matches!(rope.byte_at(at), Some(b' ' | b'\t'));
+    for r in s.iter() {
+        let mut end = rope.line_end(r.begin());
+        while end < rope.len() && (end < r.end() || end == rope.line_end(r.begin())) {
             let mut start = end;
-            while start > rope.line_start(end) && matches!(rope.byte_at(start - 1), Some(b' ' | b'\t')) {
+            while start > rope.line_start(end) && is_blank(start - 1) {
                 start -= 1;
             }
-            let empty = next == rope.line_end(next) || start == rope.line_start(end);
+            // Selected lines without text go away together.
+            let mut next = m::first_non_blank(&rope, end + 1);
+            while next < r.end() && rope.byte_at(next) == Some(b'\n') {
+                next = m::first_non_blank(&rope, next + 1);
+            }
+            let opening = start > 0 && matches!(rope.byte_at(start - 1), Some(b'(' | b'[' | b'{'));
+            let tight = opening || matches!(rope.byte_at(next), None | Some(b')' | b']' | b'}' | b'\n'));
             if changes.last().is_none_or(|c| c.0.end <= start) {
-                changes.push((start..next, if empty { vec![] } else { b" ".to_vec() }));
+                changes.push((start..next, if tight { vec![] } else { b" ".to_vec() }));
             }
-            at = next;
-            if at >= r.end() || rope.line_end(at) >= r.end() {
-                break;
-            }
+            end = rope.line_end(next);
         }
     }
     let batch = app.edit(v, &changes);
-    if !batch.is_empty() && !app.view(v).selection.has_text() {
-        app.select(v, batch.edits.iter().map(|e| Region::caret(e.new_end)).collect());
+    if batch.is_empty() {
+        return;
     }
+    let regions = s.iter().map(|r| match batch.edits.iter().find(|e| e.old_end > r.b) {
+        Some(e) if r.is_empty() => Region::caret(e.new_start),
+        _ => {
+            let inside = !batch.edits.iter().any(|e| e.start == r.end());
+            r.with_range(batch.map(r.begin(), false)..batch.map(r.end(), inside))
+        }
+    });
+    app.select(v, regions.collect());
 }
 
+/// Puts copies of the selected texts before them, and of the line of each caret.
 pub fn duplicate(app: &mut App, v: ViewId) {
     let rope = app.rope(v);
     let s = app.view(v).selection.clone();
     let mut changes: Changes = Vec::new();
     for r in s.iter() {
-        let change = if r.is_empty() {
-            let start = rope.line_start(r.b);
-            let mut line = rope.bytes(start..rope.line_end(r.b));
-            line.push(b'\n');
-            (start..start, line)
-        } else {
-            (r.end()..r.end(), rope.bytes(r.range()))
+        let (at, text) = match r.is_empty() {
+            true => {
+                let line = rope.line_start(r.b)..rope.line_end(r.b);
+                (line.start, [rope.bytes(line), b"\n".to_vec()].concat())
+            }
+            false => (r.begin(), rope.bytes(r.range())),
         };
-        if changes.last().is_none_or(|c| c.0.start < change.0.start) {
-            changes.push(change);
+        // Several carets in a line make as many copies.
+        match changes.iter_mut().rev().find(|c| c.0.start == at) {
+            Some(c) => c.1.extend(text),
+            None => changes.push((at..at, text)),
         }
     }
+    changes.sort_by_key(|c| c.0.start);
     let batch = app.edit(v, &changes);
-    // Selected text: the copy is selected, not the original.
-    let regions = s.iter().map(|r| match batch.edits.iter().find(|e| e.start == r.end()) {
-        Some(e) if !r.is_empty() => r.with_range(e.new_start..e.new_end),
-        _ => batch.map_region(r),
+    if batch.is_empty() {
+        return;
+    }
+    let mut line = (usize::MAX, 0);
+    let regions = s.iter().map(|r| {
+        let new = batch.map_region(r);
+        let start = rope.line_start(r.b);
+        if !r.is_empty() {
+            return new;
+        }
+        // Each caret stays below its own copy.
+        line = if line.0 == start { (start, line.1 + 1) } else { (start, 1) };
+        let copies = s.iter().filter(|x| x.is_empty() && rope.line_start(x.b) == start).count();
+        Region::caret(new.b - (copies - line.1) * (rope.line_end(r.b) + 1 - start))
     });
     app.select(v, regions.collect());
 }
@@ -432,19 +492,34 @@ pub fn swap(app: &mut App, v: ViewId, up: bool) {
     app.select(v, regions.collect());
 }
 
-/// Rewrites the selected lines, or all lines without a selection.
+/// Rewrites the selected lines, or all lines without a selection. Those without
+/// text around them stay where they are.
 fn rewrite_lines(app: &mut App, v: ViewId, f: impl Fn(&mut Vec<String>)) {
     let rope = app.rope(v);
     let s = app.view(v).selection.clone();
-    let blocks = if s.has_text() { blocks(&rope, &s) } else { vec![0..rope.len()] };
+    let blocks = if s.has_text() {
+        // The line at the end counts even if nothing of it is selected.
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for r in s.iter().filter(|r| !r.is_empty()) {
+            let range = rope.line_start(r.begin())..rope.line_end(r.end());
+            match out.last_mut() {
+                Some(last) if last.end >= range.start => last.end = last.end.max(range.end),
+                _ => out.push(range),
+            }
+        }
+        out
+    } else {
+        vec![0..rope.len()]
+    };
     let mut changes: Changes = Vec::new();
     for b in blocks {
         let text = rope.text(b.clone());
-        // The last line break is not a line of its own.
-        let (body, end) = text.strip_suffix('\n').map_or((&text[..], ""), |t| (t, "\n"));
-        let mut lines: Vec<String> = body.split('\n').map(str::to_owned).collect();
+        let body = text.trim();
+        let start = b.start + (body.as_ptr() as usize - text.as_ptr() as usize);
+        let range = rope.line_start(start)..rope.line_end(start + body.len());
+        let mut lines: Vec<String> = rope.text(range.clone()).split('\n').map(str::to_owned).collect();
         f(&mut lines);
-        changes.push((b, (lines.join("\n") + end).into_bytes()));
+        changes.push((range, lines.join("\n").into_bytes()));
     }
     let batch = app.edit(v, &changes);
     if !batch.is_empty() {
@@ -505,7 +580,10 @@ pub fn permute_selection(app: &mut App, v: ViewId, f: impl Fn(&mut Vec<String>))
     texts.resize(s.len(), String::new());
     let changes: Changes = s.iter().zip(texts).map(|(r, t)| (r.range(), t.into_bytes())).collect();
     let batch = app.edit(v, &changes);
-    app.select(v, batch.edits.iter().map(|e| Region::new(e.new_start, e.new_end)).collect());
+    if !batch.is_empty() {
+        let new = |r: &Region| r.with_range(batch.map(r.begin(), false)..batch.map(r.end(), true));
+        app.select(v, s.iter().map(new).collect());
+    }
 }
 
 /// These begin a new item of a list at the start of a line, even many of them.
@@ -669,21 +747,51 @@ pub fn indented_block(rope: &Rope, at: usize, tab: usize) -> Option<Range<usize>
     crate::cmd_fold::foldable(rope, start, tab)
 }
 
-/// Puts brackets around the indented block below each cursor.
+/// Where the lines that belong to a line end: deeper ones, and in a block also
+/// those as deep.
+fn block_end(rope: &Rope, at: usize, tab: usize) -> usize {
+    let columns = |start: usize| {
+        let text = rope.text(start..rope.line_end(start).min(start + 4096));
+        (!text.trim().is_empty()).then(|| m::indent_columns(&text, tab))
+    };
+    let level = columns(rope.line_start(at)).unwrap_or(0);
+    let mut out = rope.line_end(at);
+    let mut end = out;
+    while end < rope.len() {
+        let start = end + 1;
+        end = rope.line_end(start);
+        match columns(start) {
+            Some(c) if c > level || c == level && level > 0 => out = end,
+            None => {}
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Puts brackets around what follows in the block of each cursor, in place of
+/// the selected text.
 pub fn wrap_block(app: &mut App, v: ViewId, begin: &str, end: &str) {
     let rope = app.rope(v);
     let tab = app.view(v).options.tab_size;
-    let mut changes: Changes = Vec::new();
-    for r in app.view(v).selection.iter() {
-        changes.push((r.b..r.b, begin.as_bytes().to_vec()));
-        if let Some(block) = indented_block(&rope, r.b, tab) {
-            let start = rope.line_start(r.b);
-            let indent = rope.text(start..m::first_non_blank(&rope, start).min(r.b));
-            changes.push((block.end..block.end, format!("\n{indent}{end}").into_bytes()));
+    let s = app.view(v).selection.clone();
+    let (mut changes, mut ends): (Changes, Changes) = (Vec::new(), Vec::new());
+    for r in s.iter() {
+        changes.push((r.range(), begin.as_bytes().to_vec()));
+        let start = rope.line_start(r.begin());
+        let indent = rope.text(start..m::first_non_blank(&rope, start).min(r.begin()));
+        let (at, close) = (block_end(&rope, r.end(), tab), format!("\n{indent}{end}"));
+        match ends.iter_mut().find(|c| c.0.start == at) {
+            Some(c) => c.1.extend(close.into_bytes()),
+            None => ends.push((at..at, close.into_bytes())),
         }
     }
-    changes.sort_by_key(|c| c.0.start);
-    let carets = app.view(v).selection.map(|r| Region::caret(r.b));
+    changes.extend(ends);
+    // At the end of a line what opens comes before what closes.
+    changes.sort_by_key(|c| (c.0.start, c.0.end, c.1.starts_with(b"\n")));
     let batch = app.edit(v, &changes);
-    app.set_selection(v, carets.map(|r| Region::caret(batch.map(r.b, true))));
+    if !batch.is_empty() {
+        let carets = s.iter().map(|r| Region::caret(batch.map(r.begin(), false) + begin.len()));
+        app.select(v, carets.collect());
+    }
 }

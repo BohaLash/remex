@@ -21,7 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 const MAX_MATCHES: usize = 1_000_000;
 
 fn flags(app: &App) -> FindFlags {
-    FindFlags { regex: app.find.regex, case: app.find.case, word: app.find.word }
+    let word = app.find.word || app.find.whole.as_ref() == Some(&app.find.pattern);
+    FindFlags { regex: app.find.regex, case: app.find.case, word }
 }
 
 thread_local! {
@@ -47,13 +48,22 @@ pub fn run_text(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         "find_under_expand" => under_expand(app, v, false),
         "find_under_expand_skip" => under_expand(app, v, true),
         "find_under" | "find_under_prev" | "find_all_under" => {
-            take_pattern(app, v);
+            if !take_pattern(app, v) {
+                return true;
+            }
             match name {
                 "find_all_under" => find_all(app, v),
-                _ => drop(find_next(app, v, name == "find_under")),
+                _ => {
+                    let r = app.view(v).selection.last();
+                    let forward = name == "find_under";
+                    find_from(app, v, if forward { r.end() } else { r.begin() }, forward);
+                }
             }
         }
-        "slurp_find_string" => take_pattern(app, v),
+        "slurp_find_string" => {
+            take_pattern(app, v);
+            app.find.whole = None;
+        }
         "slurp_replace_string" => {
             app.find.replacement = crate::cmd_text::selected_text(app, v, "\n");
             sync_widgets(app);
@@ -67,17 +77,28 @@ pub fn run_text(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
     true
 }
 
-/// Uses the selected text, or the word at the cursor, as the pattern.
-fn take_pattern(app: &mut App, v: ViewId) {
+/// Uses the text selected last as the pattern, or the word at a caret and then
+/// finds only whole words.
+fn take_pattern(app: &mut App, v: ViewId) -> bool {
     let rope = app.rope(v);
     let view = app.view(v);
-    let r = view.selection.first();
+    let r = view.selection.last();
     let range = if r.is_empty() { m::word_at(&rope, r.b, &view.options) } else { r.range() };
-    if range.is_empty() || range.len() > 100_000 {
-        return;
+    if range.is_empty() || range.len() > MAX_PATTERN {
+        return false;
     }
     let text = rope.text(range);
+    let is_word = |c: Option<char>| c.is_some_and(|c| m::is_word_char(c, &view.options));
+    let whole = r.is_empty() && is_word(text.chars().next()) && is_word(text.chars().last());
+    set_pattern(app, text, whole);
+    true
+}
+
+const MAX_PATTERN: usize = 100_000;
+
+fn set_pattern(app: &mut App, text: String, whole: bool) {
     app.find.pattern = if app.find.regex { remex_regex::escape(&text) } else { text };
+    app.find.whole = whole.then(|| app.find.pattern.clone());
     sync_widgets(app);
 }
 
@@ -106,27 +127,34 @@ thread_local! {
     static WHOLE_WORD: RefCell<Option<(ViewId, Selection)>> = const { RefCell::new(None) };
 }
 
+/// Selects the words at carets. Otherwise adds the next place with the text
+/// selected last, with `skip` in place of that one.
 fn under_expand(app: &mut App, v: ViewId, skip: bool) {
     let rope = app.rope(v);
-    let view = app.view(v);
-    let s = view.selection.clone();
     let remember = |app: &App| WHOLE_WORD.set(Some((v, app.view(v).selection.clone())));
-    if s.iter().any(Region::is_empty) {
-        let o = view.options.clone();
-        app.set_selection(
-            v,
-            s.map(|r| {
-                let w = m::word_to_select(&rope, r.b, &o);
-                if r.is_empty() { Region::new(w.start, w.end) } else { *r }
-            }),
-        );
-        return remember(app);
+    let before = app.view(v).selection.clone();
+    if before.iter().any(Region::is_empty) {
+        let o = app.view(v).options.clone();
+        let word = |r: &Region| {
+            let w = m::word_to_select(&rope, r.b, &o);
+            if r.is_empty() { Region::new(w.start, w.end) } else { *r }
+        };
+        app.set_selection(v, before.map(word));
+        remember(app);
+        if !skip {
+            return;
+        }
     }
+    let s = app.view(v).selection.clone();
     let whole = WHOLE_WORD.with_borrow(|w| w.as_ref().is_some_and(|w| *w == (v, s.clone())));
     // Searches on from the cursor added last, which may not be the lowest.
     let newest = app.find.reverse.then(|| s.first()).unwrap_or(s.last());
     let text = rope.text(newest.range());
-    let Ok(f) = Finder::new(&text, FindFlags { regex: false, case: true, word: whole }) else { return };
+    let flags = FindFlags { regex: false, case: app.find.case, word: whole };
+    let Ok(f) = Finder::new(&text, flags) else { return };
+    if text.len() <= MAX_PATTERN {
+        set_pattern(app, text, whole);
+    }
     let taken = |r: &Range<usize>| s.iter().any(|x| x.range() == *r);
     let mut found = None;
     for range in [newest.end()..rope.len(), 0..newest.begin()] {
@@ -141,18 +169,19 @@ fn under_expand(app: &mut App, v: ViewId, skip: bool) {
             break;
         }
     }
-    let Some(found) = found else { return };
     let mut regions = s.to_vec();
-    if skip {
+    if skip && (found.is_some() || regions.len() > 1) {
         regions.retain(|r| *r != newest);
     }
-    regions.push(Region::new(found.start, found.end));
+    regions.extend(found.clone().map(|r| Region::new(r.start, r.end)));
     app.select(v, regions);
     if whole {
         remember(app);
     }
-    let (view, b) = app.both(v);
-    view.show(&b.rope, found.start, false);
+    if let Some(found) = found {
+        let (view, b) = app.both(v);
+        view.show(&b.rope, found.start, false);
+    }
 }
 
 /// The range searches are limited to, if "in selection" is on.
@@ -310,6 +339,7 @@ pub fn input_changed(app: &mut App, v: ViewId, modified: bool) {
     match field {
         "find" => {
             app.find.pattern = app.text(v);
+            app.find.whole = None;
             let Some(target) = app.window(w).and_then(|w| w.active_view()) else { return };
             if panel == "find_in_files" || app.find.pattern.is_empty() {
                 return;
@@ -387,7 +417,7 @@ pub fn show_panel(app: &mut App, w: WindowId, panel: &str, args: &Value) {
             let v = app.widget(w, &format!("{panel}:{field}"));
             app.set_text(v, text);
             match field {
-                "find" => app.find.pattern = text.to_owned(),
+                "find" => (app.find.pattern, app.find.whole) = (text.to_owned(), None),
                 "replace" => app.find.replacement = text.to_owned(),
                 _ => {}
             }

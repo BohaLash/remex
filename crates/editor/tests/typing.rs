@@ -434,6 +434,56 @@ fn tab_indents_empty_lines() {
 }
 
 #[test]
+fn inserted_tabs_become_spaces_if_asked() {
+    let mut t = Test::new("insert-tabs");
+    let v = t.open("", "a|b\n");
+    t.run("insert", r#"{"characters": "\tq"}"#);
+    t.expect("a\tq|b\n");
+    t.set(v, "a|b\n");
+    t.run("toggle_setting", r#"{"setting": "translate_tabs_to_spaces"}"#);
+    t.run("insert", r#"{"characters": "\tq"}"#);
+    t.expect("a   q|b\n");
+}
+
+/// The numbers are from Sublime Text: where each caret of the line goes.
+#[test]
+fn words_like_sublime_text() {
+    let mut t = Test::new("words");
+    let text = "ab cd, (ef) --gh  fooBar.x_y";
+    let v = t.open("", text);
+    let mut from = |by: &str, forward: bool, at: &[usize]| -> Vec<usize> {
+        let args = format!(r#"{{"by": "{by}", "forward": {forward}}}"#);
+        let mut go = |at: &usize| {
+            t.app.select(v, vec![remex_editor::Region::caret(*at)]);
+            t.run("move", &args);
+            t.app.view(v).selection.first().b
+        };
+        at.iter().map(&mut go).collect()
+    };
+    assert_eq!(from("words", true, &[0, 3, 7, 8, 12, 18, 25]), [3, 7, 8, 12, 14, 25, 28]);
+    assert_eq!(from("words", false, &[7, 12, 14, 25]), [3, 8, 12, 18]);
+    assert_eq!(from("word_ends", true, &[3, 6, 11, 16, 24]), [5, 10, 16, 24, 28]);
+    assert_eq!(from("word_ends", false, &[10, 16, 24]), [6, 11, 16]);
+    assert_eq!(from("subwords", true, &[3, 18, 21, 25]), [5, 21, 24, 27]);
+    assert_eq!(from("subword_ends", true, &[18, 21, 24]), [21, 24, 25]);
+    for (before, args, after) in [
+        ("a  |  b", r#"{"forward": true}"#, "a  |b"),
+        ("a    |b", r#"{"forward": false}"#, "a|b"),
+        ("a| b", r#"{"forward": true}"#, "a|"),
+        ("a| \nb", r#"{"forward": true}"#, "a|b"),
+    ] {
+        t.set(v, before);
+        t.run("delete_word", args);
+        t.expect(after);
+    }
+    for (before, after) in [("ab, |(c)", "ab,« (»c)"), ("a|b", "«ab»"), ("ab«c d»e", "«abc de»")] {
+        t.set(v, before);
+        t.run("expand_selection", r#"{"to": "word"}"#);
+        t.expect(after);
+    }
+}
+
+#[test]
 fn wrapping_keeps_lists_and_code_apart() {
     let mut t = Test::new("wrapping");
     let v = t.open("Python", "x = 1\n\n    # aaa| bbb\n    # ccc ddd\n    f()\n");

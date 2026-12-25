@@ -24,12 +24,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         "right_delete" => delete(app, v, |rope, at, _| at..m::next_cluster(rope, at)),
         "delete_word" => {
             let (forward, sub) = (flag("forward", true), flag("sub_words", false));
-            delete(app, v, |rope, at, o| match (forward, sub) {
-                (true, false) => at..m::next_word_end(rope, at, o),
-                (true, true) => at..m::next_sub_word(rope, at, o),
-                (false, false) => m::prev_word_start(rope, at, o)..at,
-                (false, true) => m::prev_sub_word(rope, at, o)..at,
-            });
+            delete(app, v, |rope, at, o| m::deleted_word(rope, at, forward, sub, o));
         }
         "move" => move_by(app, v, args),
         "move_to" => move_to(app, v, args),
@@ -358,15 +353,12 @@ fn insert(app: &mut App, v: ViewId, text: &str) {
     let view = app.view(v);
     let o = view.options.clone();
     let overwrite = view.overwrite;
-    if text == "\t" && o.spaces {
-        // A tab goes to the next stop.
+    if text.contains('\t') && o.spaces {
+        // Tabs go to the next stop.
         let rope = app.rope(v);
+        let size = o.tab_size.max(1);
         return replace_selection(app, v, |_, r| {
-            let before = rope.text(rope.line_start(r.begin())..r.begin());
-            let col = before
-                .chars()
-                .fold(0, |n, c| if c == '\t' { n + o.tab_size - n % o.tab_size } else { n + 1 });
-            vec![b' '; o.tab_size - col % o.tab_size]
+            crate::api::expand_tabs(&rope, r.begin(), text, size).into_bytes()
         });
     }
     if overwrite {
@@ -460,25 +452,28 @@ fn move_by(app: &mut App, v: ViewId, args: &Value) {
             Region::caret((0..count).fold(r.b, |at, _| step(&rope, at)))
         }),
         "words" | "word_ends" | "subwords" | "subword_ends" => {
-            let step = match (by, forward) {
-                ("words", true) => m::next_word_start,
-                ("words", false) => m::prev_word_start,
-                ("word_ends", true) => m::next_word_end,
-                ("word_ends", false) => m::prev_word_end,
-                (_, true) => m::next_sub_word,
-                (_, false) => m::prev_sub_word,
-            };
-            each_cursor(app, v, extend, |r| Region::caret((0..count).fold(r.b, |at, _| step(&rope, at, &o))));
+            let step =
+                |at, _| m::find_class(&rope, at, forward, m::stops(by), &o.separators, &o.sub_separators);
+            each_cursor(app, v, extend, |r| Region::caret((0..count).fold(r.b, step)));
         }
         "stops" => {
-            let empty_line = args.bool("empty_line").unwrap_or(false);
-            let step =
-                if args.bool("word_end").unwrap_or(false) { m::next_word_end } else { m::next_word_start };
+            use m::class::*;
+            let flags = [
+                ("word_begin", WORD_START),
+                ("word_end", WORD_END),
+                ("punct_begin", PUNCTUATION_START),
+                ("punct_end", PUNCTUATION_END),
+                ("sub_word_begin", SUB_WORD_START),
+                ("sub_word_end", SUB_WORD_END),
+                ("line_begin", LINE_START),
+                ("line_end", LINE_END),
+                ("empty_line", EMPTY_LINE),
+            ];
+            let on = flags.iter().filter(|f| args.bool(f.0) == Some(true));
+            let classes = on.fold(0, |all, f| all | f.1);
+            let separators = args.str("separators").unwrap_or(&o.separators);
             each_cursor(app, v, extend, |r| {
-                if empty_line {
-                    return Region::caret(empty_line_from(&rope, r.b, forward));
-                }
-                Region::caret(if forward { step(&rope, r.b, &o) } else { m::prev_word_start(&rope, r.b, &o) })
+                Region::caret(m::find_class(&rope, r.b, forward, classes, separators, &o.sub_separators))
             });
         }
         "lines" | "pages" => {
@@ -494,27 +489,6 @@ fn move_by(app: &mut App, v: ViewId, args: &Value) {
             }
         }
         _ => {}
-    }
-}
-
-fn empty_line_from(rope: &Rope, at: usize, forward: bool) -> usize {
-    let empty = |s: usize| matches!(rope.byte_at(s), None | Some(b'\n'));
-    let mut p = rope.line_start(at);
-    loop {
-        if forward {
-            let end = rope.line_end(p);
-            if end >= rope.len() {
-                return rope.len();
-            }
-            p = end + 1;
-        } else if p == 0 {
-            return 0;
-        } else {
-            p = rope.line_start(p - 1);
-        }
-        if empty(p) {
-            return p;
-        }
     }
 }
 

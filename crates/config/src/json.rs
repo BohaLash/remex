@@ -229,7 +229,7 @@ pub fn write_string(s: &str, out: &mut String) {
 }
 
 /// Serializes a value; `indent` is `None` for the compact form.
-fn write(v: &Value, indent: Option<usize>, out: &mut String) {
+fn write(v: &Value, indent: Option<usize>, sorted: bool, out: &mut String) {
     let line = |out: &mut String, depth: Option<usize>| {
         if let Some(d) = depth {
             out.push('\n');
@@ -253,21 +253,25 @@ fn write(v: &Value, indent: Option<usize>, out: &mut String) {
                     out.push(',');
                 }
                 line(out, inner);
-                write(v, inner, out);
+                write(v, inner, sorted, out);
             }
             line(out, indent);
             out.push(']');
         }
         Value::Object(m) => {
             out.push('{');
-            for (i, (k, v)) in m.iter().enumerate() {
+            let mut entries: Vec<(&str, &Value)> = m.iter().collect();
+            if sorted {
+                entries.sort_by_key(|e| e.0);
+            }
+            for (i, (k, v)) in entries.into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
                 line(out, inner);
                 write_string(k, out);
                 out.push_str(if indent.is_some() { ": " } else { ":" });
-                write(v, inner, out);
+                write(v, inner, sorted, out);
             }
             line(out, indent);
             out.push('}');
@@ -277,13 +281,20 @@ fn write(v: &Value, indent: Option<usize>, out: &mut String) {
 
 pub fn to_string(v: &Value) -> String {
     let mut s = String::new();
-    write(v, None, &mut s);
+    write(v, None, false, &mut s);
+    s
+}
+
+/// With the keys of all objects in alphabetical order.
+pub fn to_sorted_string(v: &Value) -> String {
+    let mut s = String::new();
+    write(v, None, true, &mut s);
     s
 }
 
 pub fn to_string_pretty(v: &Value) -> String {
     let mut s = String::new();
-    write(v, Some(0), &mut s);
+    write(v, Some(0), false, &mut s);
     s.push('\n');
     s
 }
@@ -369,7 +380,7 @@ pub fn set_key(src: &str, key: &str, value: Option<&Value>) -> Res<String> {
     })?;
     let mut text = String::new();
     if let Some(v) = value {
-        write(v, Some(1), &mut text);
+        write(v, Some(1), false, &mut text);
     }
     let mut out = src.to_owned();
     match (hit, value) {

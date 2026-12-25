@@ -90,83 +90,61 @@ pub fn prev_word_start(rope: &Rope, mut at: usize, o: &Options) -> usize {
     at
 }
 
-pub fn next_word_start(rope: &Rope, mut at: usize, o: &Options) -> usize {
-    let c = class(rope.char_at(at), o);
-    if c == Class::Line {
-        return rope.next_char(at);
-    }
-    while class(rope.char_at(at), o) == c {
-        at = rope.next_char(at);
-    }
-    while class(rope.char_at(at), o) == Class::Blank {
-        at = rope.next_char(at);
-    }
-    at
-}
-
-pub fn prev_word_end(rope: &Rope, mut at: usize, o: &Options) -> usize {
-    let c = class(rope.char_before(at), o);
-    if c == Class::Line {
-        return rope.prev_char(at);
-    }
-    while c != Class::Blank && class(rope.char_before(at), o) == c {
-        at = rope.prev_char(at);
-    }
-    while class(rope.char_before(at), o) == Class::Blank {
-        at = rope.prev_char(at);
-    }
-    at
-}
-
-/// Is there a border between parts of an identifier, as in `fooBar` or
-/// `foo_bar`?
-fn sub_border(before: char, at: char, after: Option<char>, o: &Options) -> bool {
-    let sep = |c: char| o.sub_separators.contains(c);
-    (before.is_lowercase() && at.is_uppercase())
-        || (before.is_uppercase() && at.is_uppercase() && after.is_some_and(char::is_lowercase))
-        || (sep(before) != sep(at))
-}
-
-pub fn next_sub_word(rope: &Rope, at: usize, o: &Options) -> usize {
-    let end = next_word_end(rope, at, o);
-    let mut p = at;
-    while p < end && class(rope.char_at(p), o) == Class::Blank {
-        p = rope.next_char(p);
-    }
-    let sep = |c: Option<char>| c.is_some_and(|c| o.sub_separators.contains(c));
-    while p < end && sep(rope.char_at(p)) {
-        p = rope.next_char(p);
-    }
-    p = rope.next_char(p).min(end);
-    while p < end {
-        let (Some(b), Some(c)) = (rope.char_before(p), rope.char_at(p)) else { break };
-        if sub_border(b, c, rope.char_at(rope.next_char(p)), o) {
-            return p;
+/// Where `move` stops, as in Sublime Text: a run of punctuation counts only if
+/// no word is right beside it, and brackets always do.
+pub fn stops(by: &str) -> i64 {
+    use class::*;
+    LINE_START
+        | LINE_END
+        | match by {
+            "words" => WORD_START | WORD_START_WITH_PUNCTUATION | OPENING_PARENTHESIS,
+            "word_ends" => WORD_END | WORD_END_WITH_PUNCTUATION | CLOSING_PARENTHESIS,
+            "subwords" => WORD_START | SUB_WORD_START | PUNCTUATION_START,
+            _ => WORD_END | SUB_WORD_END | PUNCTUATION_END,
         }
-        p = rope.next_char(p);
-    }
-    end
 }
 
-pub fn prev_sub_word(rope: &Rope, at: usize, o: &Options) -> usize {
-    let start = prev_word_start(rope, at, o);
+/// What `delete_word` removes: two or more blanks alone, or else a word with a
+/// blank beside it.
+pub fn deleted_word(rope: &Rope, at: usize, forward: bool, sub_words: bool, o: &Options) -> Range<usize> {
     let mut p = at;
-    while p > start && class(rope.char_before(p), o) == Class::Blank {
-        p = rope.prev_char(p);
+    let blank = |p: usize| class(if forward { rope.char_at(p) } else { rope.char_before(p) }, o);
+    while blank(p) == Class::Blank {
+        p = if forward { rope.next_char(p) } else { rope.prev_char(p) };
     }
-    let sep = |c: Option<char>| c.is_some_and(|c| o.sub_separators.contains(c));
-    while p > start && sep(rope.char_before(p)) {
-        p = rope.prev_char(p);
+    if p.abs_diff(at) < 2 {
+        let find = |by| find_class(rope, at, forward, stops(by), &o.separators, &o.sub_separators);
+        p = match (forward, sub_words) {
+            (true, _) if p > at && rope.byte_at(p) == Some(b'\n') => p + 1,
+            (true, true) => find("subword_ends"),
+            (false, true) => find("subwords"),
+            (true, false) => next_word_end(rope, at, o),
+            (false, false) => prev_word_start(rope, at, o),
+        };
     }
-    p = rope.prev_char(p).max(start);
-    while p > start {
-        let (Some(b), Some(c)) = (rope.char_before(p), rope.char_at(p)) else { break };
-        if sub_border(b, c, rope.char_at(rope.next_char(p)), o) {
-            return p;
-        }
-        p = rope.prev_char(p);
+    p.min(at)..p.max(at)
+}
+
+/// What a caret selects as a word: letters, or else the runs on both sides.
+pub fn word_to_select(rope: &Rope, at: usize, o: &Options) -> Range<usize> {
+    let (before, after) = (class(rope.char_before(at), o), class(rope.char_at(at), o));
+    if before == Class::Word || after == Class::Word || before == after {
+        return word_at(rope, at, o);
     }
-    start
+    let (mut start, mut end) = (at, at);
+    if before == Class::Line {
+        start = rope.prev_char(at);
+    }
+    while before != Class::Line && class(rope.char_before(start), o) == before {
+        start = rope.prev_char(start);
+    }
+    if after == Class::Line {
+        end = rope.next_char(at);
+    }
+    while after != Class::Line && class(rope.char_at(end), o) == after {
+        end = rope.next_char(end);
+    }
+    start..end
 }
 
 /// The word around a position: letters, or a run of punctuation or blanks.
@@ -248,4 +226,97 @@ pub fn paragraph(rope: &Rope, at: usize) -> Range<usize> {
         end = rope.line_end(end + 1);
     }
     start..end
+}
+
+/// Flags that say what a position is.
+pub mod class {
+    pub const WORD_START: i64 = 1;
+    pub const WORD_END: i64 = 2;
+    pub const PUNCTUATION_START: i64 = 4;
+    pub const PUNCTUATION_END: i64 = 8;
+    pub const SUB_WORD_START: i64 = 16;
+    pub const SUB_WORD_END: i64 = 32;
+    pub const LINE_START: i64 = 64;
+    pub const LINE_END: i64 = 128;
+    pub const EMPTY_LINE: i64 = 256;
+    pub const MIDDLE_WORD: i64 = 512;
+    pub const WORD_START_WITH_PUNCTUATION: i64 = 1024;
+    pub const WORD_END_WITH_PUNCTUATION: i64 = 2048;
+    pub const OPENING_PARENTHESIS: i64 = 4096;
+    pub const CLOSING_PARENTHESIS: i64 = 8192;
+}
+
+/// What a position is, as flags. Separators can be replaced.
+pub fn classify(rope: &Rope, at: usize, separators: &str, sub_separators: &str) -> i64 {
+    // 0 is space, 1 punctuation, and 2 a word. Outside is punctuation too, but
+    // space beside of any.
+    let kind = |c: Option<char>| match c {
+        None => 1,
+        Some(c) if c.is_whitespace() => 0,
+        Some(c) if separators.contains(c) => 1,
+        Some(_) => 2,
+    };
+    let (before, after) = (rope.char_before(at), rope.char_at(at));
+    let (mut l, mut r) = (kind(before), kind(after));
+    if before.is_none() && after.is_none() {
+        return class::LINE_START
+            | class::LINE_END
+            | class::EMPTY_LINE
+            | class::WORD_START_WITH_PUNCTUATION
+            | class::WORD_END_WITH_PUNCTUATION;
+    }
+    if before.is_none() && r == 1 {
+        l = 0;
+    }
+    if after.is_none() && l == 1 {
+        r = 0;
+    }
+    let mut out = 0;
+    let mut add = |on: bool, flag: i64| out |= if on { flag } else { 0 };
+    add(l != 2 && r == 2, class::WORD_START);
+    add(l == 2 && r != 2, class::WORD_END);
+    add(l != 1 && r == 1, class::PUNCTUATION_START);
+    add(l == 1 && r != 1, class::PUNCTUATION_END);
+    add(l == 2 && r == 2, class::MIDDLE_WORD);
+    add(l == 0 && r == 1, class::WORD_START_WITH_PUNCTUATION);
+    add(l == 1 && r == 0, class::WORD_END_WITH_PUNCTUATION);
+    let (b, a) = (before.unwrap_or(' '), after.unwrap_or(' '));
+    // In `HTMLView` the second part starts at the `V`.
+    let next_is_lower = || rope.char_at(rope.next_char(at)).is_some_and(char::is_lowercase);
+    let hump = r == 2 && a.is_uppercase() && (l != 2 || !b.is_uppercase() || next_is_lower());
+    let sub = |c: char| sub_separators.contains(c);
+    let inside = l == 2 && r == 2;
+    let (begins, ends) = (before.is_none() && r == 2 && !sub(a), after.is_none() && l == 2 && !sub(b));
+    add(hump || begins || inside && sub(b) && !sub(a), class::SUB_WORD_START);
+    add(hump || ends || inside && sub(a) && !sub(b), class::SUB_WORD_END);
+    let (open, close) = ("([{", ")]}");
+    let (opens, closes) = (open.contains(b) || open.contains(a), close.contains(b) || close.contains(a));
+    add(opens && !closes, class::OPENING_PARENTHESIS);
+    add(closes && !opens, class::CLOSING_PARENTHESIS);
+    let (first, last) = (matches!(before, None | Some('\n')), matches!(after, None | Some('\n')));
+    add(first, class::LINE_START);
+    add(last, class::LINE_END);
+    add(first && last, class::EMPTY_LINE);
+    out
+}
+
+/// The next position of a class, or the end of the text.
+pub fn find_class(
+    rope: &Rope,
+    mut at: usize,
+    forward: bool,
+    classes: i64,
+    separators: &str,
+    sub_separators: &str,
+) -> usize {
+    loop {
+        let next = if forward { rope.next_char(at) } else { rope.prev_char(at) };
+        if next == at {
+            return at;
+        }
+        at = next;
+        if classify(rope, at, separators, sub_separators) & classes != 0 {
+            return at;
+        }
+    }
 }

@@ -696,76 +696,6 @@ fn quick_item(v: &Value) -> Item {
     }
 }
 
-pub mod class {
-    pub const WORD_START: i64 = 1;
-    pub const WORD_END: i64 = 2;
-    pub const PUNCTUATION_START: i64 = 4;
-    pub const PUNCTUATION_END: i64 = 8;
-    pub const SUB_WORD_START: i64 = 16;
-    pub const SUB_WORD_END: i64 = 32;
-    pub const LINE_START: i64 = 64;
-    pub const LINE_END: i64 = 128;
-    pub const EMPTY_LINE: i64 = 256;
-    pub const MIDDLE_WORD: i64 = 512;
-    pub const WORD_START_WITH_PUNCTUATION: i64 = 1024;
-    pub const WORD_END_WITH_PUNCTUATION: i64 = 2048;
-    pub const OPENING_PARENTHESIS: i64 = 4096;
-    pub const CLOSING_PARENTHESIS: i64 = 8192;
-}
-
-/// What a position is, as flags. Separators can be replaced.
-fn classify(rope: &Rope, at: usize, separators: &str) -> i64 {
-    // 0 is space, 1 punctuation, and 2 a word. Outside is punctuation too, but
-    // space beside of any.
-    let kind = |c: Option<char>| match c {
-        None => 1,
-        Some(c) if c.is_whitespace() => 0,
-        Some(c) if separators.contains(c) => 1,
-        Some(_) => 2,
-    };
-    let (before, after) = (rope.char_before(at), rope.char_at(at));
-    let (mut l, mut r) = (kind(before), kind(after));
-    if before.is_none() && after.is_none() {
-        return class::LINE_START
-            | class::LINE_END
-            | class::EMPTY_LINE
-            | class::WORD_START_WITH_PUNCTUATION
-            | class::WORD_END_WITH_PUNCTUATION;
-    }
-    if before.is_none() && r == 1 {
-        l = 0;
-    }
-    if after.is_none() && l == 1 {
-        r = 0;
-    }
-    let mut out = 0;
-    let mut add = |on: bool, flag: i64| out |= if on { flag } else { 0 };
-    add(l != 2 && r == 2, class::WORD_START);
-    add(l == 2 && r != 2, class::WORD_END);
-    add(l != 1 && r == 1, class::PUNCTUATION_START);
-    add(l == 1 && r != 1, class::PUNCTUATION_END);
-    add(l == 2 && r == 2, class::MIDDLE_WORD);
-    add(l == 0 && r == 1, class::WORD_START_WITH_PUNCTUATION);
-    add(l == 1 && r == 0, class::WORD_END_WITH_PUNCTUATION);
-    let (b, a) = (before.unwrap_or(' '), after.unwrap_or(' '));
-    // In `HTMLView` the second part starts at the `V`.
-    let next_is_lower = || rope.char_at(rope.next_char(at)).is_some_and(char::is_lowercase);
-    let hump = r == 2 && a.is_uppercase() && (l != 2 || !b.is_uppercase() || next_is_lower());
-    let inside = l == 2 && r == 2;
-    let (begins, ends) = (before.is_none() && r == 2 && a != '_', after.is_none() && l == 2 && b != '_');
-    add(hump || begins || inside && b == '_' && a != '_', class::SUB_WORD_START);
-    add(hump || ends || inside && a == '_' && b != '_', class::SUB_WORD_END);
-    let (open, close) = ("([{", ")]}");
-    let (opens, closes) = (open.contains(b) || open.contains(a), close.contains(b) || close.contains(a));
-    add(opens && !closes, class::OPENING_PARENTHESIS);
-    add(closes && !opens, class::CLOSING_PARENTHESIS);
-    let (first, last) = (matches!(before, None | Some('\n')), matches!(after, None | Some('\n')));
-    add(first, class::LINE_START);
-    add(last, class::LINE_END);
-    add(first && last, class::EMPTY_LINE);
-    out
-}
-
 /// The word at a place, or else the punctuation or blanks on both sides.
 fn word(rope: &Rope, at: usize, separators: &str) -> Range<usize> {
     let kind = |c: char| match c {
@@ -805,7 +735,10 @@ pub(crate) fn without_tabs(app: &App, v: ViewId, rope: &Rope, at: usize, text: &
     if !text.contains('\t') || !settings.bool("translate_tabs_to_spaces", false) {
         return text.to_owned();
     }
-    let size = app.view(v).options.tab_size.max(1);
+    expand_tabs(rope, at, text, app.view(v).options.tab_size.max(1))
+}
+
+pub(crate) fn expand_tabs(rope: &Rope, at: usize, text: &str, size: usize) -> String {
     let mut column = rope
         .text(rope.line_start(at)..at)
         .chars()
@@ -840,20 +773,6 @@ fn separators(app: &App, v: ViewId, given: &str) -> String {
             .unwrap_or("./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?")
             .into(),
         s => s.to_owned(),
-    }
-}
-
-/// The next position of a class, or the end of the text.
-fn find_class(rope: &Rope, mut at: usize, forward: bool, classes: i64, separators: &str) -> usize {
-    loop {
-        let next = if forward { rope.next_char(at) } else { rope.prev_char(at) };
-        if next == at {
-            return at;
-        }
-        at = next;
-        if classify(rope, at, separators) & classes != 0 {
-            return at;
-        }
     }
 }
 
@@ -974,6 +893,10 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "replace" => {
             let r = region(&rope, a.get(0))?;
+            let ends = a.get(0).items().iter().filter_map(Value::as_i64);
+            if ends.min().is_some_and(|from| from > rope.char_len() as i64) {
+                return Ok(Value::Null);
+            }
             let text = without_tabs(app, v, &rope, r.begin(), a.str(1)?);
             change(app, v, vec![(r.range(), text.into_bytes())]);
             Value::Null
@@ -1034,14 +957,26 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             };
             outside(&rope, a.get(0), found)
         }
-        "classify" => classify(&rope, at(0), &separators(app, v, "")).into(),
+        "classify" => match a.int(0, 0) {
+            // An empty line beside the text, for Sublime Text.
+            i if i < 0 || i > rope.char_len() as i64 => 3520.into(),
+            _ => motion::classify(&rope, at(0), &separators(app, v, ""), &app.view(v).options.sub_separators)
+                .into(),
+        },
         "find_by_class" => {
             let s = separators(app, v, a.text(3));
             let asked = a.int(0, 0);
             if asked < 0 || asked > rope.char_len() as i64 {
                 return Ok(point(at(0)));
             }
-            point(find_class(&rope, at(0), a.bool(1, true), a.int(2, 0), &s))
+            point(motion::find_class(
+                &rope,
+                at(0),
+                a.bool(1, true),
+                a.int(2, 0),
+                &s,
+                &app.view(v).options.sub_separators,
+            ))
         }
         "expand_by_class" => {
             let r = region(&rope, a.get(0))?;
@@ -1049,8 +984,10 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             if a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64) {
                 return Ok(both(r.range()));
             }
-            let start = find_class(&rope, r.begin(), false, classes, &s);
-            let end = find_class(&rope, r.end(), true, classes, &s);
+            let start =
+                motion::find_class(&rope, r.begin(), false, classes, &s, &app.view(v).options.sub_separators);
+            let end =
+                motion::find_class(&rope, r.end(), true, classes, &s, &app.view(v).options.sub_separators);
             both(start..end)
         }
         "rowcol" => {

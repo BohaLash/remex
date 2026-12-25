@@ -190,8 +190,9 @@ pub fn expand(app: &mut App, v: ViewId, to: &str) {
                 )
             }
             "word" => {
-                let w = m::word_at(&rope, r.b, &app.view(v).options);
-                r.cover(&Region::new(w.start, w.end))
+                let o = &app.view(v).options;
+                let end = m::word_to_select(&rope, r.end(), o).end;
+                Region::new(m::word_to_select(&rope, r.begin(), o).start, end)
             }
             "brackets" => brackets(app, v, r),
             "scope" => scope(app, v, r).unwrap_or(*r),

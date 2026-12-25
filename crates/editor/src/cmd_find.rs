@@ -116,7 +116,7 @@ fn under_expand(app: &mut App, v: ViewId, skip: bool) {
         app.set_selection(
             v,
             s.map(|r| {
-                let w = m::word_at(&rope, r.b, &o);
+                let w = m::word_to_select(&rope, r.b, &o);
                 if r.is_empty() { Region::new(w.start, w.end) } else { *r }
             }),
         );

@@ -148,7 +148,8 @@ impl Prefs {
         }
     }
 
-    /// All files of a name merged, in package order.
+    /// All files of a name merged, in package order. After `Name` of a package
+    /// comes its `Name (OSX)`, but not in the package of the user.
     pub fn settings_file(&self, name: &str) -> Arc<Map> {
         if let Some(m) = self.files.borrow().get(name) {
             return m.clone();
@@ -160,7 +161,7 @@ impl Prefs {
             let old = ["Global.sublime-settings", "Base File.sublime-settings"].iter();
             paths.extend(old.flat_map(|n| self.packages.named(n)).filter(|p| p.matches('/').count() == 2));
         }
-        paths.extend(self.packages.named(name));
+        paths.extend(self.settings_paths(name));
         for path in paths {
             let Some(text) = self.packages.read_text(&path) else { continue };
             match remex_config::json::parse(&text) {
@@ -174,6 +175,18 @@ impl Prefs {
         all
     }
 
+    fn settings_paths(&self, name: &str) -> Vec<String> {
+        let platform = name.strip_suffix(".sublime-settings").filter(|n| !n.ends_with(')'));
+        let platform = platform.map(|n| format!("{n} ({}).sublime-settings", platform_name()));
+        let special = |path: &str| platform.as_deref().is_some_and(|p| path.rsplit('/').next() == Some(p));
+        let mut all = self.packages.find(|f| f.rsplit('/').next() == Some(name) || special(f));
+        all.retain(|p| !(p.starts_with("Packages/User/") && special(p)));
+        for of_package in all.chunk_by_mut(|a, b| a.split('/').nth(1) == b.split('/').nth(1)) {
+            of_package.sort_by_key(|p| special(p));
+        }
+        all
+    }
+
     /// Reads settings files again after one of them changed.
     pub fn forget_settings(&self) {
         self.files.borrow_mut().clear();
@@ -182,22 +195,7 @@ impl Prefs {
     }
 
     pub fn global_layers(&self) -> Vec<Arc<Map>> {
-        let platform = format!("Preferences ({}).sublime-settings", platform_name());
-        // User preferences win over those of the platform.
-        let mut layers =
-            vec![self.settings_file("Preferences.sublime-settings"), self.settings_file(&platform)];
-        layers.push(self.cached("Packages/User/Preferences.sublime-settings"));
-        layers
-    }
-
-    fn cached(&self, path: &str) -> Arc<Map> {
-        if let Some(m) = self.files.borrow().get(path) {
-            return m.clone();
-        }
-        let m = self.packages.read_json(path).and_then(Value::into_object).unwrap_or_default();
-        let m = Arc::new(m);
-        self.files.borrow_mut().insert(path.to_owned(), m.clone());
-        m
+        vec![self.settings_file("Preferences.sublime-settings")]
     }
 
     pub fn global(&self) -> Settings {

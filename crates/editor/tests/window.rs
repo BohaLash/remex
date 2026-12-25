@@ -656,3 +656,26 @@ fn projects_get_windows() {
     t.app.run("close_project", &Value::Null);
     assert_eq!(t.app.windows.iter().filter(|w| w.project_file.is_none()).count(), 1);
 }
+
+#[test]
+fn settings_of_the_platform_follow_those_of_their_package() {
+    let mut t = Test::new("platform-settings");
+    let os = remex_editor::keymap::platform_name();
+    let files = [
+        ("AAA/Zq", r#"{"a": 1, "b": 1, "c": 1, "d": 1}"#),
+        (&format!("AAA/Zq ({os})"), r#"{"b": 2, "c": 2, "d": 2}"#),
+        ("BBB/Zq", r#"{"c": 3}"#),
+        ("User/Zq", r#"{"d": 4}"#),
+        (&format!("User/Zq ({os})"), r#"{"a": 5}"#),
+        (&format!("AAA/Zr ({os})"), r#"{"x": 6}"#),
+    ];
+    for (name, text) in files {
+        t.file(&format!("Packages/{name}.sublime-settings"), text);
+    }
+    t.app.reload_packages();
+    t.settle();
+    let all = t.app.prefs.settings_file("Zq.sublime-settings");
+    let get = |k: &str| all.get(k).and_then(|v| v.as_i64());
+    assert_eq!(["a", "b", "c", "d"].map(get), [Some(1), Some(2), Some(3), Some(4)]);
+    assert_eq!(t.app.prefs.settings_file("Zr.sublime-settings").len(), 1);
+}

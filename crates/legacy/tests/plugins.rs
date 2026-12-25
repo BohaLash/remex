@@ -912,6 +912,23 @@ class GreetCommand(sublime_plugin.WindowCommand):
 }
 
 #[test]
+fn small_things_that_packages_rely_on() {
+    let code = "import sublime, sublime_plugin\n\
+        from Default.paragraph import OldWrapLinesCommand\nfrom Default.profile import profile_text\n\
+        class PrefixCommand(OldWrapLinesCommand):\n    def run(self, edit):\n\
+        \x20       v = self.view\n        w = v.window()\n\
+        \x20       print('prefix', [self.extract_prefix(v.line(sublime.Region(a, b))) for a, b in ((0, 12), (13, 20), (22, 26))])\n\
+        \x20       print('groups', w.active_view_in_group(0) == v, w.active_view_in_group(1), w.active_view_in_group(-1))\n\
+        \x20       print('asserts', __debug__, 'Tool.tool' in profile_text(), self.width_in_spaces('\\ta', 4))\n";
+    let Some(mut l) = with("small", code) else { return };
+    l.t.open("", "  // a\n  // b\n  c\n  d\n\nefg");
+    l.run("prefix", "null");
+    l.until("all is there", |l| l.said("asserts False True 5"));
+    assert!(l.said("prefix ['  // ', '  ', None]"), "{:?}", l.t.app.console);
+    assert!(l.said("groups True None None"), "{:?}", l.t.app.console);
+}
+
+#[test]
 fn new_windows_have_a_view() {
     let code = "import sublime, sublime_plugin\n\
         def show(at):\n    w = sublime.active_window()\n    v = w.active_view()\n\

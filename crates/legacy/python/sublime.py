@@ -276,14 +276,14 @@ def load_resource(name):
     try:
         return _call("app.load_resource", name)
     except ValueError:
-        raise FileNotFoundError("resource not found: " + name)
+        raise FileNotFoundError(name)
 
 
 def load_binary_resource(name):
     try:
         return _call("app.load_binary_resource", name).encode("latin-1")
     except ValueError:
-        raise FileNotFoundError("resource not found: " + name)
+        raise FileNotFoundError(name)
 
 
 def find_resources(pattern):
@@ -1125,8 +1125,10 @@ class Window(_Thing):
         return _sheet(self._do("active_sheet_in_group", group))
 
     def active_view_in_group(self, group):
+        if group < 0:
+            return None
         view = _view(self._do("active_view_in_group", group))
-        return view or (self.active_view() if self.num_groups() == 1 else None)
+        return view or (self.active_view() if group == 0 and self.num_groups() == 1 else None)
 
     def sheets_in_group(self, group):
         return _sheets(self._do("sheets_in_group", group))

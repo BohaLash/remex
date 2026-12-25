@@ -1,3 +1,5 @@
+import re
+
 import sublime
 import sublime_plugin
 
@@ -43,4 +45,17 @@ class WrapLinesCommand(sublime_plugin.TextCommand):
         self.view.run_command("wrap_lines", args)
 
 
-OldWrapLinesCommand = WrapLinesCommand
+class OldWrapLinesCommand(WrapLinesCommand):
+    """Packages with a wrapping of their own use this."""
+
+    def width_in_spaces(self, text, tab_width):
+        return len(text.expandtabs(tab_width))
+
+    def extract_prefix(self, region):
+        """The indentation and the mark of a comment that all lines begin with."""
+        lines = self.view.substr(region).rstrip("\n").split("\n")
+        for pattern in (r"[ \t]*(//+|/?\*+|#+|;+|%+|--+|>+|\")[ \t]*", r"[ \t]*"):
+            found = re.match(pattern, lines[0])
+            if found and found[0] and all(line.startswith(found[0]) for line in lines):
+                return found[0]
+        return None

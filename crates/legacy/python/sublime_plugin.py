@@ -363,13 +363,13 @@ def register(c, classes):
         # An object that was not made properly could complain when it goes.
         plain = c.name is Command.name
         name = command_name(c.__name__, "_command") if plain else c.__new__(c).name()
-        if issubclass(c, TextCommand):
-            text_commands[name] = c
-        elif issubclass(c, WindowCommand):
-            window_commands[name] = c
-        elif issubclass(c, ApplicationCommand):
+        if issubclass(c, ApplicationCommand):
             application_commands[name] = c()
             classes.add(type(application_commands[name]))
+        elif issubclass(c, WindowCommand):
+            window_commands[name] = c
+        elif issubclass(c, TextCommand):
+            text_commands[name] = c
         classes.add(c)
     elif issubclass(c, EventListener):
         listeners.append(c())

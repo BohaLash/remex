@@ -430,6 +430,13 @@ class BadCommand(sublime_plugin.TextCommand):
     def run(self, edit):
         raise RuntimeError("oh no")
 
+class Odd(BaseException):
+    pass
+
+class OddCommand(sublime_plugin.TextCommand):
+    def run(self, edit):
+        raise Odd("not usual")
+
 class DieCommand(sublime_plugin.TextCommand):
     def run(self, edit):
         self.view.set_status("tool", "alive")
@@ -442,6 +449,9 @@ class DieCommand(sublime_plugin.TextCommand):
     let v = l.t.open("", "|");
     l.run("bad", "null");
     l.until("the error is shown", |l| l.said("oh no") && l.said("tool.py"));
+    l.run("odd", "null");
+    l.until("the odd error is shown", |l| l.said("not usual"));
+    assert!(!l.said("starts again"), "{:?}", l.t.app.console);
     // The editor survives the end of Python, and starts it again.
     l.run("die", "null");
     l.t.type_("fine");
@@ -941,6 +951,41 @@ fn small_things_that_packages_rely_on() {
     let sorted = "sorted {'b': {'c': 2, 'y': 1}, 'z': 1} {'d': 2, 'q': 1} 3520";
     assert!(l.said(sorted), "{:?}", l.t.app.console);
     assert!(!l.t.shown().contains("zz"));
+}
+
+#[test]
+fn views_and_panels_change_as_plugins_expect() {
+    let code = "import sublime, sublime_plugin\nR = sublime.Region\n\
+        class LiveCommand(sublime_plugin.TextCommand):\n    def run(self, edit):\n\
+        \x20       v = self.view\n        v.sel().clear()\n        v.sel().add_all([R(0, 1), R(2), R(3, 4)])\n        seen = []\n\
+        \x20       for r in v.sel():\n            seen.append((r.a, r.b))\n            v.insert(edit, r.b, '--')\n\
+        \x20       print('live', seen, v.substr(R(0, v.size())))\n\
+        class GoneCommand(sublime_plugin.WindowCommand):\n    def run(self):\n\
+        \x20       w, events = self.window, []\n        v = w.new_file()\n        v.set_scratch(True)\n        v.close()\n\
+        \x20       print('gone', v.buffer_id(), v.rowcol(0), v.settings().get('tab_size', 7), v.viewport_position(), v.line(0))\n\
+        \x20       n = len(w.views())\n        w.run_command('open_file', {'file': '${nothing}'})\n\
+        \x20       w.run_command('new_file_at', {'dirs': ['/tmp']})\n\
+        \x20       print('new', len(w.views()) - n, w.active_view().settings().get('default_dir'))\n\
+        \x20       p = w.show_input_panel('?', 'ab', None, events.append, None)\n\
+        \x20       print('input', events, w.active_panel(), [(r.a, r.b) for r in p.sel()])\n\
+        \x20       w.run_command('hide_panel', {'cancel': True})\n        print('hidden', w.active_panel())\n\
+        \x20       w.run_command('quick_panel', {'items': [{'caption': 'One', 'command': 'told', 'args': {'n': 1}}]})\n\
+        \x20       w.run_command('select')\n\
+        class ToldCommand(sublime_plugin.WindowCommand):\n    def run(self, n):\n        print('told', n)\n";
+    let Some(mut l) = with("live", code) else { return };
+    l.t.open("", "abcdef");
+    l.run("live", "null");
+    l.run("gone", "null");
+    for line in [
+        "live [(0, 1), (4, 4), (7, 8)] a--b--cd--ef",
+        "gone 0 (0, 0) 7 (0.0, 0.0) (0, 0)",
+        "new 1 /tmp",
+        "input ['ab'] input [(2, 2)]",
+        "hidden None",
+        "told 1",
+    ] {
+        l.until(line, |l| l.said(line));
+    }
 }
 
 #[test]

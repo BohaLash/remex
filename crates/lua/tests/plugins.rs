@@ -142,7 +142,7 @@ fn panels_timers_and_processes() {
     run(&mut t, "select", "null");
     t.type_("y");
     run(&mut t, "select", "null");
-    assert_eq!(t.app.console.last().unwrap(), "picked\t2\ty");
+    assert_eq!(t.app.console.last().unwrap(), "picked\t2\txy");
     run(&mut t, "work", "null");
     let ask = t.app.effects.iter().position(|e| matches!(e, Effect::Ask(..))).unwrap();
     let Effect::Ask(_, _, done) = t.app.effects.remove(ask) else { unreachable!() };

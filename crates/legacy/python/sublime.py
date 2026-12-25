@@ -436,6 +436,9 @@ class Settings:
             # Plugins look for the file of this name.
             if value == "auto" and key in ("color_scheme", "theme"):
                 value = _call("view.auto_setting", self.settings_id, key)
+            # A closed view has none.
+            if value is None and default is not None and not _call("view.is_valid", self.settings_id):
+                return default
             return value
         value = self._all().get(key)
         if value == "auto" and key in ("color_scheme", "theme"):
@@ -687,7 +690,14 @@ class Selection:
         return len(self._get())
 
     def __iter__(self):
-        return iter(self._get())
+        # Changes made meanwhile show at once, but the number stays.
+        regions, seen = self._get(), _host.last_id
+        for i, r in enumerate(regions):
+            if self.view_id in _cleared:
+                r = Region(-1, -1)
+            elif _host.last_id != seen:
+                r = _region(_call("view.sel_at", self.view_id, i))
+            yield r
 
     def __getitem__(self, i):
         return self._get()[i]
@@ -1215,7 +1225,10 @@ class Window(_Thing):
     def show_input_panel(self, caption, initial_text, on_done=None, on_change=None, on_cancel=None):
         with _Group("overlay") as group:
             f = [_callback(f, group) for f in (on_done, on_change, on_cancel)]
-            return _view(self._do("show_input_panel", str(caption), str(initial_text), *f))
+            view = _view(self._do("show_input_panel", str(caption), str(initial_text), *f))
+        if on_change:
+            _host.guarded(on_change, str(initial_text))
+        return view
 
     def folders(self):
         return self._do("folders")
@@ -1323,13 +1336,27 @@ class Buffer(_Thing):
         return v and v.file_name()
 
 
+# What a view that is closed answers
+_GONE = {
+    "buffer_id": 0, "change_count": 0, "encoding": "", "line_endings": "", "score_selector": 0,
+    "indentation_level": 0, "line_height": 0.0, "em_width": 0.0, "command_history": ("", None, 0),
+}
+_GONE.update(dict.fromkeys(("text_point", "text_point_utf8", "text_point_utf16"), 0))
+_GONE.update(dict.fromkeys(("rowcol", "rowcol_utf8", "rowcol_utf16"), (0, 0)))
+_GONE.update(dict.fromkeys(("visible_region", "line", "full_line", "word", "extract_scope"), (0, 0)))
+_GONE.update(dict.fromkeys((
+    "viewport_position", "viewport_extent", "layout_extent", "text_to_layout", "window_to_layout", "layout_to_window",
+    "text_to_window"), (0.0, 0.0)))
+
+
 class View(_Thing):
     def __init__(self, me):
         self.view_id = me
         self.selection = Selection(me)
 
     def _do(self, name, *args):
-        return _call("view." + name, self.view_id, *args)
+        answer = _call("view." + name, self.view_id, *args)
+        return _GONE.get(name) if answer is None else answer
 
     def _region(self, name, *args):
         return _region(self._do(name, *args))

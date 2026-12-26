@@ -189,6 +189,9 @@ class ApplicationCommand(Command):
     def run(self, **args):
         pass
 
+    # Its own, for commands that are of two kinds.
+    run_ = Command.run_
+
 
 class WindowCommand(Command):
     def __init__(self, window):
@@ -196,6 +199,8 @@ class WindowCommand(Command):
 
     def run(self, **args):
         pass
+
+    run_ = Command.run_
 
 
 class TextCommand(Command):

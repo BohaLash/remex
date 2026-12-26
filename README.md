@@ -8,7 +8,8 @@ tenth of a second, and stays light with files of many gigabytes.
 
 > Status: early. It is made for macOS 11 and later, and was tested on macOS 26
 > with Apple silicon. Everything below the user interface is meant to be
-> portable, but there are no apps for Linux and Windows yet.
+> portable, but there are no apps for Linux and Windows yet, see the
+> [roadmap](ROADMAP.md).
 
 - **Familiar.** Tabs, a side bar, a minimap, a command palette, Goto Anything and
   many carets at once, with the shortcuts you expect.

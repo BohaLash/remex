@@ -1,0 +1,26 @@
+# Roadmap
+
+Plans, not promises: there are no dates, and the order may change. Whatever comes
+has to keep Remex small and fast.
+
+## Platforms
+
+- [x] macOS
+- [ ] Linux. Everything below the user interface is meant to work there already;
+      windows, fonts and drawing are missing.
+- [ ] Windows
+- [ ] BSD systems, such as FreeBSD and OpenBSD, building on the Linux version
+
+## Native plugins
+
+Written in [Lua](docs/plugins.md), so they need no Python. Each is optional.
+
+- [ ] **Language servers**: completions, errors, definitions and renaming
+- [ ] **Format on save** with the usual tools, such as `rustfmt` and Prettier
+- [ ] **EditorConfig**: indentation and line endings from `.editorconfig`
+- [ ] **Git**: blame, and staging single changes
+- [ ] **Markdown preview**
+- [ ] **CSV**: a color for each column, aligned columns, and work as with a table:
+      sort, filter, move, add and delete columns
+
+Ideas are welcome: please open an issue.

@@ -30,78 +30,114 @@ reimagined, Remex is Sublime Text reimagined.
 
 ## Numbers
 
-| | Remex | Sublime Text 4215 | Zed 1.33.0 |
-|---|--:|--:|--:|
-| Size of the app | **4.7 MB** | 146 MB | 201 MB |
-| Launch with a source file | **86 ms** | 285 ms | 250 ms |
-| Launch with a log of 200 MB | **95 ms** | 273 ms | 471 ms |
-| Launch with a log of 1 GB | **97 ms** | 290 ms | not measured |
+| | Remex | Sublime Text | Zed | Lapce | VS Code |
+|---|--:|--:|--:|--:|--:|
+| Version | | 4215 | 1.33.0 | 0.4.6 | 1.151.1 |
+| Size of the app | **4.7 MB** | 146 MB | 201 MB | 95 MB | 1,533 MB |
 
-| Memory | Remex | Sublime Text | Zed |
-|---|--:|--:|--:|
-| An empty window | **29 MB** | 149 MB | 106 MB |
-| A source file with 800 lines | **31 MB** | 174 MB | 119 MB |
-| 50 tabs | **32 MB** | 185 MB | 168 MB |
-| A Rust file with 60,000 lines | **35 MB** | 181 MB | 199 MB |
-| A log of 200 MB | **31 MB** | 507 MB | 701 MB |
-| A log of 1 GB | **31 MB** | not measured | not measured |
-| A minimized window with 100 lines | **16 MB** | 154 MB | 115 MB |
+From the launch until the window is there:
 
-From a key to the first change on the screen:
+| | Remex | Sublime Text | Zed | Lapce | VS Code |
+|---|--:|--:|--:|--:|--:|
+| A source file | **62 ms** | 282 ms | 279 ms | 226 ms | 367 ms |
+| A log of 200 MB | **72 ms** | 286 ms | 721 ms | 286 ms | 369 ms |
+| A log of 1 GB | **90 ms** | 274 ms | 1.9 s | 375 ms | asks first |
 
-| | Remex | Sublime Text | Zed |
-|---|--:|--:|--:|
-| Type a letter | **23 to 28 ms** | 36 to 42 ms | 32 to 36 ms |
-| … until the minimap shows it as well | **27 ms** | 50 ms | 61 to 74 ms |
-| Move the caret down | **23 ms** | 29 ms | 35 ms |
-| Page Down | **27 ms** | 32 ms | 32 ms |
-| Command palette | **15 ms** | 40 ms | 34 ms |
-| Goto Anything, or the file finder | **14 ms** | 29 ms | 47 ms |
-| Find | 26 ms | 37 ms | 30 ms |
-| New tab | **18 ms** | 40 ms | 50 ms |
-| Next tab | **12 ms** | 49 ms | 40 ms |
+From the launch until its text can be read (this way of measuring slows every
+launch down, so compare these only with each other):
 
-Measured on a MacBook Air with an M1, 8 GB of memory and a display with 60 Hz,
-macOS 26, December 2026, while Spotlight and the analysis of photos kept about
-one and a half processor cores busy. Each editor had an empty folder for its
-settings; Zed ran without language servers and AI. How to read this:
+| | Remex | Sublime Text | Zed | Lapce | VS Code |
+|---|--:|--:|--:|--:|--:|
+| A source file | **0.15 s** | 0.51 s | 0.50 s | 0.78 s | 0.97 s |
+| A log of 200 MB | **0.15 s** | 4.1 s | 0.73 s | 1.5 s | 2.1 s |
+| A log of 1 GB | **0.17 s** | 18.6 s | 2.0 s | 9.8 s | asks first |
 
-- *Size* is that of the app for one kind of processor, without the optional
-  Python for old plugins.
-- *Launch* is the median time from starting the process until its window is on
-  the screen, with files already in the cache of the system. It does not tell
-  when the text of a large file is complete, which Sublime Text loads after
-  that. With five seconds of rest before each launch Remex took 69 to 87 ms, and
-  70 to 83 ms on another day, on battery. The window has its text by then; the
-  title bar of the system replaces a picture of it about 35 ms later. The first
-  launch of a new build takes about 200 ms. Low Power Mode and the first launch
-  after a restart of the computer were not measured.
-- *Memory* is what the Activity Monitor shows, with all child processes, four to
-  ten seconds after the launch, in windows of the size that each editor chooses.
-  By then Remex has nothing to do and gives back what it needs only for drawing.
-  While you type it takes about 20 MB more, and while you scroll about 35 MB,
+| Memory | Remex | Sublime Text | Zed | Lapce | VS Code |
+|---|--:|--:|--:|--:|--:|
+| An empty window | **39 MB** | 134 MB | 112 MB | 76 MB | 795 MB |
+| A source file with 800 lines | **43 MB** | 139 MB | 126 MB | 84 MB | 1,080 MB |
+| 50 tabs | **46 MB** | 156 MB | 175 MB | 275 MB | 980 MB |
+| A Rust file with 60,000 lines | **48 MB** | 150 MB | 252 MB | 98 MB | 1,070 MB |
+| A log of 200 MB | **43 MB** | 496 MB | 700 MB | 1,353 MB | 1,180 MB |
+| A log of 1 GB | **45 MB** | 1,482 MB | 3,118 MB | 5,497 MB | asks first |
+| A minimized window with 100 lines | **28 MB** | 140 MB | 123 MB | 79 MB | 883 MB |
+
+From a key to the first change on the screen, in milliseconds:
+
+| | Remex | Sublime Text | Zed | Lapce | VS Code |
+|---|--:|--:|--:|--:|--:|
+| Type a letter | **15–18** | 41 | 36–41 | 33–39 | 39–41 |
+| Move the caret down | **14–16** | 26–31 | 26–31 | 30–35 | 38–39 |
+| Command palette | **14–16** | 36–37 | 37–38 | 36–39 | 52–55 |
+| Goto Anything, or the file finder | **19–20** | 26–28 | 42–43 | 30–34 | 40–42 |
+| New tab | **17** | 35–42 | 42–43 | 39–42 | 54–57 |
+| Page Down, after a pause | **23–30** | 33–40 | 35–37 | 40–43 | 40–41 |
+| Find, after a pause | 27–36 | 37–40 | 27–33 | 36–40 | 43–47 |
+| Next tab, after a pause | 30–36 | 59 | 31–33 | 37–39 | 59–68 |
+
+Most of that time is spent by macOS and the display. Remex itself, with the
+graphics chip, typically needs less than 7 ms for an everyday action: a letter, a
+new line, undo, moving the caret, a page down, the palette or another tab. It
+takes longer for:
+
+- Commenting a line: 9 to 12 ms.
+- A file of 1 GB: mostly 9 to 16 ms, about 20 ms to duplicate a line and 42 ms to
+  jump to the end.
+- Edits of a whole file at once: up to 19 ms with 800 lines. With 60,000 lines
+  indenting, commenting, or typing at a caret in each of them takes 0.2 to 0.3 s.
+
+Plugins in Python can add to this.
+
+Measured on December 26, 2026, on a MacBook Air with an M1, 8 GB of memory and a
+display with 60 Hz, macOS 26, with other programs running. Each editor had an
+empty folder for its settings and no extensions; blinking carets and completions
+while typing were off for the times of keys. Zed ran without language servers,
+Zed and VS Code without AI. How to read this:
+
+- *Size* is that of the app as it is downloaded. Sublime Text, Lapce and VS Code
+  contain the code for two kinds of processors; for one, Lapce would have about
+  45 MB. That of Remex is without the optional Python for old plugins.
+- *Lapce* shows a terminal and a side bar at first, in a smaller window, and was
+  left like that. It could not download its grammars, so its text had no colors,
+  which saves it some work.
+- *VS Code* does not open a file of 1 GB before you confirm it. In one of 200 MB
+  it turns colors and some other features off.
+- *Launch* times are medians: of 9 launches until the window is there and 5 until
+  the text is, or 3 to 7 and 1 to 5 with the logs, with files already in the
+  cache of the system. The text counts as readable once 90% of what the window
+  shows in the end is there. On other days Remex took 68 to 87 ms with a source
+  file. The first launch of a new build takes about 200 ms. Low Power Mode and
+  the first launch after a restart of the computer were not measured.
+- *Memory* is what the Activity Monitor shows, with all child processes, about
+  eight seconds after the launch, or once the log of 1 GB was loaded, in windows
+  of the size that each editor chooses. That of VS Code varies by 200 MB. The
+  numbers depend on the state of the system: earlier in December Remex took 29 to
+  35 MB in the same rows, and 16 MB when minimized.
+- While you type, Remex takes about 20 MB more, and while you scroll about 35 MB,
   with short peaks of 50 MB: macOS keeps two or more pictures of a window then,
-  each of 13 MB in a window of this size. In one that fills the screen of the
-  MacBook the 100 lines take 37 MB. A minimized window does not count its picture, which macOS
-  may take when it needs the memory. The numbers depend on the state of the
-  system: measured again on December 26, the first five rows were 34 to 43 MB in
-  Remex, also in the version of the table, and 159 to 166 MB in Sublime Text, or
-  503 MB with the log. Support for Python plugins adds 16 MB, once
-  there is such a plugin.
-- The times of keys are medians of 7 to 24 presses. Differences of a few
-  milliseconds, as for Find, mean nothing. The minimap of Zed is off by default,
-  as in the other rows; with it the first change comes after 33 to 55 ms, and
-  without it the last one after 57 ms. Smooth scrolling after Page Down ends
-  after about 140 ms in Remex, 160 ms in Sublime Text and 50 ms in Zed. With
-  `"animation_enabled": false` it is 20 ms in Remex and 48 ms in Sublime Text.
+  each of 13 MB in a window of this size. A minimized window does not count its
+  picture, which macOS may take when it needs the memory. Support for Python
+  plugins adds 16 MB, once there is such a plugin.
+- *Times of keys* are medians of 7 to 9 presses, and the range is that of two or
+  three rounds. Differences of a few milliseconds mean nothing. "After a pause"
+  means two seconds without a key, as otherwise the fading scroll bars of VS Code
+  could not be told from an answer. Such a pause slows Remex down more than the
+  others: without it, Find and Next tab take it 16 to 18 ms. The rounds of Remex
+  ran up to half an hour after most others, as its first ones had other settings.
+- The minimap shows a new letter together with the text in Remex, a few
+  milliseconds later in Sublime Text and about 15 ms later in VS Code. Zed has it
+  off by default, and Lapce has none.
+- Smooth scrolling after Page Down ends after about 160 ms in Remex, 170 to 300 ms
+  in Sublime Text, 160 ms in VS Code and 55 ms in Zed. In Remex and Sublime Text
+  `"animation_enabled": false` turns it off.
+
+Measured earlier, without Lapce and VS Code:
+
 - With ↓ or Page Down pressed 60 times per second, Remex and Zed both show 60
   frames per second.
 - To start and open a Rust file with 60,000 lines, with all of its colors, takes
   0.44 s of processor time in Remex, 1.0 s in Sublime Text and 1.4 s in Zed. For
   one with 1,300 lines it is 0.21 s, 0.61 s and 0.86 s.
-- All keys but ↓ and Find, and processor time, were measured later than the rest,
-  with little else running; so was Zed, but for Next tab. The first shortcut
-  after a launch takes Remex about 47 ms.
 
 `cargo run --release -p remex-mac --example startup -- PROGRAM FILE` measures
 launch time and memory of any editor.

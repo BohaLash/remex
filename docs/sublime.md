@@ -218,11 +218,23 @@ the end of their tests in either editor.
 ## Language servers
 
 [LSP](https://github.com/sublimelsp/LSP) is not in the list below, which counts
-all installations ever. Version 2.16 was tried with `clangd` on a C file:
-errors, completions, hover, going to a definition and formatting work.
-A file that is open in two views works too. LSP-copilot, LSP-json, LSP-pyright
-and LSP-typescript load, but were not tried with their servers, which they
-download themselves.
+all installations ever. Version 2.16 and 22 packages for it were tried in Remex and
+in Sublime Text 4215 with the same steps, in a sandbox where they could download
+their servers. They installed them as they do for everyone: through `npm`, `uv` or
+from GitHub. Each opened a file with mistakes, and the errors, completions, hover,
+definition, rename, symbols, code actions and formatting were compared.
+
+| Result | Packages |
+| --- | --- |
+| same answers in both editors | LSP-basedpyright, -bash, -css, -dockerfile, -eslint, -html, -intelephense, -json, -lua, -marksman, -pyright, -ruff, -rust-analyzer, -stylelint, -svelte, -tailwindcss, -taplo, -TexLab, -typescript, -vue, -yaml |
+| the same up to signing in, which needs an account | LSP-copilot |
+
+With `clangd`, which LSP starts without another package, a C file works too, also
+when it is open in two views. With LSP-pyright and LSP-typescript, more was done as in
+daily work: accepting completions, typing on, undoing, looking at the parameters of
+a call, references and the call hierarchy. A server may support more than these steps.
+LSP-vue needs LSP-typescript, and like LSP-dockerfile and LSP-svelte a package with
+the syntax.
 
 ## The 100 most popular packages
 

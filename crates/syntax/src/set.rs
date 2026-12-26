@@ -469,14 +469,17 @@ impl SyntaxSet {
         None
     }
 
-    /// The last package wins, so users can override the defaults. Among those
-    /// the first package wins, and in it the last name: `.h` is C++.
+    /// The last package of the alphabet wins, as in Sublime Text. Among those
+    /// that come with the editor the first wins, and in it the last name: `.h`
+    /// is C++.
     fn by_extension(&self, is: impl Fn(&str) -> bool) -> Option<&SyntaxInfo> {
         let hits = || self.infos.iter().filter(|i| i.extensions.iter().any(|e| is(e)));
-        let last = hits().next_back()?;
+        let package = |i: &SyntaxInfo| i.path.split('/').nth(1).unwrap_or("").to_lowercase();
+        let last = hits().max_by_key(|i| package(i))?;
         if !self.packages.is_bundled(&last.path) {
             return Some(last);
         }
+        let hits = || hits().filter(|i| self.packages.is_bundled(&i.path));
         let folder = |i: &SyntaxInfo| i.path.rsplit_once('/').map(|(f, _)| f.to_owned());
         let first = folder(hits().next()?);
         hits().filter(|i| folder(i) == first).max_by(|a, b| a.name.cmp(&b.name))

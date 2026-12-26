@@ -258,3 +258,18 @@ fn selectors() {
     assert!(score("string.quoted") > score("string"));
     assert!(score("source string") > score("string"));
 }
+
+#[test]
+fn the_last_package_of_the_alphabet_gets_a_file() {
+    let syntax = |ext: &str| {
+        format!("%YAML 1.2\n---\nfile_extensions: [{ext}]\nscope: source.x\ncontexts:\n  main: []\n")
+    };
+    let (both, one) = (syntax("one, two"), syntax("one"));
+    let s = set(&[
+        ("Zoo/Z.sublime-syntax", &one),
+        ("User/U.sublime-syntax", &both),
+        ("abc/A.sublime-syntax", &both),
+    ]);
+    assert_eq!(s.detect(Some("x.one"), "").unwrap().path, "Packages/Zoo/Z.sublime-syntax");
+    assert_eq!(s.detect(Some("x.two"), "").unwrap().path, "Packages/User/U.sublime-syntax");
+}

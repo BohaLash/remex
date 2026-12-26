@@ -1092,6 +1092,17 @@ fn open_resource(app: &mut App, w: WindowId, path: &str) -> Option<ViewId> {
     Some(v)
 }
 
+/// A window that shows these settings already, and the view with the user's.
+fn open_settings(app: &App, base: Option<&str>, user: &Path) -> Option<(WindowId, ViewId)> {
+    let name = base?.rsplit('/').next();
+    let is_base = |v: ViewId| app.buffer(v).title().rsplit('/').next() == name;
+    app.windows.iter().find_map(|w| {
+        let [left, right] = &w.groups[..] else { return None };
+        let first = *right.tabs.first().filter(|_| left.tabs.first().is_some_and(|v| is_base(*v)))?;
+        (app.buffer(first).file.as_deref() == Some(user)).then_some((w.id, first))
+    })
+}
+
 /// Shows defaults on the left and the user's file on the right.
 fn edit_settings(app: &mut App, w: WindowId, args: &Value) {
     let mut vars = crate::exec::variables(app, w);
@@ -1117,6 +1128,10 @@ fn edit_settings(app: &mut App, w: WindowId, args: &Value) {
             app.prefs.paths.user().join(name.unwrap_or("Preferences.sublime-settings".into()))
         }
     };
+    if let Some((window, view)) = open_settings(app, base.as_deref(), &user) {
+        app.activate(window, view);
+        return app.effects.push(Effect::BringToFront(window));
+    }
     let new = app.new_window();
     if let Some(x) = app.window_mut(new) {
         x.set_layout(columns(2));

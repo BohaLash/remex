@@ -8,7 +8,7 @@ use crate::metadata::Metadata;
 use crate::plugin::{Event, Plugins};
 use crate::prefs::{Prefs, syntax_file};
 use crate::region::{Region, Selection};
-use crate::view::{View, ViewId};
+use crate::view::{Move, View, ViewId};
 use crate::window::{BLANK, Focus, Window, WindowId};
 use remex_config::{Map, Settings, Value};
 use remex_text::Rope;
@@ -587,10 +587,25 @@ impl App {
     }
 
     pub fn undo(&mut self, view: ViewId, redo: bool) -> bool {
+        let b = self.buffer(view);
+        if !(if redo { b.can_redo() } else { b.can_undo() }) {
+            return false;
+        }
+        // Moves since the last change are passed over.
+        let now = b.revision;
+        let v = self.view_mut(view);
+        let mut selection = v.selection.clone();
+        let (from, to) = v.move_lists(redo);
+        while let Some(m) = from.pop_if(|m| m.revision == now) {
+            selection = m.before.clone();
+            to.push(m);
+        }
         let b = self.buffer_mut(view);
         let len = b.rope.len();
         let before = b.rope.clone();
-        let Some((batches, selection)) = (if redo { b.redo() } else { b.undo() }) else { return false };
+        let Some((batches, selection)) = (if redo { b.redo() } else { b.undo(selection) }) else {
+            return false;
+        };
         if self.plugins.wants_changes {
             let b = self.buffer_mut(view);
             let text = b.rope.bytes(0..b.rope.len());
@@ -600,6 +615,48 @@ impl App {
         self.set_selection(view, selection);
         self.show_selection(view);
         true
+    }
+
+    /// Undoes or redoes the last command, also if it only changed the selection.
+    pub fn soft_undo(&mut self, view: ViewId, redo: bool) -> bool {
+        let now = self.buffer(view).revision;
+        let (from, to) = self.view_mut(view).move_lists(redo);
+        let Some(i) = from.iter().rposition(|m| m.revision == now) else { return self.undo(view, redo) };
+        from.truncate(i + 1);
+        let m = from.pop().expect("there is one");
+        let selection = if redo { m.after.clone() } else { m.before.clone() };
+        to.push(m);
+        self.set_selection(view, selection);
+        self.show_selection(view);
+        true
+    }
+
+    /// Notes a command for soft undo.
+    fn remember_move(&mut self, view: ViewId, name: &str, args: &Value, before: Selection) {
+        if matches!(name, "undo" | "redo" | "redo_or_repeat" | "soft_undo" | "soft_redo") {
+            return;
+        }
+        let (now, can_redo) = (self.buffer(view).revision, self.buffer(view).can_redo());
+        let v = self.view_mut(view);
+        // A move does not take away what can be redone.
+        if can_redo || v.undone_moves.last().is_some_and(|m| m.revision == now) {
+            return;
+        }
+        v.undone_moves.clear();
+        let after = v.selection.clone();
+        if let Some(m) = v.moves.last_mut()
+            && m.revision == now
+            && m.after == before
+            && m.command == name
+            && m.args == *args
+        {
+            m.after = after;
+            return;
+        }
+        if v.moves.len() == 200 {
+            v.moves.remove(0);
+        }
+        v.moves.push(Move { command: name.to_owned(), args: args.clone(), before, after, revision: now });
     }
 
     /// Scrolls to the last cursor.
@@ -804,13 +861,8 @@ impl App {
         }
         let moved = after != before;
         if moved && !inner && (modified || !name.is_empty()) {
-            if !name.starts_with("soft_") {
-                let v = self.view_mut(view);
-                v.soft_undo.push(before);
-                v.soft_redo.clear();
-                if v.soft_undo.len() > 200 {
-                    v.soft_undo.remove(0);
-                }
+            if !modified {
+                self.remember_move(view, name, args, before);
             }
             self.emit(Event::SelectionModified(view));
         }

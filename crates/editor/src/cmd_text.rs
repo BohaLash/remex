@@ -72,18 +72,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
             }
         }
         "soft_undo" | "soft_redo" => {
-            let view = app.view_mut(v);
-            let now = view.selection.clone();
-            let (from, to) = if name == "soft_undo" {
-                (&mut view.soft_undo, &mut view.soft_redo)
-            } else {
-                (&mut view.soft_redo, &mut view.soft_undo)
-            };
-            if let Some(s) = from.pop() {
-                to.push(now);
-                app.set_selection(v, s);
-                app.show_selection(v);
-            }
+            app.soft_undo(v, name == "soft_redo");
         }
         "cut" | "copy" => copy(app, v, name == "cut"),
         "paste" => {

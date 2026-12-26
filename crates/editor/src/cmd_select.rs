@@ -434,6 +434,24 @@ fn indentation(app: &App, v: ViewId, rope: &Rope, r: &Region) -> Region {
 /// Word, then quotes or brackets, then the lines, then everything.
 fn smart(app: &mut App, v: ViewId, rope: &Rope, r: &Region) -> Region {
     let mut options: Vec<Range<usize>> = Vec::new();
+    // Brackets that start or end here: a call, after its name.
+    if rope.byte_at(r.end()).is_some_and(is_opening)
+        && let Some((open, close)) = brackets_around(app, v, r.end() + 1..r.end() + 1)
+        && open == r.end()
+    {
+        let pair = Region::new(r.begin(), close + 1);
+        if r.is_empty() {
+            return pair;
+        }
+        options.push(pair.range());
+    }
+    if r.begin() > 0
+        && rope.byte_at(r.begin() - 1).is_some_and(|b| is_bracket(b) && !is_opening(b))
+        && let Some((open, close)) = brackets_around(app, v, r.begin() - 1..r.begin() - 1)
+        && close + 1 == r.begin()
+    {
+        options.push(open..r.end());
+    }
     let w = m::word_at(rope, r.b, &app.view(v).options);
     if rope.char_at(w.start).is_some_and(|c| m::is_word_char(c, &app.view(v).options)) {
         options.push(w);

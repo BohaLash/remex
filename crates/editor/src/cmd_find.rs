@@ -83,7 +83,7 @@ fn take_pattern(app: &mut App, v: ViewId) -> bool {
     let rope = app.rope(v);
     let view = app.view(v);
     let r = view.selection.last();
-    let range = if r.is_empty() { m::word_at(&rope, r.b, &view.options) } else { r.range() };
+    let range = if r.is_empty() { m::word_to_select(&rope, r.b, &view.options) } else { r.range() };
     if range.is_empty() || range.len() > MAX_PATTERN {
         return false;
     }

@@ -180,7 +180,7 @@ pub struct Buffer {
     pub git: crate::git::State,
     /// For the text that was compared with last.
     pub(crate) old_highlighter: Option<(u64, Highlighter)>,
-    revision: u64,
+    pub(crate) revision: u64,
     next_revision: u64,
     saved: u64,
     undo: Vec<Step>,
@@ -544,8 +544,10 @@ impl Buffer {
     }
 
     /// Undoes the last step. The batches describe what changed, in order.
-    pub fn undo(&mut self) -> Option<(Vec<Batch>, Selection)> {
-        let step = self.undo.pop()?;
+    /// The selection that there was comes back when it is done again.
+    pub fn undo(&mut self, now: Selection) -> Option<(Vec<Batch>, Selection)> {
+        let mut step = self.undo.pop()?;
+        step.sel_after = now;
         let batches: Vec<Batch> = step.batches.iter().rev().map(Batch::inverse).collect();
         self.restore(step.before.clone(), &batches, step.revisions.0);
         let selection = step.sel_before.clone();

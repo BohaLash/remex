@@ -84,6 +84,55 @@ fn expands_words_only() {
 }
 
 #[test]
+fn smart_expansion() {
+    let mut t = Test::new("smart");
+    t.open("Python", "x = |f(a, [b])\n");
+    for text in ["x = «f»(a, [b])\n", "x = «f(a, [b])»\n", "«x = f(a, [b])»\n"] {
+        t.run("expand_selection", r#"{"to": "smart"}"#);
+        t.expect(text);
+    }
+    for (from, to) in [("f|(a, [b])\n", "f«(a, [b])»\n"), ("f(a, [b]|)\n", "f(a, «[b]»)\n")] {
+        t.open("Python", from);
+        t.run("expand_selection", r#"{"to": "smart"}"#);
+        t.expect(to);
+    }
+}
+
+/// One history for text and selections, as in Sublime Text.
+#[test]
+fn soft_undo() {
+    let mut t = Test::new("soft-undo");
+    t.open("", "one| two\n");
+    let right = r#"{"by": "characters", "forward": true}"#;
+    t.type_("a");
+    t.run("move", right);
+    t.run("move", right);
+    t.type_("b");
+    t.run("expand_selection", r#"{"to": "word"}"#);
+    t.expect("onea «tbwo»\n");
+    for text in ["onea tb|wo\n", "onea t|wo\n", "onea| two\n", "one| two\n"] {
+        t.run("soft_undo", "null");
+        t.expect(text);
+    }
+    for text in ["onea| two\n", "onea t|wo\n", "onea tb|wo\n", "onea «tbwo»\n"] {
+        t.run("soft_redo", "null");
+        t.expect(text);
+    }
+    // The other one passes over the moves, and both know what the other did.
+    t.run("undo", "null");
+    t.expect("onea t|wo\n");
+    t.run("undo", "null");
+    t.expect("one| two\n");
+    t.run("soft_redo", "null");
+    t.run("soft_redo", "null");
+    t.expect("onea t|wo\n");
+    // Moving does not take away what can be redone.
+    t.run("move", right);
+    t.run("redo", "null");
+    t.expect("onea tb|wo\n");
+}
+
+#[test]
 fn undo_groups_words() {
     let mut t = Test::new("undo");
     t.open("", "|");

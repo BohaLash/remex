@@ -6,7 +6,7 @@ use crate::layout::{GIANT, Inline, LayoutOptions, LineLayout, Measure, RowIndex,
 use crate::page::Page;
 use crate::phantom::{Gaps, Phantom, Place};
 use crate::region::{Region, Selection};
-use remex_config::Settings;
+use remex_config::{Settings, Value};
 use remex_text::Rope;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -93,6 +93,16 @@ impl Options {
 const MAX_OLD: usize = 2000;
 const MAX_OLD_LINE: usize = 4096;
 
+/// A command, or equal ones in a row, that changed the selection.
+pub struct Move {
+    pub command: String,
+    pub args: Value,
+    pub before: Selection,
+    pub after: Selection,
+    /// The state of the text at that time.
+    pub revision: u64,
+}
+
 pub struct View {
     pub id: ViewId,
     pub buffer: BufferId,
@@ -112,9 +122,9 @@ pub struct View {
     /// Snippet fields still to be visited, and the current one.
     pub fields: Vec<Vec<Region>>,
     pub field: usize,
-    /// Selections to go back to with soft undo.
-    pub soft_undo: Vec<Selection>,
-    pub soft_redo: Vec<Selection>,
+    /// Commands that only changed the selection, for soft undo and redo.
+    pub moves: Vec<Move>,
+    pub undone_moves: Vec<Move>,
     /// Starts of the lines with a caret that were indented by themselves.
     pub made_lines: Vec<usize>,
     /// Names the input or output this view belongs to, such as `find`.
@@ -142,6 +152,12 @@ pub struct View {
 const MAX_WRAPPED: usize = 64 << 20;
 
 impl View {
+    /// Where moves are taken from and put to by undo or redo.
+    pub(crate) fn move_lists(&mut self, redo: bool) -> (&mut Vec<Move>, &mut Vec<Move>) {
+        let View { moves, undone_moves, .. } = self;
+        if redo { (undone_moves, moves) } else { (moves, undone_moves) }
+    }
+
     pub fn new(id: ViewId, buffer: BufferId, settings: Settings, measure: Rc<dyn Measure>) -> View {
         let options = Options::new(&settings);
         let laid_out = LayoutOptions { tab_size: 4, wrap: f32::INFINITY, indent_wrapped: true };
@@ -160,8 +176,8 @@ impl View {
             shown_y: 0.0,
             fields: vec![],
             field: 0,
-            soft_undo: vec![],
-            soft_redo: vec![],
+            moves: vec![],
+            undone_moves: vec![],
             made_lines: Vec::new(),
             element: None,
             prose: false,

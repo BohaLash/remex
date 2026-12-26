@@ -69,8 +69,9 @@ settings; Zed ran without language servers and AI. How to read this:
   when the text of a large file is complete, which Sublime Text loads after
   that. With five seconds of rest before each launch Remex took 69 to 87 ms, and
   70 to 83 ms on another day, on battery. The window has its text by then; the
-  title bar of the system replaces a picture of it about 35 ms later. The first launch of a new build takes about 200 ms. Low Power Mode and the first
-  launch after a restart of the computer were not measured.
+  title bar of the system replaces a picture of it about 35 ms later. The first
+  launch of a new build takes about 200 ms. Low Power Mode and the first launch
+  after a restart of the computer were not measured.
 - *Memory* is what the Activity Monitor shows, with all child processes, four to
   ten seconds after the launch, in windows of the size that each editor chooses.
   By then Remex has nothing to do and gives back what it needs only for drawing.

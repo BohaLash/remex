@@ -93,8 +93,7 @@ missing or different:
   overlap below an `inline-block`, Remex does what CSS says. If the corners of a
   box have different radii, the largest counts for all of the round ones.
 - Images do not open in a tab yet, so there are no image sheets.
-- `context_backtrace`, `indexed_references` and `workspace_file_name` do nothing or
-  give an empty answer.
+- `workspace_file_name` always gives `None`.
 - All plugins run in Python 3.14, also those for 3.3 and 3.8. Sublime Text Build
   4215 does the same unless you turn its Python 3.3 on. Much of what later
   versions of Python have removed is added again, as far as packages needed it.
@@ -134,10 +133,9 @@ network.
 
 Without the translation from Python 2 there were 96 packages that do not load
 completely; it makes 31 of them work. When Sublime Text Build 4215 got 95 of the
-96, it loaded only one, BSScript, further than Remex does now. What is left has
-mistakes that no translation can mend, contains tests or tools that are no
-plugins, brings programs for other processors, or misses a library, a program or
-a network.
+96, it loaded none further than Remex does now. What is left has mistakes that
+no translation can mend, contains tests or tools that are no plugins, brings
+programs for other processors, or misses a library, a program or a network.
 
 After the last change to the translation the 463 packages that it could touch,
 that had failed before or that were picked at random were tested again; the other
@@ -166,38 +164,65 @@ packages of that list cannot be downloaded any more.
 In December 2026 the commands of all these packages were run in Remex and in
 Sublime Text Build 4215: each once, in the same small file with the same text
 selected, without a network and with nobody to answer questions. Then the text,
-the tabs, the dialogs and the errors were compared. 8,151 commands of about
+the tabs, the dialogs and the errors were compared. 8,150 commands of about
 1,600 packages exist in both editors. Those that differed were run again, each in
 an editor of its own:
 
 | Result | Commands | |
 | --- | ---: | ---: |
-| the same result | 6,843 | 84.0% |
-| the same kind of error in both | 875 | 10.7% |
-| an error, or a crash, only in Sublime Text | 199 | 2.4% |
-| other text by nature: random, the time, the clipboard | 79 | 1.0% |
+| the same result | 6,849 | 84.0% |
+| the same kind of error in both | 868 | 10.7% |
+| an error, or a crash, only in Sublime Text | 201 | 2.5% |
+| other text by nature: random, the time, the clipboard | 80 | 1.0% |
 | both stop answering | 6 | 0.1% |
-| something else differs | 149 | 1.8% |
+| something else differs | 146 | 1.8% |
 
 So **94.7% do the same**. Many of them need a program, a server or an answer that
 was not there, or do nothing in that file: this shows that they start and end
 alike, not that every feature works.
 
-The 149 include 70 errors that only Remex shows. 40 are of SublimeREPL, which
-in Remex tries to start interpreters that were not installed, while Sublime Text
-stays silent. Others are of WebOS (12), Spotify (8), TypeTodo (4) and Schemr (3).
+The 146 include 63 errors that only Remex shows:
+
+- 40 are of SublimeREPL, which in Remex tries to start interpreters that were not
+  installed, while Sublime Text stays silent.
+- 8 are of Spotify, whose AppleScript the test did not let through.
+- 5 are of WebOS, whose tools were not set up. Its other commands tell in Remex
+  what they miss. In Sublime Text none of them does anything.
+- 4 are of TypeTodo, which waits to be told that a window became active. Sublime
+  Text does not say so in the background, where it was tested.
+- 3 are of Schemr, which looks for color schemes that come with Sublime Text.
+- 3 are of three other packages.
+
 In 38 cases both show an error, but not the same.
 
-Another 740 commands exist only in Remex. 669 of them are of 85 packages none of
+Another 741 commands exist only in Remex. 673 of them are of 86 packages none of
 whose commands were there in Sublime Text.
+
+## Tests that packages bring along
+
+181 packages have tests that run inside the editor. They ran in both, each package
+in an editor of its own, with the linters and language servers that they need:
+
+| | Remex | Sublime Text 4215 |
+| --- | ---: | ---: |
+| tests that ran | 4,530 | 3,506 |
+| passed | 3,563 | 2,963 |
+
+77 tests passed only in Sublime Text. 71 of them are of SublimeLinter, and are
+disturbed by the news that a view became active, which Sublime Text does not send
+in the background. Four are of Test Plier, which puts its own objects in place of
+the editor, one of FlowType, and one of EasyClangComplete that passes at times.
+The packages Nodejs, JavaScript Enhancements and Zukan Icon Theme do not get to
+the end of their tests in either editor.
 
 ## Language servers
 
 [LSP](https://github.com/sublimelsp/LSP) is not in the list below, which counts
 all installations ever. Version 2.16 was tried with `clangd` on a C file:
 errors, completions, hover, going to a definition and formatting work.
-A file that is open in two views works too. LSP-copilot, LSP-json, LSP-pyright and LSP-typescript load, but were not tried with their
-servers, which they download themselves.
+A file that is open in two views works too. LSP-copilot, LSP-json, LSP-pyright
+and LSP-typescript load, but were not tried with their servers, which they
+download themselves.
 
 ## The 100 most popular packages
 
@@ -213,8 +238,10 @@ macOS, each package in an empty home folder.
   stopped. A command may still need a program, an account or a network that
   the tests did not have, so this does not say that every feature works.
 
-All plugins of the 72 packages with plugins load, and almost 500 commands were
-run.
+All plugins of the 72 packages with plugins load, and 65 of them were used. For 36
+of these the same steps were done in Sublime Text Build 4215, with the programs
+that they need, such as Node, PHP, Git and an FTP server, and the texts, panels,
+lists, popups and marks were compared.
 
 | | Package | Made of | Result | |
 |--:|---|---|---|---|
@@ -224,61 +251,61 @@ run.
 | 4 | BracketHighlighter | Python | used |  |
 | 5 | SublimeLinter | Python | used |  |
 | 6 | WakaTime | Python | loads | Downloads its own program |
-| 7 | SublimeCodeIntel | Python | loads |  |
-| 8 | Sass | Python | loads |  |
+| 7 | SublimeCodeIntel | Python | loads | Needs the program `codeintel` |
+| 8 | Sass | Python | used |  |
 | 9 | HTML5 | Python | used |  |
-| 10 | AutoFileName | Python | loads | Lists the root instead of the folder that was typed |
-| 11 | ChineseLocalizations | Python | loads |  |
+| 10 | AutoFileName | Python | used | Before a folder is typed it lists the root, as in Sublime Text |
+| 11 | ChineseLocalizations | Python | used |  |
 | 12 | Alignment | Python | used |  |
 | 13 | ColorPicker | Python | loads | Its window stops the editor for up to 2 seconds |
-| 14 | Material Theme | Python | loads |  |
-| 15 | HTML-CSS-JS Prettify | Python | loads |  |
+| 14 | Material Theme | Python | used |  |
+| 15 | HTML-CSS-JS Prettify | Python | used |  |
 | 16 | Pretty JSON | Python | used |  |
-| 17 | A File Icon | Python | loads |  |
-| 18 | SFTP | Python | loads | Version 3; version 2 is compiled for Python 3.8 only |
-| 19 | Color Highlighter | Python | loads |  |
-| 20 | Git | Python | loads |  |
+| 17 | A File Icon | Python | used |  |
+| 18 | SFTP | Python | used | Version 3; version 2 is compiled for Python 3.8 only |
+| 19 | Color Highlighter | Python | used | Reads only color schemes in the older format, `.tmTheme` |
+| 20 | Git | Python | used |  |
 | 21 | DocBlockr | Python | used |  |
 | 22 | jQuery | configuration | works |  |
 | 23 | 1337 Color Scheme | configuration | works |  |
 | 24 | All Autocomplete | Python | used |  |
 | 25 | Emmet Css Snippets | configuration | works |  |
 | 26 | Anaconda | Python | used |  |
-| 27 | Terminal | Python | loads |  |
+| 27 | Terminal | Python | used |  |
 | 28 | MarkdownPreview | Python | used | Version 3, as version 2 is for older Pythons |
 | 29 | Theme - Soda | configuration | works |  |
 | 30 | GitGutter | Python | used |  |
 | 31 | JsFormat | Python | used |  |
-| 32 | Babel | Python | loads |  |
+| 32 | Babel | Python | used |  |
 | 33 | HTMLBeautify | Python | used |  |
-| 34 | LiveReload | Python | loads |  |
-| 35 | AdvancedNewFile | Python | loads |  |
-| 36 | Less | Python | loads |  |
+| 34 | LiveReload | Python | used |  |
+| 35 | AdvancedNewFile | Python | used |  |
+| 36 | Less | Python | used |  |
 | 37 | MarkdownEditing | Python | used |  |
-| 38 | JavaScript Completions | Python | loads | Some commands fail on their own data |
+| 38 | JavaScript Completions | Python | used | Some commands fail on their own data |
 | 39 | 10% Too Dull for My Tastes Color Scheme | configuration | works |  |
 | 40 | Python 3 | configuration | works |  |
-| 41 | TypeScript | Python | loads |  |
-| 42 | ayu | Python | loads |  |
+| 41 | TypeScript | Python | used |  |
+| 42 | ayu | Python | used |  |
 | 43 | Vue | configuration | works |  |
 | 44 | Indent XML | Python | used |  |
 | 45 | Theme - Spacegray | configuration | works |  |
 | 46 | CSS3 | Python | used |  |
-| 47 | View In Browser | Python | loads |  |
-| 48 | Autoprefixer | Python | loads |  |
+| 47 | View In Browser | Python | used |  |
+| 48 | Autoprefixer | Python | used |  |
 | 49 | 3024 Color Scheme | configuration | works |  |
 | 50 | Terminus | Python | used |  |
-| 51 | AngularJS | Python | loads |  |
-| 52 | Phpcs | Python | loads | Needs PHP |
+| 51 | AngularJS | Python | used |  |
+| 52 | Phpcs | Python | used | Needs PHP and `phpcs.phar` |
 | 53 | Bootstrap 3 Snippets | configuration | works |  |
 | 54 | Seti_UI | configuration | works |  |
 | 55 | Colorsublime | Python | loads | Needs its web service |
 | 56 | Predawn | configuration | works |  |
-| 57 | Nodejs | Python | loads |  |
+| 57 | Nodejs | Python | used |  |
 | 58 | LaTeXTools | Python | used |  |
 | 59 | Compare Side-By-Side | Python | used |  |
 | 60 | PackageResourceViewer | Python | used |  |
-| 61 | CSScomb | Python | loads |  |
+| 61 | CSScomb | Python | used |  |
 | 62 | Markdown Extended | configuration | works |  |
 | 63 | FileDiffs | Python | used |  |
 | 64 | CodeFormatter | Python | used |  |
@@ -286,35 +313,35 @@ run.
 | 66 | Theme - Afterglow | configuration | works |  |
 | 67 | Color Highlight | Python | used |  |
 | 68 | FileIcons | configuration | works |  |
-| 69 | CoffeeScript | Python | loads |  |
+| 69 | CoffeeScript | Python | used |  |
 | 70 | BlackBird-ColorScheme | configuration | works |  |
-| 71 | CTags | Python | loads |  |
+| 71 | CTags | Python | used | Needs Universal Ctags |
 | 72 | Boxy Theme |  | not tested | Its repository is gone |
-| 73 | Agila Theme | Python | loads |  |
-| 74 | Emmet Style Reflector | Python | loads |  |
+| 73 | Agila Theme | Python | used |  |
+| 74 | Emmet Style Reflector | Python | used |  |
 | 75 | Theme - Flatland | configuration | works |  |
 | 76 | Bootstrap 4 Autocomplete | Python | used |  |
-| 77 | 1Self | Python | loads |  |
+| 77 | 1Self | Python | loads | Needs its web service |
 | 78 | Javascript Beautify | Python | used |  |
 | 79 | Jade | configuration | works |  |
 | 80 | IMESupport | Python | loads | Only useful on Windows |
-| 81 | JSHint | Python | loads |  |
-| 82 | Materialize | Python | loads |  |
+| 81 | JSHint | Python | used |  |
+| 82 | Materialize | Python | used |  |
 | 83 | JavaScript & NodeJS Snippets | configuration | works |  |
 | 84 | Dracula Color Scheme | configuration | works |  |
 | 85 | JavaScriptNext - ES6 Syntax | configuration | works |  |
 | 86 | CSS Snippets | configuration | works |  |
 | 87 | Tag | Python | used |  |
-| 88 | sublimelint | Python | loads |  |
+| 88 | sublimelint | Python | loads | Asks a web service |
 | 89 | ReactJS | configuration | works |  |
-| 90 | MarkdownLivePreview | Python | loads |  |
-| 91 | Bootstrap 3 Autocomplete | Python | loads |  |
-| 92 | PHP Companion | Python | loads |  |
+| 90 | MarkdownLivePreview | Python | used |  |
+| 91 | Bootstrap 3 Autocomplete | Python | used |  |
+| 92 | PHP Companion | Python | used |  |
 | 93 | jQuery Snippets pack | configuration | works |  |
-| 94 | LocalizedMenu | Python | loads |  |
-| 95 | SyncedSideBar | Python | loads |  |
+| 94 | LocalizedMenu | Python | used |  |
+| 95 | SyncedSideBar | Python | used |  |
 | 96 | JSX | configuration | works |  |
-| 97 | SublimeLinter-csslint | Python | loads |  |
+| 97 | SublimeLinter-csslint | Python | used |  |
 | 98 | HTML Snippets | configuration | works |  |
 | 99 | JSON Reindent | Python | used |  |
-| 100 | Jedi - Python autocompletion | Python | loads | Completions need `python_interpreter` set to a Python before 3.12 |
+| 100 | Jedi - Python autocompletion | Python | used | Needs `python_interpreter` set to a Python before 3.12, such as `/usr/bin/python3` |

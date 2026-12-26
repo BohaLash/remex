@@ -610,6 +610,15 @@ fn menu_of_a_tab() {
         _ => None,
     });
     assert_eq!(shown, Some(file));
+    // A second tab shows the same text.
+    let first = s.t.app.focused_view().unwrap();
+    let menu = menu::load(&mut s.t.app, "Tab Context");
+    let new = menu.iter().find(|m| m.caption == "New View into File").unwrap();
+    menu::activate(&mut s.t.app, Some(s.t.w), new);
+    let second = s.t.app.focused_view().unwrap();
+    assert!(first != second && s.t.app.view(first).buffer == s.t.app.view(second).buffer);
+    s.t.app.run_in(Some(s.t.w), None, "insert", &json::parse(r#"{"characters": "new "}"#).unwrap());
+    assert_eq!(s.t.app.text(first), "new text");
     // Items without a name are left out.
     s.t.file("Packages/Tool/Tab Context.sublime-menu", r#"[{"command": "nobody_knows"}]"#);
     s.t.app.reload_packages();

@@ -6,6 +6,7 @@
 	{ "caption": "Close Deleted Files", "command": "close_deleted_files" },
 	{ "caption": "-" },
 	{ "caption": "New File", "command": "new_file" },
+	{ "caption": "New View into File", "command": "clone_file" },
 	{ "caption": "Split View", "command": "new_pane", "args": {"move": false} },
 	{ "caption": "Move to New Window", "command": "move_to_new_window" },
 	{ "caption": "-" },

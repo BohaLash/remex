@@ -18,7 +18,7 @@ struct Late;
 
 type Pair = Option<(usize, usize)>;
 
-/// Finds pairs of brackets. Text far away may have to be parsed for that, so
+/// Finds pairs of brackets. Those in strings and comments do not count. Text far away may have to be parsed for that, so
 /// it remembers what it learned, and can go on another time.
 #[derive(Default)]
 pub struct Brackets {
@@ -66,26 +66,22 @@ impl Brackets {
     /// Closest pair of brackets around `range`, which may touch them.
     fn around(&mut self, app: &mut App, v: ViewId, range: Range<usize>) -> Result<Pair, Late> {
         let rope = app.rope(v);
-        let code = self.is_code(app, v, range.start)?;
         let from = range.start.saturating_sub(REACH);
         let mut stack = Vec::new();
         let before = rope.bytes(from..range.start);
         for i in (0..before.len()).rev() {
             let b = before[i];
-            if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}')
-                || self.is_code(app, v, from + i)? != code
-            {
+            if !is_bracket(b) || !self.is_code(app, v, from + i)? {
                 continue;
             }
             match b {
                 b')' => stack.push(b'('),
                 b']' => stack.push(b'['),
                 b'}' => stack.push(b'{'),
-                _ => match stack.last() {
-                    Some(s) if *s == b => drop(stack.pop()),
-                    Some(_) => {}
+                _ => match stack.iter().rposition(|s| *s == b) {
+                    Some(n) => stack.truncate(n),
                     None => {
-                        let close = self.matching(app, v, &rope, from + i, b)?;
+                        let close = self.closing(app, v, &rope, from + i)?;
                         return Ok(close.filter(|c| *c >= range.end).map(|c| (from + i, c)));
                     }
                 },
@@ -94,59 +90,96 @@ impl Brackets {
         Ok(None)
     }
 
-    /// Position of the bracket that closes the one at `open`.
-    fn matching(
-        &mut self,
-        app: &mut App,
-        v: ViewId,
-        rope: &Rope,
-        open: usize,
-        kind: u8,
-    ) -> Result<Option<usize>, Late> {
-        let code = self.is_code(app, v, open)?;
-        let want = match kind {
-            b'(' => b')',
-            b'[' => b']',
-            _ => b'}',
-        };
-        let after = rope.bytes(open + 1..(open + REACH).min(rope.len()));
-        let mut depth = 0;
-        for (i, b) in after.iter().enumerate() {
-            if (*b == kind || *b == want) && self.is_code(app, v, open + 1 + i)? == code {
-                if *b == kind {
-                    depth += 1;
-                } else if depth == 0 {
-                    return Ok(Some(open + 1 + i));
-                } else {
-                    depth -= 1;
-                }
+    /// Position of the bracket that closes the one at `open`. There is none if
+    /// one of another kind is in between that nothing opened, but it does not
+    /// matter if one stays open.
+    fn closing(&mut self, app: &mut App, v: ViewId, rope: &Rope, open: usize) -> Result<Option<usize>, Late> {
+        let after = rope.bytes(open..(open + REACH).min(rope.len()));
+        let mut stack = Vec::new();
+        for (i, b) in after.iter().enumerate().filter(|(_, b)| is_bracket(**b)) {
+            if !self.is_code(app, v, open + i)? {
+                continue;
+            }
+            match b {
+                b'(' => stack.push(b')'),
+                b'[' => stack.push(b']'),
+                b'{' => stack.push(b'}'),
+                _ => match stack.iter().rposition(|s| s == b) {
+                    Some(0) => return Ok(Some(open + i)),
+                    Some(n) => stack.truncate(n),
+                    None => break,
+                },
             }
         }
         Ok(None)
     }
 
+    /// The same in the other direction.
+    fn opening(
+        &mut self,
+        app: &mut App,
+        v: ViewId,
+        rope: &Rope,
+        close: usize,
+    ) -> Result<Option<usize>, Late> {
+        let from = close.saturating_sub(REACH);
+        let before = rope.bytes(from..close + 1);
+        let mut stack = Vec::new();
+        for (i, b) in before.iter().enumerate().rev().filter(|(_, b)| is_bracket(**b)) {
+            if !self.is_code(app, v, from + i)? {
+                continue;
+            }
+            match b {
+                b')' => stack.push(b'('),
+                b']' => stack.push(b'['),
+                b'}' => stack.push(b'{'),
+                _ => match stack.iter().rposition(|s| s == b) {
+                    Some(0) => return Ok(Some(from + i)),
+                    Some(n) => stack.truncate(n),
+                    None => break,
+                },
+            }
+        }
+        Ok(None)
+    }
+
+    /// The pair that has a bracket at this place.
+    fn pair_of(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<Pair, Late> {
+        let rope = app.rope(v);
+        let Some(b) = rope.byte_at(at).filter(|b| is_bracket(*b)) else { return Ok(None) };
+        if !self.is_code(app, v, at)? {
+            return Ok(None);
+        }
+        Ok(match is_opening(b) {
+            true => self.closing(app, v, &rope, at)?.map(|close| (at, close)),
+            false => self.opening(app, v, &rope, at)?.map(|open| (open, at)),
+        })
+    }
+
     /// The pair with a bracket right next to a cursor, or else around it.
     fn pair_at(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<Pair, Late> {
         let rope = app.rope(v);
-        for p in [Some(at), at.checked_sub(1)].into_iter().flatten() {
-            match rope.byte_at(p) {
-                Some(b @ (b'(' | b'[' | b'{')) => {
-                    if let Some(close) = self.matching(app, v, &rope, p, b)? {
-                        return Ok(Some((p, close)));
-                    }
-                }
-                Some(b')' | b']' | b'}') => {
-                    if let Some(pair) = self.around(app, v, p..p)?
-                        && pair.1 == p
-                    {
-                        return Ok(Some(pair));
-                    }
-                }
-                _ => {}
+        // One that opens after the cursor counts first, then one that closes
+        // before it.
+        let after = Some(at);
+        let before = at.checked_sub(1);
+        for (p, opens) in [(after, true), (before, false), (after, false), (before, true)] {
+            let bracket = p.and_then(|p| rope.byte_at(p)).filter(|b| is_bracket(*b));
+            let (Some(p), Some(b)) = (p, bracket) else { continue };
+            if is_opening(b) == opens && self.is_code(app, v, p)? {
+                return self.pair_of(app, v, p);
             }
         }
         self.around(app, v, at..at)
     }
+}
+
+fn is_opening(b: u8) -> bool {
+    matches!(b, b'(' | b'[' | b'{')
+}
+
+fn is_bracket(b: u8) -> bool {
+    is_opening(b) || matches!(b, b')' | b']' | b'}')
 }
 
 pub fn brackets_around(app: &mut App, v: ViewId, range: Range<usize>) -> Pair {
@@ -200,6 +233,10 @@ pub fn matching_range(app: &mut App, v: ViewId, at: usize, selector: &Selector) 
 
 pub fn pair_at(app: &mut App, v: ViewId, at: usize) -> Pair {
     Brackets::default().pair_at(app, v, at).ok().flatten()
+}
+
+fn pair_of(app: &mut App, v: ViewId, at: usize) -> Pair {
+    Brackets::default().pair_of(app, v, at).ok().flatten()
 }
 
 pub fn to_bracket(app: &mut App, v: ViewId, extend: bool) {
@@ -295,22 +332,23 @@ pub fn to_paragraph(app: &mut App, v: ViewId) {
 fn brackets(app: &mut App, v: ViewId, r: &Region) -> Region {
     // Beside a bracket that pair counts, not the one around both.
     if r.is_empty() {
-        let before = r.b.checked_sub(1).and_then(|at| pair_at(app, v, at)).filter(|p| p.1 + 1 == r.b);
-        let beside = before.or_else(|| pair_at(app, v, r.b).filter(|p| p.0 == r.b));
-        if let Some((open, close)) = beside {
-            return Region::new(open + 1, close);
+        let rope = app.rope(v);
+        let before = r.b.checked_sub(1).and_then(|at| rope.byte_at(at)).is_some_and(is_opening);
+        if before && rope.byte_at(r.b).is_some_and(|b| is_bracket(b) && !is_opening(b)) {
+            return Region::new(r.b - 1, r.b + 1);
         }
+        return pair_at(app, v, r.b).map_or(*r, |(open, close)| Region::new(open + 1, close));
     }
     let Region { a, b, .. } = Region::new(r.begin(), r.end());
     let byte = |at: usize| app.rope(v).byte_at(at).unwrap_or(0);
-    if !r.is_empty() && matches!(byte(a), b'(' | b'[' | b'{') && matches!(byte(b - 1), b')' | b']' | b'}') {
+    if is_opening(byte(a)) && matches!(byte(b - 1), b')' | b']' | b'}') {
         // From one bracket to another: all of the pair before them, or around
         // them, or else the line.
         let rope = app.rope(v);
         let from = a.saturating_sub(REACH);
         let near = rope.bytes(from..a).iter().rposition(|b| b"([{)]}".contains(b)).map(|i| from + i);
         let around = brackets_around(app, v, a..a);
-        let before = near.and_then(|at| pair_at(app, v, at).filter(|p| p.0 == at || p.1 == at));
+        let before = near.and_then(|at| pair_of(app, v, at));
         let pair = around.and(before).or(around);
         let (start, end) = match pair {
             Some((open, close)) => (open, close + 1),
@@ -319,9 +357,9 @@ fn brackets(app: &mut App, v: ViewId, r: &Region) -> Region {
         return Region::new(start.min(a), end.max(b));
     }
     // A bracket at the edge of the selection counts as inside.
-    let first = pair_at(app, v, a).filter(|p| p.0 == a && p.1 + 1 >= b);
-    let last = b.checked_sub(1).and_then(|at| pair_at(app, v, at)).filter(|p| p.1 + 1 == b && p.0 <= a);
-    let mut pair = first.or(last).filter(|_| !r.is_empty());
+    let first = pair_of(app, v, a).filter(|p| p.0 == a && p.1 + 1 >= b);
+    let last = b.checked_sub(1).and_then(|at| pair_of(app, v, at)).filter(|p| p.1 + 1 == b && p.0 <= a);
+    let mut pair = first.or(last);
     let mut from = a;
     while pair.is_none() {
         match brackets_around(app, v, from..from) {

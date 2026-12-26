@@ -295,6 +295,14 @@ fn glues_steps() {
 }
 
 #[test]
+fn brackets_in_strings_do_not_count() {
+    let mut t = Test::new("brackets-in-strings");
+    t.open("C++", "[\"(a|b)\", c]");
+    t.run("expand_selection", r#"{"to": "brackets"}"#);
+    t.expect("[«\"(ab)\", c»]");
+}
+
+#[test]
 fn far_brackets_are_found_bit_by_bit() {
     use remex_editor::cmd_select::{Brackets, pair_at};
     use std::time::Duration;
@@ -541,6 +549,9 @@ fn line_commands_like_sublime_text() {
         ("toggle_comment", "", "a; /* |b */\n", "a;  |b \n"),
         ("expand_selection", r#"{"to": "line_strict"}"#, "«a\n»b\n", "«a\n»b\n"),
         ("expand_selection", r#"{"to": "brackets"}"#, "f(a(b)|)\n", "f(a(«b»))\n"),
+        ("expand_selection", r#"{"to": "brackets"}"#, "((a)|(b))\n", "((a)(«b»))\n"),
+        ("expand_selection", r#"{"to": "brackets"}"#, "(a|]b)\n", "(a|]b)\n"),
+        ("move_to", r#"{"to": "brackets"}"#, "((a)(b)|)\n", "((a)|(b))\n"),
         ("expand_selection", r#"{"to": "brackets"}"#, "(a, «[b», c])\n", "(a, [«b, c»])\n"),
         ("expand_selection", r#"{"to": "brackets"}"#, "(a, [«b, c])»\n", "(«a, [b, c]»)\n"),
         ("expand_selection", r#"{"to": "brackets"}"#, "(a, «[b, c]»)\n", "«(a, [b, c])»\n"),

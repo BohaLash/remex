@@ -374,7 +374,7 @@ pub fn side_bar(ui: &mut Ui, p: &mut Painter, app: &mut App, r: Rect) {
                         .with(Attrs::HIGHLIGHTED, focused && is_selected)
                         .with(Attrs::EXPANDABLE, row.is_dir)
                         .with(Attrs::EXPANDED, row.expanded);
-                    ui.hit(place, Target::SideRow(row.path.clone(), row.is_dir));
+                    ui.hit(place.intersect(&p.clip()), Target::SideRow(row.path.clone(), row.is_dir));
                     p.node("tree_row", attrs, i as u64, place, |p, _| {
                         let depth = row.depth + usize::from(top_level);
                         let mut c = place.inset([pad[0] + depth as f32 * indent, 0.0, pad[0], 0.0]);

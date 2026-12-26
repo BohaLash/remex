@@ -91,7 +91,7 @@ fn list(ui: &mut Ui, p: &mut Painter, app: &mut App) {
                     let n = scroll + i;
                     let place = Rect::new(inner.x, inner.y + i as f32 * ROW, inner.w, ROW);
                     let on = n == selected;
-                    ui.hit(place, Target::OverlayRow(n));
+                    ui.hit(place.intersect(&p.clip()), Target::OverlayRow(n));
                     let hover = p.hovered(place);
                     let attrs = Attrs::default().with(Attrs::SELECTED, on).with(Attrs::HOVER, hover);
                     p.node("quick_panel_row", attrs, n as u64, place, |p, _| {
@@ -269,7 +269,7 @@ fn completions(ui: &mut Ui, p: &mut Painter, app: &mut App) {
             for (i, s) in list.iter().enumerate() {
                 let n = scroll + i;
                 let place = Rect::new(inner.x, inner.y + i as f32 * row_h, inner.w, row_h);
-                ui.hit(place, Target::CompletionRow(n));
+                ui.hit(place.intersect(&p.clip()), Target::CompletionRow(n));
                 let on = n == selected;
                 let attrs = Attrs::default().with(Attrs::SELECTED, on);
                 p.node("table_row", attrs, n as u64, place, |p, _| {
@@ -345,7 +345,7 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
         p.outline(r, scheme.foreground().fade(0.18), 5.0, 1.0);
         p.clipped(r, |p| {
             for (area, link) in html::draw(p, &doc, r.x + 10.0, r.y + 6.0) {
-                ui.hit(area, Target::Link(Source::Popup, link));
+                ui.hit(area.intersect(&p.clip()), Target::Link(Source::Popup, link));
             }
         });
     });

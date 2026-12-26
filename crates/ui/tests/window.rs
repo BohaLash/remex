@@ -549,6 +549,34 @@ fn menus() {
     let _ = (Value::Null, Rect::default());
 }
 
+/// Rows that are cut off do not get clicks for what is below them.
+#[test]
+fn status_bar_below_a_long_side_bar() {
+    let mut s = Screen::new("ui-side-long");
+    for i in 0..80 {
+        s.t.file(&format!("in/{i:02}.txt"), "text");
+    }
+    let folder = s.t.file("in/00.txt", "text").parent().unwrap().to_owned();
+    s.t.app.add_folder(s.t.w, &folder);
+    let mut row = 0.0;
+    for step in 0..24 {
+        let w = s.t.app.window_mut(s.t.w).unwrap();
+        (w.side_bar_visible, w.side_bar.scroll) = (true, f64::from(step) + 40.0);
+        s.draw();
+        assert!(s.ui.is_side_bar((60.0, 670.0)));
+        // The button at the left end, over its whole height.
+        for y in [677.0, 681.0, 688.0, 698.0] {
+            assert!(!s.ui.is_side_bar((14.0, y)), "{step}: {y}");
+        }
+        row = 677.0;
+    }
+    let tabs = s.t.app.windows[0].groups[0].tabs.len();
+    s.ui.mouse_down(&mut s.t.app, (14.0, row + 8.0), Button::Left, 1, 0);
+    s.ui.mouse_up(&mut s.t.app, (14.0, row + 8.0), false);
+    let w = &s.t.app.windows[0];
+    assert!(!w.side_bar_visible && w.groups[0].tabs.len() == tabs);
+}
+
 #[test]
 fn carets_blink_without_a_new_scene() {
     let mut s = Screen::new("blink");

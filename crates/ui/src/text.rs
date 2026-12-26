@@ -1128,7 +1128,7 @@ fn draw_gutter(
                     let draw = if folded { paint::chevron_right } else { paint::chevron_down };
                     draw(p, b, if p.hovered(b) { strong } else { plain });
                 }
-                ui.hit(b, Target::Fold(v, start));
+                ui.hit(b.intersect(&p.clip()), Target::Fold(v, start));
             }
         }
         icons(p, app, v, s, rows, r, h);

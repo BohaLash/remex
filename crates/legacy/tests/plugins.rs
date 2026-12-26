@@ -91,6 +91,8 @@ class PickCommand(sublime_plugin.WindowCommand):
         print("picked", i)
     def is_enabled(self, off=False):
         return not off
+    def description(self, off=False):
+        return "Pick Nothing" if off else "Pick One"
 "#,
     ) else {
         return;
@@ -112,6 +114,11 @@ class PickCommand(sublime_plugin.WindowCommand):
     assert!(l.t.app.is_enabled("pick", &Value::Null));
     assert!(!l.t.app.is_enabled("pick", &map! { "off" => true }.into()));
     assert_eq!(l.t.app.command_label("pick"), Some("legacy"));
+    // Menus without a caption ask for it.
+    assert_eq!(l.t.app.caption("pick", &Value::Null).as_deref(), Some("Pick One"));
+    assert_eq!(l.t.app.caption("pick", &map! { "off" => true }.into()).as_deref(), Some("Pick Nothing"));
+    assert_eq!(l.t.app.caption("inner", &Value::Null), None);
+    assert_eq!(l.t.app.caption("nobody_knows", &Value::Null), None);
 }
 
 #[test]

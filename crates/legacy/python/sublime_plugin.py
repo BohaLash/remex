@@ -679,9 +679,16 @@ def settings_changed(view):
             known[:] = [x for x in known if type(x).is_applicable(v.settings())]
 
 
+def description(name, window, view, args):
+    """What a menu shows for a command if it has no caption itself."""
+    command = instance(name, window, view)
+    return "" if command is None else str(command.description_(args) or "")
+
+
 requests = {
     "run": run_command,
     "is_enabled": is_enabled,
+    "description": description,
     "event": event,
     "text_changed": text_changed,
     "context": query_context,

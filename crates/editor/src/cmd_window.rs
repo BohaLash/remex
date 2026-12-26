@@ -25,6 +25,22 @@ fn target_paths(app: &App, w: WindowId, args: &Value) -> Vec<PathBuf> {
     out
 }
 
+/// Does a command of the editor make sense now?
+pub(crate) fn is_enabled(app: &App, name: &str, args: &Value) -> bool {
+    let Some((id, w)) = app.active_window.and_then(|w| Some((w, app.window(w)?))) else { return true };
+    match name {
+        "reveal_in_side_bar" => {
+            let file = w.active_view().and_then(|v| app.buffer(v).file.as_ref());
+            file.is_some_and(|f| w.side_bar.folder_of(f).is_some())
+        }
+        // The side bar adds what was clicked to an empty list.
+        "copy_path" | "reveal_in_finder" | "open_containing_folder" => {
+            args.get("paths").is_some() || !target_paths(app, id, args).is_empty()
+        }
+        _ => true,
+    }
+}
+
 fn tab_at(app: &App, w: WindowId, args: &Value) -> Option<ViewId> {
     let n = |k: &str| args.get(k).and_then(Value::as_i64).and_then(|n| usize::try_from(n).ok());
     let window = app.window(w)?;

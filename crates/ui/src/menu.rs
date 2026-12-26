@@ -37,9 +37,21 @@ pub fn load(app: &mut App, name: &str) -> Vec<MenuItem> {
         }
     }
     let mut out: Vec<MenuItem> = out.into_iter().flat_map(|m| expand(app, m)).collect();
+    name_items(app, &mut out);
     tidy(&mut out);
     disable(app, &mut out);
     out
+}
+
+/// Plugins know the names of their commands. Without one there is nothing to show.
+fn name_items(app: &mut App, items: &mut Vec<MenuItem>) {
+    for m in items.iter_mut() {
+        if m.caption.is_empty() && !m.command.is_empty() {
+            m.caption = app.caption(&m.command, &m.args).unwrap_or_default();
+        }
+        name_items(app, &mut m.children);
+    }
+    items.retain(|m| m.separator || !m.caption.is_empty() || !m.children.is_empty());
 }
 
 /// Asks plugins which of their commands make sense now.

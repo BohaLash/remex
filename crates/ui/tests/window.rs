@@ -578,6 +578,83 @@ fn status_bar_below_a_long_side_bar() {
 }
 
 #[test]
+fn menu_of_a_tab() {
+    let mut s = Screen::new("ui-tab-menu");
+    let on = |s: &mut Screen, caption: &str| {
+        let menu = menu::load(&mut s.t.app, "Tab Context");
+        !menu.iter().find(|m| m.caption == caption).unwrap_or_else(|| panic!("{caption}: {menu:?}")).disabled
+    };
+    // Without a file there is nothing to reveal.
+    s.t.open("", "text");
+    assert!(!on(&mut s, "Copy File Path") && !on(&mut s, "Reveal in Finder"));
+    assert!(!on(&mut s, "Reveal in Side Bar") && on(&mut s, "Close"));
+    // The side bar only has files of its folders.
+    let file = s.t.file("in/one.txt", "text");
+    s.t.app.open_file(s.t.w, &file, Default::default());
+    s.t.settle();
+    assert!(on(&mut s, "Copy File Path") && on(&mut s, "Reveal in Finder"));
+    assert!(!on(&mut s, "Reveal in Side Bar"));
+    s.t.app.add_folder(s.t.w, file.parent().unwrap());
+    assert!(on(&mut s, "Reveal in Side Bar"));
+    // A click on a tab counts more than what is selected in the side bar.
+    let w = s.t.app.window_mut(s.t.w).unwrap();
+    (w.side_bar_visible, w.focus) = (true, remex_editor::window::Focus::SideBar);
+    w.side_bar.selected = Some(file.parent().unwrap().to_owned());
+    let (x, y) = s.find("one.txt");
+    let tab = if y < 30.0 { (x, y) } else { panic!("the tab comes first: {x} {y}") };
+    s.ui.mouse_down(&mut s.t.app, tab, Button::Right, 1, 0);
+    s.t.app.effects.clear();
+    s.t.app.run_in(Some(s.t.w), None, "reveal_in_finder", &Value::Null);
+    let shown = s.t.app.effects.iter().find_map(|e| match e {
+        remex_editor::Effect::Reveal(p) => Some(p.clone()),
+        _ => None,
+    });
+    assert_eq!(shown, Some(file));
+    // Items without a name are left out.
+    s.t.file("Packages/Tool/Tab Context.sublime-menu", r#"[{"command": "nobody_knows"}]"#);
+    s.t.app.reload_packages();
+    let menu = menu::load(&mut s.t.app, "Tab Context");
+    assert!(menu.iter().all(|m| m.separator || !m.caption.is_empty()));
+}
+
+/// No item of a menu has a command that does not exist.
+#[test]
+fn menus_have_no_dead_items() {
+    fn all(list: &[menu::MenuItem], out: &mut Vec<menu::MenuItem>) {
+        for m in list {
+            if !m.command.is_empty() {
+                out.push(m.clone());
+            }
+            all(&m.children, out);
+        }
+    }
+    let mut seen = vec![];
+    for name in ["Main", "Context", "Tab Context", "Side Bar", "Side Bar Mount Point", "Widget Context"] {
+        let mut s = Screen::new(&format!("ui-dead-{}", name.replace(' ', "-")));
+        s.t.open("", "text|");
+        let mut items = vec![];
+        all(&menu::load(&mut s.t.app, name), &mut items);
+        for m in items {
+            // The app itself adds those for Python.
+            let python = m.command.ends_with("_legacy_plugins");
+            if python || m.command == "set_file_type" || seen.contains(&m.command) {
+                continue;
+            }
+            seen.push(m.command.clone());
+            if s.t.app.windows.is_empty() {
+                s = Screen::new(&format!("ui-dead-{}", seen.len()));
+            }
+            s.t.open("", "text|");
+            menu::activate(&mut s.t.app, Some(s.t.w), &m);
+            s.t.app.effects.clear();
+            let dead = s.t.app.console.iter().find(|l| l.starts_with("unknown command"));
+            assert!(dead.is_none(), "{name}: {}: {dead:?}", m.caption);
+        }
+    }
+    assert!(seen.len() > 100, "{}", seen.len());
+}
+
+#[test]
 fn carets_blink_without_a_new_scene() {
     let mut s = Screen::new("blink");
     s.t.open("", "one| two| three");

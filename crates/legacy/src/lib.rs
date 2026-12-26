@@ -842,6 +842,13 @@ impl PluginHost for Host {
         Some(answer.is_none_or(|a| a.truthy()))
     }
 
+    fn caption(&self, app: &mut App, view: Option<ViewId>, name: &str, args: &Value) -> Option<String> {
+        self.commands.borrow().get(name)?;
+        let window = window_id(app.active_window);
+        let ask = ["description".into(), name.into(), window, view_id(view), args.clone()];
+        self.request(app, &ask)?.as_str().map(str::to_owned)
+    }
+
     fn label(&self, name: &str) -> Option<&'static str> {
         self.commands.borrow().contains_key(name).then_some("legacy")
     }

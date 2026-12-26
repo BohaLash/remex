@@ -10,5 +10,6 @@
 	{ "caption": "Move to New Window", "command": "move_to_new_window" },
 	{ "caption": "-" },
 	{ "caption": "Copy File Path", "command": "copy_path" },
-	{ "caption": "Reveal in Side Bar", "command": "reveal_in_side_bar" }
+	{ "caption": "Reveal in Side Bar", "command": "reveal_in_side_bar" },
+	{ "caption": "Reveal in Finder", "command": "reveal_in_finder" }
 ]

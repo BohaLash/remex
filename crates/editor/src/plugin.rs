@@ -95,6 +95,10 @@ pub trait PluginHost {
     fn is_enabled(&self, _: &mut App, _view: Option<ViewId>, _name: &str, _args: &Value) -> Option<bool> {
         None
     }
+    /// The name of a command for a menu that has none for it.
+    fn caption(&self, _: &mut App, _view: Option<ViewId>, _name: &str, _args: &Value) -> Option<String> {
+        None
+    }
     /// Says what is special about a command, for lists of commands.
     fn label(&self, _name: &str) -> Option<&'static str> {
         None
@@ -161,9 +165,20 @@ impl App {
     /// Whether a command makes sense now. Commands without a plugin that
     /// knows better always do.
     pub fn is_enabled(&mut self, name: &str, args: &Value) -> bool {
+        let view = self.view_for_plugins();
+        let answer = self.hosts().iter().find_map(|h| h.is_enabled(self, view, name, args));
+        answer.unwrap_or_else(|| crate::cmd_window::is_enabled(self, name, args))
+    }
+
+    /// What plugins call a command, for menus without a caption.
+    pub fn caption(&mut self, name: &str, args: &Value) -> Option<String> {
+        let view = self.view_for_plugins();
+        self.hosts().iter().find_map(|h| h.caption(self, view, name, args)).filter(|c| !c.is_empty())
+    }
+
+    fn view_for_plugins(&self) -> Option<ViewId> {
         let view = self.active_window.and_then(|w| self.window(w)?.active_view());
-        let view = view.filter(|v| !self.is_page(*v));
-        self.hosts().iter().find_map(|h| h.is_enabled(self, view, name, args)).unwrap_or(true)
+        view.filter(|v| !self.is_page(*v))
     }
 
     pub(crate) fn plugins_context(&mut self, view: ViewId, c: &Condition) -> Option<bool> {

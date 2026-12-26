@@ -596,6 +596,45 @@ class UnitsCommand(sublime_plugin.TextCommand):
     assert_eq!(l.t.app.text(l.t.app.focused_view().unwrap()), "hi");
 }
 
+/// A plugin knows a file that it opens before it hears that it is loaded.
+#[test]
+fn values_and_places() {
+    let code = r#"
+import collections, sublime, sublime_plugin
+
+mine = {}
+
+class Files(sublime_plugin.EventListener):
+    def on_load(self, view):
+        print("loaded", mine.get(view.id()))
+
+class LookCommand(sublime_plugin.WindowCommand):
+    def run(self, path):
+        v = self.window.active_view()
+        both = collections.ChainMap({"a": "1"}, {"b": "2"})
+        print("chain", sublime.expand_variables("$a $b", both))
+        v.settings().set("far", float("inf"))
+        print("numbers", v.settings().get("far"), v.settings().get("none", float("nan")))
+        frame = v.context_backtrace(13)[0]
+        print("trace", frame.context_name, frame.source_file, frame.source_location[0] > 1)
+        print("uses", [name for region, name in v.indexed_references()])
+        old = sublime.load_settings("Base File.sublime-settings")
+        print("old name", old.get("tab_size") == sublime.load_settings("Preferences.sublime-settings").get("tab_size", 0))
+        view = self.window.open_file(path)
+        mine[view.id()] = "mine"
+"#;
+    let Some(mut l) = with("py-values", code) else { return };
+    let path = l.t.file("other.txt", "text");
+    l.t.open("Python", "|x = near(1) # note\n");
+    l.run("look", &format!(r#"{{"path": {path:?}}}"#));
+    for line in ["chain 1 2", "numbers inf nan", "uses ['near']", "old name True"] {
+        assert!(l.said(line), "{line}: {:?}", l.t.app.console);
+    }
+    let trace = "trace type-hint Packages/Python/Python.sublime-syntax True";
+    assert!(l.said(trace), "{:?}", l.t.app.console);
+    l.until("the file is loaded", |l| l.said("loaded mine"));
+}
+
 /// Plugins hear about the views that were there before them.
 #[test]
 fn views_from_before() {

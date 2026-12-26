@@ -267,11 +267,13 @@ pub struct Parser {
     caps: Captures,
     /// Prototypes for contexts entered right now, if not the inherited ones.
     exempt: Option<Arc<Vec<Arc<Context>>>>,
+    /// A place in a line, and the innermost context there.
+    watched: Option<(usize, Option<Arc<Entry>>)>,
 }
 
 impl Parser {
     pub fn new(set: Arc<SyntaxSet>) -> Parser {
-        Parser { set, scratch: Scratch::default(), caps: Captures::default(), exempt: None }
+        Parser { set, scratch: Scratch::default(), caps: Captures::default(), exempt: None, watched: None }
     }
 
     /// State at the beginning of a file.
@@ -354,6 +356,20 @@ impl Parser {
                 true
             },
         );
+        out
+    }
+
+    /// Paths and names of the contexts at a place of a line, innermost first.
+    /// `state` is the one before the line.
+    pub fn contexts_at(&mut self, mut state: State, text: &str, at: usize) -> Vec<(String, String)> {
+        self.watched = Some((at, None));
+        self.line(text.as_bytes(), &mut state, &mut vec![], (0, Idle::default()), true);
+        let mut entry = self.watched.take().and_then(|w| w.1);
+        let mut out = Vec::new();
+        while let Some(e) = entry {
+            out.extend(self.set.origin_of(&e.matcher));
+            entry = e.parent.clone();
+        }
         out
     }
 
@@ -452,6 +468,11 @@ impl Parser {
         // Patterns such as `$` also get a chance after the line break was
         // consumed, so the end of the text is a valid position.
         while pos <= text.len() {
+            if let Some((at, entry)) = &mut self.watched
+                && pos <= *at
+            {
+                *entry = Some(state.top.clone());
+            }
             // The outermost escape pattern that matches first bounds what
             // embedded syntaxes get to see.
             let mut limit = text.len();

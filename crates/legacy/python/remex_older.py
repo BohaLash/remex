@@ -360,11 +360,6 @@ def _(m):
     add(m, setcheckinterval=lambda n: None, getcheckinterval=lambda: 100, setdefaultencoding=lambda name: None)
 
 
-@patch("itertools")
-def _(m):
-    add(m, izip=zip, imap=map, ifilter=filter, izip_longest=m.zip_longest, ifilterfalse=m.filterfalse)
-
-
 @patch("email")
 def _(m):
     """Its modules had other names."""

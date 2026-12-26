@@ -86,6 +86,8 @@ def plain(x):
     # Of the class, as stand-ins in tests seem to have everything.
     if hasattr(type(x), "to_json"):
         return x.to_json()
+    if hasattr(type(x), "keys") and hasattr(type(x), "__getitem__"):
+        return {k: x[k] for k in x.keys()}
     if isinstance(x, (set, frozenset, tuple)) or hasattr(x, "__iter__"):
         return list(x)
     return str(x)

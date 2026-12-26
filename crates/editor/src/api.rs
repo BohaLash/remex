@@ -292,6 +292,7 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             bytes.into_iter().map(char::from).collect::<String>().into()
         }
         "recent_files" => list(&app.recent_files, |p| path_value(p)),
+        "recent_folders" => list(&app.recent_folders, |p| path_value(p)),
         "recent_projects" => list(&app.recent_projects, |p| path_value(p)),
         "packages" => strings(app.prefs.packages.names()),
         "package_files" => strings(app.prefs.packages.package_files(a.str(0)?)),
@@ -1200,7 +1201,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let mut out: Vec<Range<usize>> = Vec::new();
             let mut from = 0;
             for (end, s) in app.buffer_mut(v).scopes_in(0..rope.len()) {
-                if selector.matches(s) {
+                if from < end && selector.matches(s) {
                     match out.last_mut() {
                         Some(last) if last.end == from => last.end = end,
                         _ => out.push(from..end),
@@ -1287,6 +1288,17 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let kind = crate::complete::kind_number(kind);
             vec![both(start + s.start..start + s.end), name.into(), kind.into()].into()
         }),
+        "references" => list(app.references(v), |(name, s)| {
+            let start = rope.line_to_byte(s.line.min(rope.line_count() - 1));
+            vec![both(start + s.start..start + s.end), name.into()].into()
+        }),
+        "context_backtrace" => {
+            let at = at(0);
+            let b = app.buffer_mut(v);
+            list(b.highlighter.contexts_at(&b.rope, at), |(name, file, line, column)| {
+                vec![name.into(), file.into(), (line as i64).into(), (column as i64).into()].into()
+            })
+        }
         "get_setting" => app.view(v).settings.get(a.str(0)?).cloned().unwrap_or_else(|| a.get(1).clone()),
         "has_setting" => app.view(v).settings.get(a.str(0)?).is_some().into(),
         "set_setting" => {

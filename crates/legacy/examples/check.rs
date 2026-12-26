@@ -5,7 +5,8 @@
 //!
 //! `check HOME PACKAGE STEPS` does what a file says instead, one JSON list per
 //! line: `["open", "a.html", "text with a | for the cursor"]`, `["type", …]`,
-//! `["keys", "ctrl+e"]`, `["run", command, args]`, `["wait", ms]`, `["show"]`.
+//! `["keys", "ctrl+e"]`, `["run", command, args]`, `["wait", ms]`, `["show"]`,
+//! `["log"]`.
 //!
 //! This runs code of the package. Use a sandbox for what you do not trust.
 
@@ -227,10 +228,10 @@ fn main() {
             ),
         );
         out.insert("commands", host.commands().len());
-        out.insert("log while loading", log(&mut app));
         if let Some(steps) = args.get(2) {
             return follow(app, w, home, &std::fs::read_to_string(steps).unwrap());
         }
+        out.insert("log while loading", log(&mut app));
         exercise(&mut app, w, home, &own("sublime-commands"), &host, &mut out);
     }
     out.insert("problems", problems);
@@ -269,6 +270,7 @@ fn follow(app: App, w: WindowId, home: &Path, steps: &str) {
                 }
             }
             "show" => show(&mut t),
+            "log" => println!("{}", json::to_string_pretty(&log(&mut t.app).into())),
             other => panic!("unknown step {other}"),
         }
         settle(&mut t.app, Duration::from_millis(150));

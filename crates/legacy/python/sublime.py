@@ -356,7 +356,7 @@ def project_history():
 
 
 def folder_history():
-    return []
+    return _call("app.recent_folders")
 
 
 def ui_info():
@@ -534,15 +534,22 @@ class _WindowSettings(Settings):
 _files, _changes, _watchers, _window_settings = {}, {}, {}, {}
 
 
-def load_settings(base_name):
+def _settings_name(base_name):
     name = base_name.rsplit("/", 1)[-1]
+    # The preferences had these names long ago.
+    old = "Base File.sublime-settings", "Global.sublime-settings"
+    return "Preferences.sublime-settings" if name in old else name
+
+
+def load_settings(base_name):
+    name = _settings_name(base_name)
     if name not in _files:
         _files[name] = Settings(name=name)
     return _files[name]
 
 
 def save_settings(base_name):
-    name = base_name.rsplit("/", 1)[-1]
+    name = _settings_name(base_name)
     changes = _changes.pop(name, None)
     if changes:
         _call("settings.save", name, changes)
@@ -923,6 +930,10 @@ class SymbolRegion:
     def __init__(self, name, region, syntax, type, kind):
         self.name, self.region, self.syntax, self.type, self.kind = name, region, syntax, type, kind
 
+    def __repr__(self):
+        parts = (self.name, self.region, self.syntax, self.type, self.kind)
+        return "SymbolRegion(%r, %r, syntax=%r, type=%r, kind=%r)" % parts
+
 
 class SymbolLocation:
     __slots__ = ["path", "display_name", "row", "col", "syntax", "type", "kind"]
@@ -941,6 +952,9 @@ class ContextStackFrame:
     def __init__(self, context_name, source_file, source_location):
         self.context_name, self.source_file = context_name, source_file
         self.source_location = source_location
+
+    def __repr__(self):
+        return "ContextStackFrame(%r, %r, %r)" % (self.context_name, self.source_file, self.source_location)
 
 
 # Windows and views
@@ -1566,7 +1580,8 @@ class View(_Thing):
         return self._do("scope_name", pt) or ""
 
     def context_backtrace(self, pt):
-        return []
+        found = self._do("context_backtrace", pt)
+        return [ContextStackFrame(name, file, (line, column)) for name, file, line, column in found]
 
     def match_selector(self, pt, selector):
         return bool(self._do("match_selector", pt, selector))
@@ -1766,7 +1781,7 @@ class View(_Thing):
         return self.symbols()
 
     def indexed_references(self):
-        return []
+        return [(_region(r), name) for r, name in self._do("references")]
 
     def symbol_regions(self):
         syntax = self.syntax()

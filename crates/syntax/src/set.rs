@@ -158,6 +158,38 @@ pub(crate) fn substitute(re: &str, pops: bool, captured: &[String]) -> String {
     out
 }
 
+/// Where the text of a syntax has a context, or the inline one with a number.
+fn find_context(text: &str, name: &str) -> Option<(usize, usize)> {
+    let mut left = name.split_once('#').map(|(_, n)| n.parse::<usize>().unwrap_or(0));
+    let used = |l: &str| !l.trim_start().starts_with('#') && !l.trim().is_empty();
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.iter().position(|l| l.starts_with("contexts:"))? + 1;
+    for (i, line) in lines.iter().enumerate().skip(from) {
+        let Some((key, value)) = line.split_once(':').filter(|_| used(line)) else { continue };
+        let column = key.chars().count() + 1;
+        let key = key.trim_start_matches([' ', '-']);
+        let Some(n) = &mut left else {
+            if key.trim_matches(['"', '\'']) == name && !line.trim_start().starts_with('-') {
+                // Sublime counts one more for this one.
+                return Some((i + 1, column + (name == "main") as usize));
+            }
+            continue;
+        };
+        let next = lines[i + 1..].iter().find(|l| used(l)).map_or("", |l| l.trim_start());
+        let inline = value.trim().is_empty() && next.starts_with('-') && next.contains(':');
+        if matches!(key, "push" | "set" | "branch" | "with_prototype")
+            && inline
+            && !next.starts_with("- scope:")
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                return Some((i + 1, column));
+            }
+        }
+    }
+    None
+}
+
 impl Pattern {
     pub fn regex(&self) -> Option<&Regex> {
         self.regex
@@ -764,6 +796,38 @@ impl SyntaxSet {
         let all: Vec<_> = protos.iter().chain([ctx]).collect();
         let m = Arc::new(Matcher::new(&all, &key.1));
         self.cache.lock().unwrap().matchers.entry(key).or_insert(m).clone()
+    }
+
+    /// Path and name of the context that a matcher was made for.
+    pub(crate) fn origin_of(&self, m: &Arc<Matcher>) -> Option<(String, String)> {
+        let cache = self.cache.lock().unwrap();
+        let shared = cache.matchers.iter().find(|(_, x)| Arc::ptr_eq(x, m)).and_then(|(k, _)| k.0.last());
+        let own = |c: &Context| c.matcher.get().is_some_and(|x| Arc::ptr_eq(x, m));
+        let mut contexts = cache.contexts.iter();
+        contexts.find(|(_, c)| shared.map_or_else(|| own(c), |id| c.id == *id)).map(|(k, _)| k.clone())
+    }
+
+    /// The file that a context is written in, with its line and column there,
+    /// which count from one. They are zero in formats without contexts.
+    pub fn place_of(&self, path: &str, name: &str) -> (String, usize, usize) {
+        let mut files = match name.split_once('#') {
+            Some((file, _)) => vec![file.to_owned()],
+            None => vec![path.to_owned()],
+        };
+        let mut i = 0;
+        while let Some(file) = files.get(i).cloned() {
+            let text = self.packages.read_text(&file).unwrap_or_default();
+            if let Some((line, column)) = find_context(&text, name) {
+                return (file, line, column);
+            }
+            let parents = self.grammar(&file).map_or(vec![], |g| g.extends.clone());
+            files.extend(parents.iter().map(|p| self.locate(&CtxRef::File(p.clone(), None), &file).0));
+            i += 1;
+            if i > 20 {
+                break;
+            }
+        }
+        (path.to_owned(), 0, 0)
     }
 
     /// What is wrong with a syntax: patterns that cannot be read, and contexts

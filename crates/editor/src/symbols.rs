@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::highlight::{Highlighter, Symbol};
-use crate::metadata::Metadata;
+use crate::metadata::{Metadata, SymbolKind};
 use crate::view::ViewId;
 use crate::window::{Jump, WindowId};
 use remex_syntax::{SyntaxSet, scope_names};
@@ -247,12 +247,21 @@ impl App {
 
     /// Symbols of a view with the names to show.
     pub fn symbols(&mut self, view: ViewId) -> Vec<(String, Symbol)> {
-        let b = self.buffer_mut(view);
+        self.symbols_of(view, false, |k| k.listed)
+    }
+
+    /// Where a view uses symbols, with the names to look up.
+    pub fn references(&mut self, view: ViewId) -> Vec<(String, Symbol)> {
+        self.symbols_of(view, true, |k| k.reference)
+    }
+
+    fn symbols_of(&mut self, v: ViewId, indexed: bool, are: fn(SymbolKind) -> bool) -> Vec<(String, Symbol)> {
+        let b = self.buffer_mut(v);
         b.highlighter.advance(&b.rope, usize::MAX - 1, Duration::from_secs(1));
         let symbols = b.highlighter.symbols(&b.rope);
         let meta = &self.prefs.metadata;
-        let listed = symbols.into_iter().filter(|s| s.kind.listed);
-        listed.map(|s| (meta.symbol_name(&s.name, s.scope, false), s)).filter(|s| !s.0.is_empty()).collect()
+        let these = symbols.into_iter().filter(|s| are(s.kind));
+        these.map(|s| (meta.symbol_name(&s.name, s.scope, indexed), s)).filter(|s| !s.0.is_empty()).collect()
     }
 
     // Jumping back

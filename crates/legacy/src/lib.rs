@@ -436,7 +436,11 @@ impl Host {
     /// Tells something without waiting for an answer. What a plugin caused
     /// itself it hears before its call returns.
     fn note(&self, what: &[Value]) {
-        let mut message = match self.calls.get() {
+        self.note_during(self.calls.get(), what);
+    }
+
+    fn note_during(&self, call: i64, what: &[Value]) {
+        let mut message = match call {
             0 => vec!["n".into()],
             call => vec!["s".into(), call.into()],
         };
@@ -779,10 +783,11 @@ impl PluginHost for Host {
             Event::Close(_) => self.listens(name),
             _ => false,
         };
-        if waits {
-            self.request(app, &message);
-        } else {
-            self.note(&message);
+        match event {
+            _ if waits => drop(self.request(app, &message)),
+            // Plugins expect to be told only after they got the view.
+            Event::Load(_) => self.note_during(0, &message),
+            _ => self.note(&message),
         }
     }
 

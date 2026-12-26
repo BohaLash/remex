@@ -530,6 +530,45 @@ impl Highlighter {
         out
     }
 
+    /// The contexts of the syntax at a place, innermost first: their names,
+    /// files, and lines and columns there.
+    pub fn contexts_at(&mut self, rope: &Rope, at: usize) -> Vec<(String, String, usize, usize)> {
+        let line = rope.byte_to_line(at);
+        let (mut state, mut first) = (self.parser.start(&self.syntax), line / CHUNK * CHUNK);
+        if !self.is_huge() {
+            self.advance(rope, line, Duration::from_secs(1));
+            let (i, start) = self.locate(line);
+            (state, first) = (self.chunks[i].start.clone().unwrap_or(state), start);
+        }
+        let read = |i: usize| rope.text(rope.line_to_byte(i)..rope.line_to_byte(i + 1));
+        if first < line {
+            let text = &mut |i: usize, out: &mut Vec<u8>| {
+                out.extend_from_slice(read(i).as_bytes());
+                true
+            };
+            self.parser.run(state.clone(), first, text, &mut |i, _, after| {
+                state = after.clone();
+                i + 1 < line
+            });
+        }
+        let mut found = self.parser.contexts_at(state, &read(line), at - rope.line_to_byte(line));
+        // At the end nothing is open any more.
+        if at >= rope.len() {
+            found.drain(..found.len().saturating_sub(1));
+        }
+        let place = |(path, name): (String, String)| {
+            let (file, line, column) = self.set.place_of(&path, &name);
+            let other = self.set.by_path(&path).filter(|_| path != self.syntax);
+            let name = match (name.split_once('#'), other) {
+                (Some((_, n)), _) => format!("anonymous context {}", n.trim_start_matches("tm")),
+                (None, Some(s)) => format!("scope:{}#{name}", s.scope),
+                (None, None) => name,
+            };
+            (name, file, line, column)
+        };
+        found.into_iter().map(place).collect()
+    }
+
     pub fn root_scope(&self) -> ScopeStack {
         let scope = self.set.by_path(&self.syntax).map_or("text.plain", |s| &s.scope);
         ScopeStack::parse(scope)

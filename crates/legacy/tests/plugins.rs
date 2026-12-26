@@ -964,7 +964,7 @@ fn views_and_panels_change_as_plugins_expect() {
         \x20       w, events = self.window, []\n        v = w.new_file()\n        v.set_scratch(True)\n        v.close()\n\
         \x20       print('gone', v.buffer_id(), v.rowcol(0), v.settings().get('tab_size', 7), v.viewport_position(), v.line(0))\n\
         \x20       u = w.new_file()\n        u.run_command('append', {'characters': 'first\\nsecond'})\n\
-        \x20       print('called', u.name())\n        u.set_scratch(True)\n        u.close()\n\
+        \x20       print('called', [u.name()])\n        u.set_scratch(True)\n        u.close()\n\
         \x20       try: v.window() or w.active_view().replace(None, R(0, 1), None)\n        except TypeError as e: print('wrong', e)\n\
         \x20       n = len(w.views())\n        w.run_command('open_file', {'file': '${nothing}'})\n\
         \x20       w.run_command('new_file_at', {'dirs': ['/tmp']})\n\
@@ -985,7 +985,7 @@ fn views_and_panels_change_as_plugins_expect() {
         "both 0",
         "live [(0, 1), (4, 4), (7, 8)] a--b--cd--ef",
         "gone 0 (0, 0) 7 (0.0, 0.0) (0, 0)",
-        "called first",
+        "called ['']",
         "wrong view.replace: argument 2 must be a string",
         "new 1 /tmp",
         "input ['ab'] input [(2, 2)]",
@@ -1153,6 +1153,9 @@ class AskCommand(sublime_plugin.TextCommand):
         v.add_regions("k", [Region(4, 5), Region(3, 2), Region(0, 1), Region(0, 2)])
         print("regions", [(r.a, r.b) for r in v.get_regions("k")])
         print("lines", [tuple(r) for r in v.find_all("^$")])
+        s = sublime.load_settings("Preferences.sublime-settings")
+        s.set("tab_size", 7); s.erase("tab_size")
+        print("erased", s.get("tab_size"))
         del heard[:]
         v.run_command("move", {"by": "characters", "forward": True})
         quiet = list(heard)
@@ -1170,6 +1173,7 @@ class AskCommand(sublime_plugin.TextCommand):
         "selector True []",
         "regions [(0, 2), (3, 2), (4, 5)]",
         "lines []",
+        "erased 4",
         "heard [] ['move']",
     ] {
         assert!(l.said(line), "{line}: {:?}", l.t.app.console);

@@ -154,6 +154,17 @@ impl Prefs {
         if let Some(m) = self.files.borrow().get(name) {
             return m.clone();
         }
+        let all = Arc::new(self.merged(name, |_| true));
+        self.files.borrow_mut().insert(name.to_owned(), all.clone());
+        all
+    }
+
+    /// What a setting of a file is when the user has not changed it.
+    pub fn default_of(&self, name: &str, key: &str) -> Option<Value> {
+        self.merged(name, |path| !path.starts_with("Packages/User/")).get(key).cloned()
+    }
+
+    fn merged(&self, name: &str, wanted: impl Fn(&str) -> bool) -> Map {
         let mut all = Map::new();
         let mut paths = Vec::new();
         if name == "Preferences.sublime-settings" {
@@ -162,7 +173,7 @@ impl Prefs {
             paths.extend(old.flat_map(|n| self.packages.named(n)).filter(|p| p.matches('/').count() == 2));
         }
         paths.extend(self.settings_paths(name));
-        for path in paths {
+        for path in paths.into_iter().filter(|p| wanted(p)) {
             let Some(text) = self.packages.read_text(&path) else { continue };
             match remex_config::json::parse(&text) {
                 Ok(Value::Object(m)) => all.extend(m),
@@ -170,8 +181,6 @@ impl Prefs {
                 Err(e) => self.errors.borrow_mut().push(format!("{path}: {e}")),
             }
         }
-        let all = Arc::new(all);
-        self.files.borrow_mut().insert(name.to_owned(), all.clone());
         all
     }
 

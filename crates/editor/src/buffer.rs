@@ -114,7 +114,12 @@ pub struct Step {
     pub command: String,
     pub args: Value,
     pub repeat: usize,
+    /// Commands after it that changed nothing.
+    later: Vec<(String, Value, usize)>,
 }
+
+/// How many commands that change nothing are kept for each step.
+const KEPT: usize = 32;
 
 struct Group {
     depth: usize,
@@ -185,6 +190,8 @@ pub struct Buffer {
     group: Option<Group>,
     /// Typing goes into the same step until this is cleared.
     mergeable: bool,
+    /// Commands before the first step.
+    first: Vec<(String, Value, usize)>,
 }
 
 /// Texts to compare with, the most wanted first.
@@ -243,6 +250,7 @@ impl Buffer {
             redo: vec![],
             group: None,
             mergeable: false,
+            first: Vec::new(),
         }
     }
 
@@ -415,8 +423,15 @@ impl Buffer {
     }
 
     /// A command that changed the text: 0 is the last one, negative numbers
-    /// are older, and positive ones were undone. With its repetitions.
-    pub fn history(&self, index: i64) -> Option<(String, Value, usize)> {
+    /// are older, and positive ones were undone. With its repetitions. Those
+    /// that changed nothing count only with `all`.
+    pub fn history(&self, index: i64, all: bool) -> Option<(String, Value, usize)> {
+        if all && index <= 0 {
+            let of = |s: &Step| (s.command.clone(), s.args.clone(), s.repeat);
+            let steps = self.undo.iter().rev();
+            let commands = steps.flat_map(|s| s.later.iter().rev().cloned().chain([of(s)]));
+            return commands.chain(self.first.iter().rev().cloned()).nth(index.unsigned_abs() as usize);
+        }
         let step = match index {
             i if i > 0 => self.redo.iter().rev().nth(i as usize - 1),
             i => self.undo.iter().rev().nth(i.unsigned_abs() as usize),
@@ -434,6 +449,7 @@ impl Buffer {
         if g.batches.is_empty() {
             // Any other command, such as a cursor movement, ends typing.
             self.mergeable &= matches!(g.command.as_str(), "" | "auto_complete" | "hide_auto_complete");
+            self.note(g.command, g.args);
             return;
         }
         self.redo.clear();
@@ -449,8 +465,16 @@ impl Buffer {
             last.batches.extend(g.batches);
             last.sel_after = selection.clone();
             last.revisions.1 = revisions.1;
-            last.args = g.args;
-            last.repeat += 1;
+            match (g.command.as_str(), last.args.str("characters"), g.args.str("characters")) {
+                // What was typed counts as one text.
+                ("insert", Some(a), Some(b)) => {
+                    let text = format!("{a}{b}");
+                    if let Value::Object(args) = &mut last.args {
+                        args.insert("characters", text);
+                    }
+                }
+                _ => last.repeat += 1,
+            }
             return;
         }
         self.mergeable = matches!(g.command.as_str(), "insert" | "left_delete" | "right_delete");
@@ -464,7 +488,27 @@ impl Buffer {
             command: g.command,
             args: g.args,
             repeat: 1,
+            later: Vec::new(),
         });
+    }
+
+    fn note(&mut self, command: String, args: Value) {
+        const NEVER: [&str; 4] = ["", "insert", "left_delete", "right_delete"];
+        if NEVER.contains(&&*command)
+            || matches!(command.as_str(), "undo" | "redo" | "redo_or_repeat" | "soft_undo" | "soft_redo")
+        {
+            return;
+        }
+        let list = self.undo.last_mut().map_or(&mut self.first, |s| &mut s.later);
+        match list.last_mut() {
+            Some(l) if l.0 == command && l.1 == args => l.2 += 1,
+            _ => {
+                if list.len() == KEPT {
+                    list.remove(0);
+                }
+                list.push((command, args, 1));
+            }
+        }
     }
 
     /// Remembers this point of the history for [`Buffer::glue`].
@@ -610,14 +654,14 @@ impl Buffer {
     }
 }
 
-/// Whether typing goes on in the undo step before. A new word starts a new
-/// step.
+/// Whether typing goes on in the undo step before. The blanks after a word
+/// start a new step, together with the next word.
 fn continues(command: &str, before: &Value, now: &Value) -> bool {
     if command != "insert" {
         return before == now;
     }
     let text = |v: &Value| v.str("characters").unwrap_or("").to_owned();
     let (a, b) = (text(before), text(now));
-    let word = |s: &str| s.chars().next_back().is_some_and(|c| !c.is_whitespace());
-    !b.contains('\n') && !a.contains('\n') && !(word(&b) && !word(&a))
+    let blank = |c: Option<char>| c.is_some_and(char::is_whitespace);
+    !b.contains('\n') && (!blank(b.chars().next()) || blank(a.chars().next_back()))
 }

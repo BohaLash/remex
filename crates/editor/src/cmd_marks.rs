@@ -16,7 +16,7 @@ fn set(app: &mut App, v: ViewId, key: String, regions: Vec<Region>) {
         scope: "bookmarks".into(),
         icon: icon.into(),
         flags: region_flags::HIDDEN | region_flags::PERSISTENT,
-        annotations: vec![],
+        ..Default::default()
     };
     app.view_mut(v).regions.insert(key, set);
 }

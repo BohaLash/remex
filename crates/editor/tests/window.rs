@@ -351,7 +351,7 @@ fn huge_files_stay_on_disk() {
     assert_eq!(text.len(), line.len() * 100_000 + 7);
     assert!(text.ends_with("\nend"));
     assert!(text.lines().nth(49_999).unwrap().starts_with("mid 0123"));
-    t.keys("primary+z primary+z");
+    t.keys("primary+z primary+z primary+z");
     assert_eq!(t.app.buffer(v).rope.len(), line.len() * 100_000);
 }
 

@@ -467,9 +467,14 @@ class Settings:
             if _call("view.erase_setting", self.settings_id, key):
                 _notify(self.settings_id)
             return
-        if self._all().pop(key, None) is not None:
+        values = self._all()
+        if key in values:
+            old, default = values.pop(key), _call("settings.default", self._name, key)
+            if default is not None:
+                values[key] = default
             _changes.setdefault(self._name, {})[key] = None
-            _notify("file:" + self._name)
+            if default != old:
+                _notify("file:" + self._name)
 
     def to_dict(self):
         return _call("view.settings", self.settings_id) if self._name is None else _copy.deepcopy(self._all())
@@ -1775,7 +1780,7 @@ class View(_Thing):
         self._do("erase_status", key)
 
     def command_history(self, index, modifying_only=False):
-        return tuple(self._do("command_history", index))
+        return tuple(self._do("command_history", index, bool(modifying_only)))
 
     def overwrite_status(self):
         return bool(self._do("overwrite_status"))

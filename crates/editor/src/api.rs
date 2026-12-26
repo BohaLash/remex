@@ -76,6 +76,24 @@ fn region(rope: &Rope, v: &Value) -> Result<Region, String> {
     }
 }
 
+/// The scopes at a position that a plugin gave. After the end of the text there
+/// is only that of the syntax; right at the end those before it count.
+fn scopes(app: &mut App, v: ViewId, asked: &Args, at: usize) -> ScopeStack {
+    let b = app.buffer_mut(v);
+    let past = asked.get(0).as_f64().is_some_and(|n| n > b.rope.char_len() as f64);
+    if past { b.highlighter.root_scope() } else { b.scope_at(at) }
+}
+
+/// How far the ends of a region lie outside the text.
+fn over(rope: &Rope, asked: &Value) -> (i64, i64) {
+    let n = rope.char_len() as i64;
+    let over = |i: usize| {
+        let at = asked.items().get(i).and_then(Value::as_f64).unwrap_or(0.0) as i64;
+        at - at.clamp(0, n)
+    };
+    (over(0), over(1))
+}
+
 /// Moves the ends of a range as far as the ends of what was asked for lie
 /// outside the text. Loops of plugins that go line by line end by that.
 fn outside(rope: &Rope, asked: &Value, r: Range<usize>) -> Value {
@@ -351,6 +369,7 @@ fn settings_call(app: &mut App, method: &str, a: &Args) -> Res {
     Ok(match method {
         "load" => Value::Object((*app.prefs.settings_file(&name)).clone()),
         "get" => app.prefs.settings_file(&name).get(a.str(1)?).cloned().unwrap_or_else(|| a.get(2).clone()),
+        "default" => app.prefs.default_of(&name, a.str(1)?).into(),
         // Name and changes, where null removes a key.
         "save" => {
             let path = app.prefs.paths.user().join(&name);
@@ -826,10 +845,8 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "file_name" => app.buffer(v).file.as_deref().map(path_value).into(),
         "name" => {
-            let b = app.buffer(v);
-            let is_plain = b.name.is_empty() && b.file.is_none() && !app.view(v).is_widget();
-            // Text without a name is called like its first line.
-            if is_plain { b.title().into() } else { b.name.as_str().into() }
+            // Without the first line of the text, which tabs show instead.
+            app.buffer(v).name.as_str().into()
         }
         "set_name" => {
             app.buffer_mut(v).name = a.text(0).to_owned();
@@ -837,7 +854,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             Value::Null
         }
         "element" => app.view(v).element.as_deref().into(),
-        "is_dirty" => app.buffer(v).is_dirty().into(),
+        "is_dirty" => (app.buffer(v).is_dirty() && !app.buffer(v).scratch).into(),
         "is_loading" => false.into(),
         "set_reference_document" | "reset_reference_document" => {
             let text = (method == "set_reference_document").then(|| remex_text::Rope::from(a.text(0)));
@@ -1123,12 +1140,12 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let row = view.row_at(n(1).max(0.0)) as usize;
             point(view.hit_row(&rope, row.min(view.row_count() - 1), n(0) as f32, false))
         }
-        "scope_name" => scope_string(app.buffer_mut(v).scope_at(at(0))).into(),
+        "scope_name" => scope_string(scopes(app, v, a, at(0))).into(),
         "match_selector" => {
-            let scopes = app.buffer_mut(v).scope_at(at(0));
+            let scopes = scopes(app, v, a, at(0));
             Selector::new(a.str(1)?).matches(scopes).into()
         }
-        "score_selector" => score(app.buffer_mut(v).scope_at(at(0)), a.str(1)?),
+        "score_selector" => score(scopes(app, v, a, at(0)), a.str(1)?),
         "style" => {
             let scheme = app.prefs.scheme(&app.view(v).settings);
             let colors = scheme.colors().into_iter();
@@ -1282,8 +1299,16 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "add_regions" => {
             let mut regions = regions(&rope, a.get(1))?;
             // Annotations belong to regions by their order.
-            if a.get(5).items().is_empty() && !regions.is_empty() {
+            let over: Vec<_> = a.get(1).items().iter().map(|r| over(&rope, r)).collect();
+            let inside = over.iter().all(|o| *o == (0, 0));
+            if a.get(5).items().is_empty() && !regions.is_empty() && inside {
                 regions = crate::region::Selection::new(regions).to_vec();
+            }
+            let mut over = over;
+            if !inside && a.get(5).items().is_empty() {
+                let mut all: Vec<_> = regions.into_iter().zip(over).collect();
+                all.sort_by_key(|(r, o)| (r.begin(), o.0.min(o.1), r.end()));
+                (regions, over) = all.into_iter().unzip();
             }
             let set = RegionSet {
                 regions,
@@ -1294,6 +1319,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                     .filter_map(Value::as_str)
                     .map(crate::complete::strip_tags)
                     .collect(),
+                over: if inside { Vec::new() } else { over },
             };
             app.view_mut(v).regions.insert(a.str(0)?.to_owned(), set);
             app.redraw = true;
@@ -1301,7 +1327,13 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "get_regions" => {
             let set = app.view(v).regions.get(a.str(0)?);
-            list(set.map_or(&[][..], |s| &s.regions), |r| from_region(&rope, r))
+            let set = set.map_or((&[][..], &[][..]), |s| (&s.regions, &s.over));
+            let mut over = set.1.iter();
+            list(set.0, |r| {
+                let (a, b) = over.next().copied().unwrap_or_default();
+                let chars = |at: usize, more: i64| Value::from(rope.byte_to_char(at) as i64 + more);
+                vec![chars(r.a, a), chars(r.b, b)].into()
+            })
         }
         "erase_regions" => {
             app.redraw |= app.view_mut(v).regions.remove(a.str(0)?).is_some();
@@ -1434,7 +1466,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             app.redraw = true;
             Value::Null
         }
-        "command_history" => match app.buffer(v).history(a.int(0, 0)) {
+        "command_history" => match app.buffer(v).history(a.int(0, 0), !a.bool(1, false)) {
             Some((name, args, repeat)) => vec![name.into(), args, repeat.into()].into(),
             None => vec!["".into(), Value::Null, Value::Int(0)].into(),
         },

@@ -84,7 +84,7 @@ fn undo_groups_words() {
     t.open("", "|");
     t.type_("hello world");
     t.keys("primary+z");
-    t.expect("hello |");
+    t.expect("hello|");
     t.keys("primary+z");
     t.expect("|");
     t.keys("primary+shift+z primary+shift+z");
@@ -261,7 +261,7 @@ fn glues_steps() {
     t.run("left_delete", "");
     t.type_("YZ");
     t.run("glue_marked_undo_groups", "");
-    let (name, args, _) = t.app.buffer(v).history(0).unwrap();
+    let (name, args, _) = t.app.buffer(v).history(0, false).unwrap();
     assert_eq!((name.as_str(), args.get("commands").unwrap().items().len()), ("sequence", 3));
     undo(&mut t, "abc|");
     t.run("redo", "");

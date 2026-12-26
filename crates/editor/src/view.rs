@@ -24,6 +24,9 @@ pub struct RegionSet {
     pub icon: String,
     pub flags: u32,
     pub annotations: Vec<String>,
+    /// How far the ends lay outside the text, if any did. Only plugins that
+    /// ask for their regions see that.
+    pub over: Vec<(i64, i64)>,
 }
 
 pub mod region_flags {

@@ -87,6 +87,13 @@ pub(crate) fn rope_of(bytes: Vec<u8>, encoding: Encoding) -> (Rope, Option<LineE
     (Rope::from_vec(text), ending)
 }
 
+/// Puts a path first in a list of recent ones.
+pub(crate) fn remember(list: &mut Vec<PathBuf>, path: &Path, most: usize) {
+    list.retain(|p| p != path);
+    list.insert(0, path.to_owned());
+    list.truncate(most);
+}
+
 impl App {
     /// Opens a file or activates the tab it is shown in.
     pub fn open_file(&mut self, window: WindowId, path: &Path, flags: OpenFlags) -> Option<ViewId> {
@@ -251,9 +258,7 @@ impl App {
     }
 
     fn remember_file(&mut self, path: &Path) {
-        self.recent_files.retain(|p| p != path);
-        self.recent_files.insert(0, path.to_owned());
-        self.recent_files.truncate(50);
+        remember(&mut self.recent_files, path, 50);
         self.effects.push(Effect::MenuChanged);
     }
 
@@ -896,6 +901,7 @@ impl App {
             w.side_bar.folders.push(Folder::new(path.clone()));
             w.side_bar.expand(&path, &filters);
             w.side_bar_visible = true;
+            remember(&mut self.recent_folders, &path, 30);
             self.folders_changed(window);
         }
     }

@@ -459,7 +459,11 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             }
         }
         "open_recent_file" | "open_recent_folder" | "open_recent_project_or_workspace" => {
-            let list = if name == "open_recent_file" { &app.recent_files } else { &app.recent_projects };
+            let list = match name {
+                "open_recent_file" => &app.recent_files,
+                "open_recent_folder" => &app.recent_folders,
+                _ => &app.recent_projects,
+            };
             if let Some(path) = list.get(int("index").unwrap_or(0) as usize).cloned() {
                 app.open_paths(w, &[path], false);
             }

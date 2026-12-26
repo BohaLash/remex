@@ -104,7 +104,8 @@ fn expand(app: &mut App, mut m: MenuItem) -> Vec<MenuItem> {
     };
     match m.command.as_str() {
         "$recent_files" => return path_items(&app.recent_files, "open_recent_file"),
-        "$recent_folders" | "$recent_projects" => {
+        "$recent_folders" => return path_items(&app.recent_folders, "open_recent_folder"),
+        "$recent_projects" => {
             return path_items(&app.recent_projects, "open_recent_project_or_workspace");
         }
         "$spelling" => return spelling(app),

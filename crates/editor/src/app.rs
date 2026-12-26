@@ -153,6 +153,7 @@ pub struct App {
     pub index: crate::symbols::Index,
     pub build: crate::exec::BuildState,
     pub recent_files: Vec<PathBuf>,
+    pub recent_folders: Vec<PathBuf>,
     pub recent_projects: Vec<PathBuf>,
     pub console: Vec<String>,
     /// Files written here, to tell them from what other programs change.
@@ -214,6 +215,7 @@ impl App {
             index: Default::default(),
             build: Default::default(),
             recent_files: vec![],
+            recent_folders: vec![],
             recent_projects: vec![],
             console: vec![],
             written: HashMap::new(),

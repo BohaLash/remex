@@ -50,7 +50,10 @@ pub fn run(app: &mut App, name: &str, args: &Value) -> bool {
             app.status(None, if app.macros.recording { "Recording macro" } else { "Macro recorded" });
         }
         "save_macro" => save_macro(app),
-        "clear_recent_files" => app.recent_files.clear(),
+        "clear_recent_files" => {
+            app.recent_files.clear();
+            app.recent_folders.clear();
+        }
         "clear_recent_projects_and_workspaces" => app.recent_projects.clear(),
         "reload_packages" => app.reload_packages(),
         "noop" => {}

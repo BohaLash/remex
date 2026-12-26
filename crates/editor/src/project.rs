@@ -1,7 +1,7 @@
 //! Projects, and sessions that bring everything back after a restart.
 
 use crate::app::{App, Effect};
-use crate::files::OpenFlags;
+use crate::files::{OpenFlags, remember};
 use crate::region::{Region, Selection};
 use crate::sidebar::Folder;
 use crate::view::ViewId;
@@ -68,9 +68,7 @@ impl App {
         if let Some(w) = self.window_mut(window) {
             folders.iter().for_each(|f| w.side_bar.expand(&f.path, &filters));
         }
-        self.recent_projects.retain(|p| p != path);
-        self.recent_projects.insert(0, path.to_owned());
-        self.recent_projects.truncate(30);
+        remember(&mut self.recent_projects, path, 30);
         self.project_changed(window);
     }
 
@@ -90,8 +88,7 @@ impl App {
         if let Err(e) = std::fs::write(path, text) {
             self.status(Some(window), &format!("Unable to save the project: {e}"));
         }
-        self.recent_projects.retain(|p| p != path);
-        self.recent_projects.insert(0, path.to_owned());
+        remember(&mut self.recent_projects, path, 30);
         self.effects.push(Effect::MenuChanged);
     }
 
@@ -166,6 +163,7 @@ impl App {
         m.insert("version", 1);
         m.insert("windows", Value::Array(self.windows.iter().map(|w| self.window_state(w.id)).collect()));
         m.insert("recent_files", path_list(&self.recent_files));
+        m.insert("recent_folders", path_list(&self.recent_folders));
         m.insert("recent_projects", path_list(&self.recent_projects));
         let mut histories = Map::new();
         for (k, list) in self.histories.iter().filter(|h| h.0 != "kill_ring") {
@@ -222,6 +220,7 @@ impl App {
 
     pub fn restore(&mut self, v: &Value) -> bool {
         self.recent_files = paths(v.get("recent_files"));
+        self.recent_folders = paths(v.get("recent_folders"));
         self.recent_projects = paths(v.get("recent_projects"));
         for (k, list) in v.get("histories").and_then(Value::as_object).iter().flat_map(|m| m.iter()) {
             self.histories.insert(k.to_owned(), text_list(Some(list)));

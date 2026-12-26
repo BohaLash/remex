@@ -87,6 +87,7 @@
 	],
 	"auto_complete_commit_on_tab": false,
 	"auto_complete_include_snippets": true,
+	"auto_complete_include_snippets_when_typing": true,
 	"tab_completion": true,
 
 	// Scrolling

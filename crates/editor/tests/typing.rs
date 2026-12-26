@@ -326,6 +326,26 @@ fn completes_words() {
     t.expect("wonderful = wander\nwonderful wander|");
 }
 
+/// Snippets can stay out of the list that opens by itself.
+#[test]
+fn snippets_among_completions() {
+    let mut t = Test::new("complete-snippets");
+    let snippet = "<snippet><content>one two</content><tabTrigger>wool</tabTrigger></snippet>";
+    t.file("Packages/User/a.sublime-snippet", snippet);
+    t.app.reload_packages();
+    for (setting, count) in [(true, 2), (false, 1)] {
+        let v = t.open("", "woolen\nwo|");
+        t.app.view_mut(v).settings.set("auto_complete_include_snippets_when_typing", setting.into());
+        t.app.view_mut(v).settings.set("auto_complete_selector", "text".into());
+        t.type_("o");
+        assert!(t.until(|a| a.completions.is_visible(v)));
+        assert_eq!(t.app.completions.shown.len(), count, "{setting}");
+        t.run("hide_auto_complete", "null");
+        t.run("auto_complete", "null");
+        assert_eq!(t.app.completions.shown.len(), 2, "{setting}");
+    }
+}
+
 #[test]
 fn selects_by_structure() {
     let mut t = Test::new("structure");

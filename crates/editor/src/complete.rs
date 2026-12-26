@@ -341,7 +341,7 @@ pub fn command(app: &mut App, v: ViewId, args: &Value) {
     if args.bool("mini").unwrap_or(false) {
         return insert_best(app, v, args);
     }
-    open(app, v);
+    open(app, v, false);
 }
 
 /// Completes with the best match, or inserts a default if there is none.
@@ -349,7 +349,7 @@ pub fn insert_best(app: &mut App, v: ViewId, args: &Value) {
     if snippet_at_cursor(app, v).is_some() {
         return expand_snippet(app, v);
     }
-    open(app, v);
+    open(app, v, false);
     if !app.completions.shown.is_empty() {
         return commit(app, v);
     }
@@ -365,7 +365,7 @@ fn insert_text(app: &mut App, v: ViewId, text: &str) {
     crate::cmd_text::run(app, v, "insert", &Value::Object(args));
 }
 
-fn open(app: &mut App, v: ViewId) {
+fn open(app: &mut App, v: ViewId, typing: bool) {
     let rope = app.rope(v);
     let view = app.view(v);
     let at = view.selection.first().b;
@@ -379,7 +379,10 @@ fn open(app: &mut App, v: ViewId) {
             all.extend(s.items.iter().cloned());
         }
     };
-    if app.view(v).settings.bool("auto_complete_include_snippets", true) {
+    let settings = &app.view(v).settings;
+    if settings.bool("auto_complete_include_snippets", true)
+        && (!typing || settings.bool("auto_complete_include_snippets_when_typing", true))
+    {
         matching(&sources.snippets, &mut files);
     }
     matching(&sources.files, &mut files);
@@ -548,7 +551,7 @@ pub fn after_command(app: &mut App, v: ViewId, name: &str, modified: bool) {
                 && app.buffer(v).change_count == count
                 && app.focused_view() == Some(v)
             {
-                open(app, v);
+                open(app, v, true);
                 app.redraw = true;
             }
         });

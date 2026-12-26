@@ -41,6 +41,7 @@ pub mod project;
 pub mod quick;
 pub mod region;
 pub mod sidebar;
+mod smart;
 pub mod snippet;
 pub mod spell;
 pub mod symbols;

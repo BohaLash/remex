@@ -599,13 +599,18 @@ impl Buffer {
     /// Scopes at a position. Parses what is missing if that is quick.
     pub fn scope_at(&mut self, at: usize) -> ScopeStack {
         let line = self.rope.byte_to_line(at);
+        self.scope_in_line(line, self.rope.line_start(at), at)
+    }
+
+    /// The same if its line and where that starts are known.
+    pub fn scope_in_line(&mut self, line: usize, start: usize, at: usize) -> ScopeStack {
         self.highlighter.advance(&self.rope, line, Duration::from_millis(50));
-        let col = at - self.rope.line_start(at);
         let Some((spans, i)) = self.highlighter.spans(&self.rope, line) else {
             return self.highlighter.root_scope();
         };
         let line = &spans[i];
-        match line.iter().find(|s| s.end as usize > col).or(line.last()) {
+        let i = line.partition_point(|s| s.end as usize <= at - start);
+        match line.get(i).or(line.last()) {
             Some(s) => s.scopes,
             // An empty last line goes on with what is before it.
             None if at > 0 && at == self.rope.len() => self.scope_at(at - 1),

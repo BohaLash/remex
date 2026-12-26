@@ -11,21 +11,24 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 /// How far to look for a bracket.
-const REACH: usize = 1 << 20;
+pub(crate) const REACH: usize = 1 << 20;
 
 /// The time for a search is over.
-struct Late;
+pub(crate) struct Late;
 
 type Pair = Option<(usize, usize)>;
 
-/// Finds pairs of brackets. Those in strings and comments do not count. Text far away may have to be parsed for that, so
-/// it remembers what it learned, and can go on another time.
+/// Finds pairs of brackets. Those in strings and comments do not count. Text far
+/// away may have to be parsed for that, so it remembers what it learned, and can
+/// go on another time.
 #[derive(Default)]
 pub struct Brackets {
     change_count: u64,
     syntax: String,
     /// Whether places are code, and not a string or comment.
     code: HashMap<usize, bool>,
+    /// The line of the last place, as the next one is often there too.
+    line: Option<(usize, Range<usize>)>,
     /// The time for something new, and when that is over. It begins with the
     /// first unknown place, so that each search gets further than the last.
     budget: Option<Duration>,
@@ -40,31 +43,37 @@ impl Brackets {
         if self.change_count != b.change_count || self.syntax != b.syntax() {
             (self.change_count, self.syntax) = (b.change_count, b.syntax().to_owned());
             self.code.clear();
+            self.line = None;
         }
         (self.budget, self.until) = (Some(budget), None);
         self.pair_at(app, v, at).ok()
     }
 
-    fn is_code(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<bool, Late> {
+    pub(crate) fn is_code(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<bool, Late> {
         if let Some(known) = self.code.get(&at) {
             return Ok(*known);
         }
         let b = app.buffer_mut(v);
+        let (line, range) = self.line.take().filter(|(_, r)| r.contains(&at)).unwrap_or_else(|| {
+            // With its line break, so that nothing is between two lines.
+            (b.rope.byte_to_line(at), b.rope.line_start(at)..b.rope.line_end(at) + 1)
+        });
+        let start = range.start;
+        self.line = Some((line, range));
         if let Some(budget) = self.budget {
             let until = *self.until.get_or_insert_with(|| Instant::now() + budget);
-            let line = b.rope.byte_to_line(at);
             if Instant::now() > until || !b.highlighter.advance(&b.rope, line, Duration::ZERO) {
                 return Err(Late);
             }
         }
-        let names = scope_names(b.scope_at(at));
+        let names = scope_names(b.scope_in_line(line, start, at));
         let code = !names.iter().any(|s| s.starts_with("string.") || s.starts_with("comment."));
         self.code.insert(at, code);
         Ok(code)
     }
 
     /// Closest pair of brackets around `range`, which may touch them.
-    fn around(&mut self, app: &mut App, v: ViewId, range: Range<usize>) -> Result<Pair, Late> {
+    pub(crate) fn around(&mut self, app: &mut App, v: ViewId, range: Range<usize>) -> Result<Pair, Late> {
         let rope = app.rope(v);
         let from = range.start.saturating_sub(REACH);
         let mut stack = Vec::new();
@@ -144,7 +153,7 @@ impl Brackets {
     }
 
     /// The pair that has a bracket at this place.
-    fn pair_of(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<Pair, Late> {
+    pub(crate) fn pair_of(&mut self, app: &mut App, v: ViewId, at: usize) -> Result<Pair, Late> {
         let rope = app.rope(v);
         let Some(b) = rope.byte_at(at).filter(|b| is_bracket(*b)) else { return Ok(None) };
         if !self.is_code(app, v, at)? {
@@ -174,11 +183,11 @@ impl Brackets {
     }
 }
 
-fn is_opening(b: u8) -> bool {
+pub(crate) fn is_opening(b: u8) -> bool {
     matches!(b, b'(' | b'[' | b'{')
 }
 
-fn is_bracket(b: u8) -> bool {
+pub(crate) fn is_bracket(b: u8) -> bool {
     is_opening(b) || matches!(b, b')' | b']' | b'}')
 }
 
@@ -259,6 +268,7 @@ pub fn expand(app: &mut App, v: ViewId, to: &str) {
     let rope = app.rope(v);
     let s = app.view(v).selection.clone();
     let mut out = Vec::new();
+    let mut known = Brackets::default();
     for r in s.iter() {
         out.push(match to {
             // The line break is included, so repeating takes one more line.
@@ -288,7 +298,7 @@ pub fn expand(app: &mut App, v: ViewId, to: &str) {
             "scope" => scope(app, v, r),
             "indentation" => indentation(app, v, &rope, r),
             "tag" => tag(&rope, r).unwrap_or(*r),
-            "smart" => smart(app, v, &rope, r),
+            "smart" => crate::smart::grow(app, v, r, &mut known),
             _ => *r,
         });
     }
@@ -431,61 +441,6 @@ fn indentation(app: &App, v: ViewId, rope: &Rope, r: &Region) -> Region {
     if out.range() == r.range() && level > 0 { grow(level.saturating_sub(tab)) } else { out }
 }
 
-/// Word, then quotes or brackets, then the lines, then everything.
-fn smart(app: &mut App, v: ViewId, rope: &Rope, r: &Region) -> Region {
-    let mut options: Vec<Range<usize>> = Vec::new();
-    // Brackets that start or end here: a call, after its name.
-    if rope.byte_at(r.end()).is_some_and(is_opening)
-        && let Some((open, close)) = brackets_around(app, v, r.end() + 1..r.end() + 1)
-        && open == r.end()
-    {
-        let pair = Region::new(r.begin(), close + 1);
-        if r.is_empty() {
-            return pair;
-        }
-        options.push(pair.range());
-    }
-    if r.begin() > 0
-        && rope.byte_at(r.begin() - 1).is_some_and(|b| is_bracket(b) && !is_opening(b))
-        && let Some((open, close)) = brackets_around(app, v, r.begin() - 1..r.begin() - 1)
-        && close + 1 == r.begin()
-    {
-        options.push(open..r.end());
-    }
-    let w = m::word_at(rope, r.b, &app.view(v).options);
-    if rope.char_at(w.start).is_some_and(|c| m::is_word_char(c, &app.view(v).options)) {
-        options.push(w);
-    }
-    if let Some((open, close)) = brackets_around(app, v, r.range()) {
-        options.extend([open + 1..close, open..close + 1]);
-    }
-    let string = Selector::new("string");
-    let b = app.buffer_mut(v);
-    let probe = r.begin().min(rope.len().saturating_sub(1));
-    if string.matches(b.scope_at(probe)) {
-        let (mut start, mut end) = (probe, probe);
-        while start > 0 && probe - start < 10_000 && string.matches(b.scope_at(start - 1)) {
-            start = rope.prev_char(start);
-        }
-        while end < rope.len() && end - probe < 10_000 && string.matches(b.scope_at(end)) {
-            end = rope.next_char(end);
-        }
-        let quote = |at: usize| matches!(rope.byte_at(at), Some(b'"' | b'\'' | b'`'));
-        if quote(start) && end > start + 1 && quote(end - 1) {
-            options.push(start + 1..end - 1);
-        }
-        options.push(start..end);
-    }
-    let line = rope.line_start(r.begin());
-    options.push(m::first_non_blank(rope, line)..rope.line_end(r.end()));
-    options.push(line..(rope.line_end(r.end()) + 1).min(rope.len()));
-    let p = (m::paragraph(rope, r.begin()), m::paragraph(rope, r.end()));
-    options.push(p.0.start..p.1.end);
-    options.push(0..rope.len());
-    let grows = |o: &Range<usize>| o.start <= r.begin() && o.end >= r.end() && o.len() > r.len();
-    options.into_iter().filter(grows).min_by_key(Range::len).map_or(*r, |o| Region::new(o.start, o.end))
-}
-
 #[derive(Debug, PartialEq)]
 struct Tag {
     range: Range<usize>,
@@ -544,7 +499,14 @@ fn around(rope: &Rope, at: Range<usize>) -> (String, usize) {
     (rope.text_lossless(start..rope.floor_char((at.end + REACH).min(rope.len()))), start)
 }
 
-fn tag(rope: &Rope, r: &Region) -> Option<Region> {
+/// The tag itself that has this place in it.
+pub(crate) fn tag_at(rope: &Rope, r: &Range<usize>) -> Option<Range<usize>> {
+    let (text, base) = around(rope, r.clone());
+    let has = |t: &Range<usize>| t.start <= r.start && t.end >= r.end && (r.start < t.end || !r.is_empty());
+    tags(&text, base).into_iter().map(|t| t.range).find(has)
+}
+
+pub(crate) fn tag(rope: &Rope, r: &Region) -> Option<Region> {
     let (text, base) = around(rope, r.range());
     let mut open: Vec<Tag> = Vec::new();
     for t in tags(&text, base) {

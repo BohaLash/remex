@@ -86,15 +86,98 @@ fn expands_words_only() {
 #[test]
 fn smart_expansion() {
     let mut t = Test::new("smart");
-    t.open("Python", "x = |f(a, [b])\n");
-    for text in ["x = «f»(a, [b])\n", "x = «f(a, [b])»\n", "«x = f(a, [b])»\n"] {
+    let mut steps = |syntax: &str, from: &str, expected: &[&str]| {
+        let v = t.open(syntax, from);
+        for text in expected {
+            t.run("expand_selection", r#"{"to": "smart"}"#);
+            let r = t.app.view(v).selection.to_vec()[0].range();
+            assert_eq!(t.app.buffer(v).rope.text(r), *text, "{from}");
+        }
+    };
+    steps("Python", "x = f|(a, [b])\n", &["(a, [b])", "f(a, [b])", "x = f(a, [b])", "x = f(a, [b])\n"]);
+    steps("Python", "f(a, [b]|)\n", &["[b]", "a, [b]", "(a, [b])", "f(a, [b])"]);
+    steps(
+        "Python",
+        "class A:\n    def f(self):\n        # A note.\n        if se|lf.ok:\n            go('a b')\n\n    b = 1\n",
+        &[
+            "self",
+            "self.ok",
+            "if self.ok",
+            "if self.ok:",
+            "if self.ok:\n            go('a b')",
+            "def f(self):\n        # A note.\n        if self.ok:\n            go('a b')",
+            "class A:\n    def f(self):\n        # A note.\n        if self.ok:\n            go('a b')\n\n    b = 1",
+        ],
+    );
+    steps("Python", "x = 1  # so|me note\n", &["some", "some note", "# some note", "x = 1  # some note"]);
+    let code = "const a = b.c(d => {\n  if (d) {\n    e('one t|wo', 3);\n  }\n}).f;\n";
+    let inner = "\n    e('one two', 3);\n  ";
+    let block = "{\n    e('one two', 3);\n  }";
+    let arrow = "d => {\n  if (d) {\n    e('one two', 3);\n  }\n}";
+    steps(
+        "JavaScript",
+        code,
+        &[
+            "one two",
+            "'one two'",
+            "'one two', 3",
+            "('one two', 3)",
+            "e('one two', 3)",
+            "e('one two', 3);",
+            inner,
+            block,
+        ],
+    );
+    let v = t.open("JavaScript", code);
+    let mut all = Vec::new();
+    for _ in 0..30 {
         t.run("expand_selection", r#"{"to": "smart"}"#);
-        t.expect(text);
+        let r = t.app.view(v).selection.to_vec()[0].range();
+        all.push(t.app.buffer(v).rope.text(r));
     }
-    for (from, to) in [("f|(a, [b])\n", "f«(a, [b])»\n"), ("f(a, [b]|)\n", "f(a, «[b]»)\n")] {
-        t.open("Python", from);
-        t.run("expand_selection", r#"{"to": "smart"}"#);
-        t.expect(to);
+    for text in [&format!("if (d) {block}"), arrow, &format!("const a = b.c({arrow}).f;")] {
+        assert!(all.iter().any(|s| s == text), "{text}: {all:#?}");
+    }
+    // Never one bracket without the other.
+    for text in &all {
+        for (a, b) in [('(', ')'), ('{', '}')] {
+            assert_eq!(text.matches(a).count(), text.matches(b).count(), "{text}");
+        }
+    }
+}
+
+#[test]
+fn smart_expansion_in_markup_and_lists() {
+    let mut t = Test::new("smart-markup");
+    for (syntax, from, expected) in [
+        (
+            "HTML",
+            "<div>\n  <p class=\"a |b\">x <b>y</b></p>\n</div>\n",
+            &[
+                "a b",
+                "\"a b\"",
+                "class=\"a b\"",
+                "<p class=\"a b\">",
+                "<p class=\"a b\">x <b>y</b></p>",
+                "\n  <p class=\"a b\">x <b>y</b></p>\n",
+                "<div>\n  <p class=\"a b\">x <b>y</b></p>\n</div>",
+            ][..],
+        ),
+        ("CSS", "a { color: r|ed; top: 0 }\n", &["red", "color: red", "color: red;"]),
+        (
+            "JSON",
+            "[\n  {\"a\": 1|},\n  {\"b\": 2}\n]\n",
+            &["1", "\"a\": 1", "{\"a\": 1}", "{\"a\": 1},", "\n  {\"a\": 1},\n  {\"b\": 2}\n"],
+        ),
+        ("Rust", "pri|ntln!(\"a\");\n", &["println", "println!", "println!(\"a\")", "println!(\"a\");"]),
+        ("", "one two|\nthree\n\nfour\n", &["two", "one two", "one two\nthree", "one two\nthree\n\nfour\n"]),
+    ] {
+        let v = t.open(syntax, from);
+        for text in expected {
+            t.run("expand_selection", r#"{"to": "smart"}"#);
+            let r = t.app.view(v).selection.to_vec()[0].range();
+            assert_eq!(t.app.buffer(v).rope.text(r), *text, "{from}");
+        }
     }
 }
 

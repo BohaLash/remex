@@ -99,6 +99,9 @@ impl Parser<'_> {
             Some(b't') => self.word("true", Value::Bool(true))?,
             Some(b'f') => self.word("false", Value::Bool(false))?,
             Some(b'n') => self.word("null", Value::Null)?,
+            // Python writes these.
+            Some(b'N') => self.word("NaN", Value::Float(f64::NAN))?,
+            Some(b'I') => self.word("Infinity", Value::Float(f64::INFINITY))?,
             Some(_) => return Err(self.err("unexpected character")),
             None => return Err(self.err("unexpected end of file")),
         };
@@ -242,7 +245,9 @@ fn write(v: &Value, indent: Option<usize>, sorted: bool, out: &mut String) {
         Value::Bool(b) => write!(out, "{b}").unwrap(),
         Value::Int(i) => write!(out, "{i}").unwrap(),
         Value::Float(f) if f.is_finite() => write!(out, "{f:?}").unwrap(),
-        Value::Float(_) => out.push_str("null"),
+        // As Python writes them.
+        Value::Float(f) if f.is_nan() => out.push_str("NaN"),
+        Value::Float(f) => out.push_str(if *f > 0.0 { "Infinity" } else { "-Infinity" }),
         Value::Str(s) => write_string(s, out),
         Value::Array(a) if a.is_empty() => out.push_str("[]"),
         Value::Object(m) if m.is_empty() => out.push_str("{}"),

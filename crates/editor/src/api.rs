@@ -1160,7 +1160,10 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             }
             style.into()
         }
-        "extract_scope" => both(crate::cmd_select::scope_range(app, v, at(0))),
+        "extract_scope" => both(match at(0) {
+            at if at == rope.len() => 0..at,
+            at => crate::cmd_select::scope_range(app, v, at),
+        }),
         "find_by_selector" => {
             let selector = Selector::new(a.str(0)?);
             let mut out: Vec<Range<usize>> = Vec::new();

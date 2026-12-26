@@ -1543,6 +1543,8 @@ class View(_Thing):
         return self._region("extract_scope", pt)
 
     def expand_to_scope(self, pt, selector):
+        if pt >= self.size():
+            return None
         for r in self.find_by_selector(selector):
             if r.contains(pt):
                 return r

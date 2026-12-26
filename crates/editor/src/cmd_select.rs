@@ -248,7 +248,7 @@ pub fn expand(app: &mut App, v: ViewId, to: &str) {
                 Region::new(m::word_to_select(&rope, r.begin(), o).start, end)
             }
             "brackets" => brackets(app, v, r),
-            "scope" => scope(app, v, r).unwrap_or(*r),
+            "scope" => scope(app, v, r),
             "indentation" => indentation(app, v, &rope, r),
             "tag" => tag(&rope, r).unwrap_or(*r),
             "smart" => smart(app, v, &rope, r),
@@ -301,34 +301,66 @@ fn brackets(app: &mut App, v: ViewId, r: &Region) -> Region {
             return Region::new(open + 1, close);
         }
     }
-    match brackets_around(app, v, r.range()) {
-        Some((open, close)) if r.begin() == open + 1 && r.end() == close => Region::new(open, close + 1),
+    let Region { a, b, .. } = Region::new(r.begin(), r.end());
+    let byte = |at: usize| app.rope(v).byte_at(at).unwrap_or(0);
+    if !r.is_empty() && matches!(byte(a), b'(' | b'[' | b'{') && matches!(byte(b - 1), b')' | b']' | b'}') {
+        // From one bracket to another: all of the pair before them, or around
+        // them, or else the line.
+        let rope = app.rope(v);
+        let from = a.saturating_sub(REACH);
+        let near = rope.bytes(from..a).iter().rposition(|b| b"([{)]}".contains(b)).map(|i| from + i);
+        let around = brackets_around(app, v, a..a);
+        let before = near.and_then(|at| pair_at(app, v, at).filter(|p| p.0 == at || p.1 == at));
+        let pair = around.and(before).or(around);
+        let (start, end) = match pair {
+            Some((open, close)) => (open, close + 1),
+            None => (rope.line_start(a), rope.line_end(b)),
+        };
+        return Region::new(start.min(a), end.max(b));
+    }
+    // A bracket at the edge of the selection counts as inside.
+    let first = pair_at(app, v, a).filter(|p| p.0 == a && p.1 + 1 >= b);
+    let last = b.checked_sub(1).and_then(|at| pair_at(app, v, at)).filter(|p| p.1 + 1 == b && p.0 <= a);
+    let mut pair = first.or(last).filter(|_| !r.is_empty());
+    let mut from = a;
+    while pair.is_none() {
+        match brackets_around(app, v, from..from) {
+            Some((open, close)) if close < b => from = open,
+            None => return *r,
+            around => pair = around,
+        }
+    }
+    match pair {
+        Some((open, close)) if a == open + 1 && b == close => Region::new(open, close + 1),
         Some((open, close)) => Region::new(open + 1, close),
         None => *r,
     }
 }
 
-/// The largest range around the region whose scopes share a prefix with it,
-/// one scope shorter each time.
-fn scope(app: &mut App, v: ViewId, r: &Region) -> Option<Region> {
-    let b = app.buffer_mut(v);
-    let len = b.rope.len();
-    let names = scope_names(b.scope_at(r.begin()));
-    for depth in (1..=names.len()).rev() {
-        let want = &names[..depth];
-        let same = |b: &mut crate::buffer::Buffer, at: usize| scope_names(b.scope_at(at)).starts_with(want);
-        let (mut start, mut end) = (r.begin(), r.end().max(r.begin() + usize::from(r.is_empty())).min(len));
-        while start > 0 && r.begin() - start < 100_000 && same(b, start - 1) {
-            start = b.rope.prev_char(start);
-        }
-        while end < len && end - r.end() < 100_000 && same(b, end) {
-            end = b.rope.next_char(end);
-        }
-        if start < r.begin() || end > r.end() {
-            return Some(Region::new(start, end));
-        }
+/// The scopes on both sides, or what is in brackets around it if that is less.
+fn scope(app: &mut App, v: ViewId, r: &Region) -> Region {
+    let rope = app.rope(v);
+    let mut extent = |at: usize| if at < rope.len() { scope_range(app, v, at) } else { 0..rope.len() };
+    let mut found = extent(r.end());
+    let before = if r.begin() > 0 { rope.prev_char(r.begin()) } else { 0 };
+    if !r.is_empty() {
+        let before = extent(before);
+        found = found.start.min(before.start).min(r.begin())..found.end.max(before.end).max(r.end());
     }
-    None
+    let found = Region::new(found.start, found.end);
+    let mut in_words = |at: usize| {
+        let names = scope_names(app.buffer_mut(v).scope_at(at));
+        names.iter().any(|s| s.starts_with("string.") || s.starts_with("comment."))
+    };
+    if in_words(before) && in_words(r.end()) {
+        return found;
+    }
+    let mut inside = brackets(app, v, r);
+    if inside.is_empty() && inside.a > 0 {
+        inside = Region::new(inside.a - 1, inside.b + 1);
+    }
+    let same = inside == *r || inside.is_empty() || inside.a == r.a && inside.b == r.b;
+    if !same && (inside.len() <= found.len() || found.len() <= r.len()) { inside } else { found }
 }
 
 fn indentation(app: &App, v: ViewId, rope: &Rope, r: &Region) -> Region {

@@ -26,6 +26,7 @@ pub mod git;
 pub mod highlight;
 pub mod ime;
 mod import;
+mod indent;
 pub mod keymap;
 pub mod layout;
 pub mod metadata;

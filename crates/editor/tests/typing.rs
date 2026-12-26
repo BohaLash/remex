@@ -25,10 +25,15 @@ fn pairs_and_indentation() {
 #[test]
 fn closing_brace_unindents() {
     let mut t = Test::new("unindent");
-    let v = t.open("C", "int f() {\n\tif (x) {\n\t\ty();\n\t\t|");
+    let v = t.open("C", "int f() {\n\tif (x) {\n\t\ty();|");
     t.app.view_mut(v).settings.set("auto_match_enabled", false.into());
-    t.type_("}");
+    t.type_("\n}");
     t.expect("int f() {\n\tif (x) {\n\t\ty();\n\t}|");
+    // Not on a line that someone else indented.
+    t.app.view_mut(v).made_lines.clear();
+    t.set(v, "{\n\t{\n\t\ty();\n\t\t|");
+    t.type_("}");
+    t.expect("{\n\t{\n\t\ty();\n\t\t}|");
 }
 
 #[test]
@@ -116,7 +121,7 @@ fn line_commands() {
     t.keys("primary+enter");
     t.expect("if x:\n    y\n    |\n");
     t.keys("primary+shift+enter");
-    t.expect("if x:\n    y\n    |\n\n");
+    t.expect("if x:\n    y\n    |\n    \n");
 }
 
 #[test]
@@ -559,4 +564,52 @@ fn line_commands_like_sublime_text() {
         t.run(command, args);
         assert_eq!(t.shown(), after, "{command} {args} {before:?}");
     }
+}
+
+#[test]
+fn lines_are_indented_by_the_rules_of_their_language() {
+    let mut t = Test::new("indent-rules");
+    for (syntax, before, after) in [
+        // What is there stays as it is.
+        ("Plain Text", "  \tx|", "  \tx\n  \t|"),
+        ("Plain Text", "  a|  b", "  a\n  |  b"),
+        ("Plain Text", "a {|", "a {\n|"),
+        ("C++", "\tif (a)|", "\tif (a)\n\t\t|"),
+        ("C++", "\tif (a)\n\t\tb;|", "\tif (a)\n\t\tb;\n\t|"),
+        ("C++", "\tf(a,\n\t\t(b));|", "\tf(a,\n\t\t(b));\n\t|"),
+        ("C++", "\tf(a,|", "\tf(a,\n\t\t|"),
+        ("C++", "\ta;\n\t\t// b {|", "\ta;\n\t\t// b {\n\t|"),
+        ("C++", "/*\n   * a {|", "/*\n   * a {\n   |"),
+        ("Python", "if a: # b|", "if a: # b\n\t|"),
+        ("YAML", "a:|", "a:\n  |"),
+    ] {
+        t.open(syntax, before);
+        t.run("insert", r#"{"characters": "\n"}"#);
+        t.expect(after);
+    }
+    t.open("C++", "\tif (a) {|}");
+    t.run("insert", r#"{"characters": "\nb;\nc;\n"}"#);
+    t.expect("\tif (a) {\n\t\tb;\n\t\tc;\n\t|}");
+    let v = t.open("C++", "«if (a &&\nb)\nc;\nd;\n/*\n  e\n*/\nx = {\n1\n};»\n");
+    t.run("reindent", "");
+    assert_eq!(t.app.text(v), "if (a &&\n\tb)\n\tc;\nd;\n/*\n  e\n*/\nx = {\n\t1\n};\n");
+    t.open("C++", "\ta|b\n");
+    t.keys("primary+shift+enter");
+    t.expect("|\n\tab\n");
+}
+
+#[test]
+fn history_tells_of_all_commands() {
+    let mut t = Test::new("history");
+    let v = t.open("", "|");
+    for c in ["a", "b", " ", "c"] {
+        t.type_(c);
+    }
+    t.run("move", r#"{"by": "characters", "forward": false}"#);
+    let named =
+        |i, all| t.app.buffer(v).history(i, all).map(|h| (h.0, h.1.str("characters").map(str::to_owned)));
+    assert_eq!(named(0, true).unwrap().0, "move");
+    assert_eq!(named(-1, true), Some(("insert".into(), Some(" c".into()))));
+    assert_eq!(named(0, false), named(-1, true));
+    assert_eq!(named(-1, false), Some(("insert".into(), Some("ab".into()))));
 }

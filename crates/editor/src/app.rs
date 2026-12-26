@@ -778,6 +778,7 @@ impl App {
             return false;
         }
         let modified = self.buffer(view).change_count != count;
+        let rope = self.rope(view);
         if modified {
             self.modified(view);
             if !inner {
@@ -798,6 +799,7 @@ impl App {
                 self.emit(Event::SelectionModified(view));
             }
         }
+        self.view_mut(view).leave_made_lines(&rope);
         if modified || moved {
             crate::complete::after_command(self, view, name, modified);
             crate::quick::input_changed(self, view, modified);

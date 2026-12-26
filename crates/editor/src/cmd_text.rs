@@ -98,7 +98,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         }
         "paste_text" => paste(app, v, args.str("text").unwrap_or(""), false),
         "indent" | "unindent" => crate::cmd_lines::shift(app, v, name == "indent"),
-        "reindent" => crate::cmd_lines::reindent(app, v, flag("force_indent", true)),
+        "reindent" => crate::indent::reindent(app, v, flag("force_indent", true), flag("single_line", true)),
         "toggle_comment" => crate::cmd_lines::toggle_comment(app, v, flag("block", false)),
         "join_lines" => crate::cmd_lines::join(app, v),
         "duplicate_line" => crate::cmd_lines::duplicate(app, v),
@@ -335,13 +335,20 @@ pub fn replace_selection(app: &mut App, v: ViewId, mut text: impl FnMut(usize, &
     }
 }
 
+/// More lines than these are inserted as they are.
+const MOST_LINES: usize = 5000;
+
 fn insert(app: &mut App, v: ViewId, text: &str) {
     if text == "\n" {
-        return crate::cmd_lines::new_line(app, v);
+        return crate::indent::new_line(app, v);
     }
-    if let Some(rest) = text.strip_prefix('\n').filter(|_| app.view(v).settings.bool("auto_indent", true)) {
-        crate::cmd_lines::new_line(app, v);
-        return replace_selection(app, v, |_, _| rest.as_bytes().to_vec());
+    // Each line gets its indentation, as if it was typed.
+    if text.contains('\n')
+        && app.view(v).settings.bool("auto_indent", true)
+        && text.bytes().filter(|b| *b == b'\n').count() < MOST_LINES
+    {
+        crate::indent::insert_lines(app, v, text);
+        return;
     }
     let view = app.view(v);
     let o = view.options.clone();
@@ -363,7 +370,7 @@ fn insert(app: &mut App, v: ViewId, text: &str) {
         app.set_selection(v, s);
     }
     replace_selection(app, v, |_, _| text.as_bytes().to_vec());
-    crate::cmd_lines::after_insert(app, v, text);
+    crate::indent::after_insert(app, v, text);
 }
 
 /// Adds text at the end. A caret there goes along, if there was any text.
@@ -551,11 +558,7 @@ fn move_to(app: &mut App, v: ViewId, args: &Value) {
             let s = regions.map(|(r, to)| Region { a: if extend { r.a } else { to.b }, ..to }).collect();
             app.select(v, s);
         }
-        "hardbol" => each_cursor(app, v, extend, |r| {
-            let start = rope.line_start(r.b);
-            let first = m::first_non_blank(&rope, start);
-            Region::caret(if r.b == first { start } else { first })
-        }),
+        "hardbol" => each_cursor(app, v, extend, |r| Region::caret(rope.line_start(r.b))),
         "hardeol" => each_cursor(app, v, extend, |r| Region::caret(rope.line_end(r.b))),
         "brackets" => crate::cmd_select::to_bracket(app, v, extend),
         _ => {}

@@ -5,13 +5,12 @@ use crate::cmd_text::Changes;
 use crate::motion as m;
 use crate::region::{Region, Selection};
 use crate::view::ViewId;
-use remex_syntax::ScopeStack;
 use remex_text::Rope;
 use std::ops::Range;
 
 /// Starts of all lines touched by the selection. A line whose very start is
 /// the end of a selection does not count.
-fn selected_lines(rope: &Rope, s: &Selection) -> Vec<usize> {
+pub fn selected_lines(rope: &Rope, s: &Selection) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
     for r in s.iter() {
         let mut at = rope.line_start(r.begin());
@@ -40,157 +39,6 @@ fn blocks(rope: &Rope, s: &Selection) -> Vec<Range<usize>> {
         }
     }
     out
-}
-
-struct Indenter {
-    scopes: ScopeStack,
-}
-
-impl Indenter {
-    fn at(app: &mut App, v: ViewId, at: usize) -> Indenter {
-        Indenter { scopes: app.buffer_mut(v).scope_at(at) }
-    }
-
-    fn matches(&self, app: &App, key: &str, line: &str) -> bool {
-        app.prefs.metadata.regex(key, self.scopes).is_some_and(|re| re.is_match(line))
-    }
-
-    /// Does the line after this one belong deeper?
-    fn opens(&self, app: &App, line: &str) -> bool {
-        self.matches(app, "increaseIndentPattern", line)
-            && !self.matches(app, "disableIndentNextLinePattern", line)
-    }
-
-    fn opens_one(&self, app: &App, line: &str) -> bool {
-        self.matches(app, "bracketIndentNextLinePattern", line)
-    }
-
-    fn closes(&self, app: &App, line: &str) -> bool {
-        self.matches(app, "decreaseIndentPattern", line)
-    }
-
-    /// Columns a line should have, judging from the lines before it.
-    fn expected(&self, app: &App, rope: &Rope, line_start: usize, tab: usize) -> usize {
-        let text = rope.text(line_start..rope.line_end(line_start));
-        let Some(before) = previous_line(rope, line_start) else { return 0 };
-        let prev = rope.text(before.clone());
-        let mut columns = m::indent_columns(&prev, tab);
-        if self.opens(app, &prev) || self.opens_one(app, &prev) {
-            columns += tab;
-        } else if let Some(above) = previous_line(rope, before.start) {
-            let above = rope.text(above);
-            // The line before was indented for itself only.
-            if self.opens_one(app, &above) && !self.opens(app, &above) {
-                columns = columns.min(m::indent_columns(&above, tab));
-            }
-        }
-        if self.closes(app, &text) {
-            columns = columns.saturating_sub(tab);
-        }
-        columns
-    }
-}
-
-/// The closest line above that is not blank.
-fn previous_line(rope: &Rope, line_start: usize) -> Option<Range<usize>> {
-    let mut end = line_start.checked_sub(1)?;
-    loop {
-        let start = rope.line_start(end);
-        if !rope.text(start..end.min(start + 4096)).trim().is_empty() {
-            return Some(start..end);
-        }
-        end = start.checked_sub(1)?;
-    }
-}
-
-const MAX_LINE: usize = 64 * 1024;
-
-pub fn new_line(app: &mut App, v: ViewId) {
-    let rope = app.rope(v);
-    let view = app.view(v);
-    let (o, s) = (view.options.clone(), view.selection.clone());
-    let auto = view.settings.bool("auto_indent", true);
-    let smart = view.settings.bool("smart_indent", true);
-    let trim = view.settings.bool("trim_automatic_white_space", true);
-    // A file that stays on disk keeps its own line breaks.
-    let b = app.buffer(v);
-    let crlf = b.huge.is_some() && b.line_ending == remex_text::LineEnding::Windows;
-    let mut changes: Changes = Vec::with_capacity(s.len());
-    for r in s.iter() {
-        let start = rope.line_start(r.begin());
-        let mut text = if crlf { "\r\n".to_owned() } else { "\n".to_owned() };
-        let mut range = r.range();
-        if auto && r.begin() - start < MAX_LINE {
-            let before = rope.text(start..r.begin());
-            let blank = before.trim().is_empty();
-            let mut columns = m::indent_columns(&before, o.tab_size);
-            if smart && !blank {
-                let i = Indenter::at(app, v, r.begin());
-                if i.opens(app, &before) || i.opens_one(app, &before) {
-                    columns += o.tab_size;
-                } else if let Some(above) = previous_line(&rope, start) {
-                    let above = rope.text(above);
-                    if i.opens_one(app, &above) && !i.opens(app, &above) {
-                        columns = columns.min(m::indent_columns(&above, o.tab_size));
-                    }
-                }
-            }
-            text.push_str(&m::indent_text(columns, &o));
-            // Blanks after the cursor would add to the indentation.
-            while matches!(rope.byte_at(range.end), Some(b' ' | b'\t')) {
-                range.end += 1;
-            }
-            if trim && blank && r.is_empty() {
-                range.start = start;
-            }
-        }
-        if changes.last().is_none_or(|c| c.0.end <= range.start) {
-            changes.push((range, text.into_bytes()));
-        }
-    }
-    let batch = app.edit(v, &changes);
-    if !batch.is_empty() {
-        app.select(v, batch.edits.iter().map(|e| Region::caret(e.new_end)).collect());
-    }
-}
-
-/// Moves a closing bracket or keyword back when it was just completed.
-pub fn after_insert(app: &mut App, v: ViewId, text: &str) {
-    let settings = &app.view(v).settings;
-    if text.len() > 4 || app.view(v).is_widget() || !settings.bool("smart_indent", true) {
-        return;
-    }
-    let s = app.view(v).selection.clone();
-    if s.len() > 100 {
-        return;
-    }
-    let o = app.view(v).options.clone();
-    let rope = app.rope(v);
-    let mut changes: Changes = Vec::new();
-    for r in s.iter().filter(|r| r.is_empty()) {
-        let start = rope.line_start(r.b);
-        if r.b - start > 1000 || r.b < start + text.len() {
-            continue;
-        }
-        let line = rope.text(start..rope.line_end(r.b).min(start + 2000));
-        let col = r.b - start;
-        let Some(old) = line.get(..col - text.len()).zip(line.get(col..)).map(|(a, b)| format!("{a}{b}"))
-        else {
-            continue;
-        };
-        let i = Indenter::at(app, v, start);
-        if !i.closes(app, &line) || i.closes(app, &old) {
-            continue;
-        }
-        let want = i.expected(app, &rope, start, o.tab_size);
-        let first = m::first_non_blank(&rope, start);
-        if want < m::indent_columns(&line, o.tab_size) && changes.last().is_none_or(|c| c.0.end < start) {
-            changes.push((start..first, m::indent_text(want, &o).into_bytes()));
-        }
-    }
-    if !changes.is_empty() {
-        app.edit(v, &changes);
-    }
 }
 
 pub fn shift(app: &mut App, v: ViewId, right: bool) {
@@ -222,41 +70,6 @@ pub fn shift(app: &mut App, v: ViewId, right: bool) {
             false => r.with_range(batch.map(r.begin(), false)..batch.map(r.end(), true)),
         }),
     );
-}
-
-/// Gives lines the indentation that fits those before. With `force`, carets
-/// get at least one level, so that Tab always does something.
-pub fn reindent(app: &mut App, v: ViewId, force: bool) {
-    let o = app.view(v).options.clone();
-    let mut rope = app.rope(v);
-    let s = app.view(v).selection.clone();
-    let least = if force && !s.has_text() { o.tab_size } else { 0 };
-    let count = selected_lines(&rope, &s).len();
-    for n in 0..count {
-        // Each line depends on the result for those before.
-        let Some(&start) = selected_lines(&rope, &app.view(v).selection.clone()).get(n) else { break };
-        let first = m::first_non_blank(&rope, start);
-        // Blank lines get their indentation only for a caret.
-        if first == rope.line_end(start) && s.has_text() {
-            continue;
-        }
-        if first == rope.line_end(start) && start == 0 && least == 0 {
-            continue;
-        }
-        let i = Indenter::at(app, v, start);
-        let columns = i.expected(app, &rope, start, o.tab_size).max(least);
-        // As deep as the line before means with the same characters.
-        let same = previous_line(&rope, start)
-            .map(|l| rope.text(l.start..m::first_non_blank(&rope, l.start)))
-            .filter(|t| m::indent_columns(t, o.tab_size) == columns);
-        let want = same.unwrap_or_else(|| m::indent_text(columns, &o)).into_bytes();
-        if want != rope.bytes(start..first) {
-            let before = app.view(v).selection.clone();
-            let batch = app.edit(v, &[(start..first, want)]);
-            app.set_selection(v, before.map(|r| batch.map_replaced(r)));
-            rope = app.rope(v);
-        }
-    }
 }
 
 pub fn toggle_comment(app: &mut App, v: ViewId, block: bool) {

@@ -115,6 +115,8 @@ pub struct View {
     /// Selections to go back to with soft undo.
     pub soft_undo: Vec<Selection>,
     pub soft_redo: Vec<Selection>,
+    /// Starts of the lines with a caret that were indented by themselves.
+    pub made_lines: Vec<usize>,
     /// Names the input or output this view belongs to, such as `find`.
     pub element: Option<String>,
     /// Is the syntax prose, which wraps by default?
@@ -160,6 +162,7 @@ impl View {
             field: 0,
             soft_undo: vec![],
             soft_redo: vec![],
+            made_lines: Vec::new(),
             element: None,
             prose: false,
             page: None,
@@ -608,6 +611,12 @@ impl View {
     }
 
     /// Follows edits of the buffer.
+    /// A line that no caret is on any more counts as one that someone wrote.
+    pub fn leave_made_lines(&mut self, rope: &Rope) {
+        let s = &self.selection;
+        self.made_lines.retain(|l| s.iter().any(|r| r.b >= *l && r.b <= rope.line_end(*l)));
+    }
+
     pub fn edited(&mut self, rope: &Rope, batch: &Batch, own: bool) {
         let top = (!own).then(|| self.top_line_after(batch));
         self.layouts.borrow_mut().clear();
@@ -618,6 +627,9 @@ impl View {
             for r in &mut set.regions {
                 *r = batch.map_region(r);
             }
+        }
+        for line in &mut self.made_lines {
+            *line = batch.map(*line, false);
         }
         for r in self.fields.iter_mut().flatten() {
             // Text typed into a field makes it grow.

@@ -603,8 +603,12 @@ impl Buffer {
             return self.highlighter.root_scope();
         };
         let line = &spans[i];
-        let found = line.iter().find(|s| s.end as usize > col).or(line.last());
-        found.map_or_else(|| self.highlighter.root_scope(), |s| s.scopes)
+        match line.iter().find(|s| s.end as usize > col).or(line.last()) {
+            Some(s) => s.scopes,
+            // An empty last line goes on with what is before it.
+            None if at > 0 && at == self.rope.len() => self.scope_at(at - 1),
+            None => self.highlighter.root_scope(),
+        }
     }
 
     /// Runs of equal scopes in a range, as end positions with their scopes.

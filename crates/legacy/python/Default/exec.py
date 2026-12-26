@@ -127,7 +127,9 @@ class ExecCommand(sublime_plugin.WindowCommand, ProcessListener):
             self.window.run_command("show_panel", {"panel": "output.exec"})
         all_env = dict((view and view.settings().get("build_env")) or {}, **(env or {}))
         command = shell_cmd or (cmd if isinstance(cmd, str) else " ".join(cmd or ()))
-        self.debug_text = "[%s: %s]\n[dir: %s]" % ("shell_cmd" if shell_cmd else "cmd", command, working_dir)
+        path = os.path.expandvars(all_env.get("PATH") or os.environ.get("PATH", ""))
+        kind = "shell_cmd" if shell_cmd else "cmd"
+        self.debug_text = "[%s: %s]\n[dir: %s]\n[path: %s]" % (kind, command, working_dir or os.getcwd(), path)
         try:
             if working_dir:
                 os.chdir(working_dir)
@@ -161,10 +163,11 @@ class ExecCommand(sublime_plugin.WindowCommand, ProcessListener):
         if proc != self.proc or self.quiet:
             return
         code, seconds = proc.exit_code(), time.time() - proc.start_time
+        took = "%.1fs" % seconds if seconds >= 1 else "%.0fms" % (seconds * 1000)
         if code:
-            self.write("[Finished in %.1fs with exit code %d]\n%s" % (seconds, code, self.debug_text))
+            self.write("[Finished in %s with exit code %d]\n%s" % (took, code, self.debug_text))
         else:
-            self.write("[Finished in %.1fs]" % seconds)
+            self.write("[Finished in %s]" % took)
 
     def update_annotations(self):
         pass

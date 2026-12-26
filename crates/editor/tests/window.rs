@@ -312,22 +312,47 @@ fn sessions_come_back() {
     assert_eq!(other.window(other.windows[0].id).unwrap().active_view(), Some(tabs[1]));
 }
 
+#[test]
+fn settings_open_in_one_window() {
+    let mut t = Test::new("settings-window");
+    let args = r#"{"base_file": "${packages}/Default/Preferences.sublime-settings"}"#;
+    t.run("edit_settings", args);
+    assert_eq!(t.app.windows.len(), 2);
+    let user = t.app.window(t.app.windows[1].id).unwrap().active_view();
+    t.app.active_window = Some(t.w);
+    t.run("edit_settings", args);
+    assert_eq!(t.app.windows.len(), 2);
+    let last = t.app.effects.last();
+    assert!(matches!(last, Some(remex_editor::app::Effect::BringToFront(w)) if *w == t.app.windows[1].id));
+    assert_eq!(t.app.window(t.app.windows[1].id).unwrap().active_view(), user);
+    t.run("edit_settings", r#"{"base_file": "${packages}/Default/Other.sublime-settings"}"#);
+    assert_eq!(t.app.windows.len(), 3);
+}
+
 #[cfg(unix)]
 #[test]
 fn builds_show_results() {
     let mut t = Test::new("build");
     let path = t.file("a.txt", "one\ntwo\n");
     t.app.open_file(t.w, &path, OpenFlags::default());
-    let args = r#"{"shell_cmd": "echo \"$FILE:2:2: bad\"; exit 3", "env": {"FILE": "a.txt"},
+    let args = r#"{"shell_cmd": "echo \"$FILE:2:2: bad\"; echo \"$FILE:1:3: bad\"; exit 3", "env": {"FILE": "a.txt"},
         "file_regex": "^(.*?):(\\d+):(\\d+): (.*)", "working_dir": "DIR"}"#;
     let args = args.replace("DIR", t.home.to_str().unwrap());
     t.run("exec", &args);
     let w = t.w;
     let panel = |a: &mut remex_editor::App| a.widget_text(w, "output.exec");
     assert!(t.until(|a| panel(a).contains("Finished")), "{}", panel(&mut t.app));
-    assert!(panel(&mut t.app).contains("exit code 3"));
-    t.keys("f4");
-    t.expect("one\nt|wo\n");
+    let end = panel(&mut t.app);
+    for part in ["exit code 3]\n[shell_cmd: echo", "\n[dir: ", "\n[path: /"] {
+        assert!(end.contains(part), "{end}");
+    }
+    // The caret of the output is at its end, or at the start as for plugins.
+    let view = t.app.window(w).unwrap().results_view.unwrap();
+    t.app.select(view, vec![Region::caret(0)]);
+    for place in ["one\nt|wo\n", "on|e\ntwo\n", "one\nt|wo\n"] {
+        t.keys("f4");
+        t.expect(place);
+    }
 }
 
 #[test]

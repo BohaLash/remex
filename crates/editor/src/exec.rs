@@ -277,15 +277,13 @@ pub fn exec(app: &mut App, w: WindowId, args: &Value) {
         let old = environment::var(k);
         command.env(k, text.replace(&format!("${k}"), &old));
     }
+    let about = describe(&command, shell.as_deref(), &words);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = match command.spawn() {
         Ok(c) => c,
-        Err(e) => {
-            let what = shell.unwrap_or_else(|| words.join(" "));
-            return print(app, v, &format!("{e}\n[cmd: {what}]\n[Finished]"));
-        }
+        Err(e) => return print(app, v, &format!("{e}\n{about}\n[Finished]")),
     };
     let pid = child.id() as i32;
     app.build.running.push((w, pid));
@@ -328,7 +326,10 @@ pub fn exec(app: &mut App, w: WindowId, args: &Value) {
             }
         });
         let status = child.wait();
-        let time = begin.elapsed().as_secs_f32();
+        let time = match begin.elapsed() {
+            t if t.as_secs() < 1 => format!("{}ms", t.as_millis()),
+            t => format!("{:.1}s", t.as_secs_f32()),
+        };
         handle.post(move |app| {
             app.build.running.retain(|r| r.1 != pid);
             if app.build.generation != generation || !app.views.contains_key(&v) {
@@ -337,8 +338,8 @@ pub fn exec(app: &mut App, w: WindowId, args: &Value) {
             let ok = status.as_ref().is_ok_and(|s| s.success());
             let code = status.ok().and_then(|s| s.code());
             let end = match code {
-                Some(0) => format!("[Finished in {time:.1}s]"),
-                Some(c) => format!("[Finished in {time:.1}s with exit code {c}]"),
+                Some(0) => format!("[Finished in {time}]"),
+                Some(c) => format!("[Finished in {time} with exit code {c}]\n{about}"),
                 None => "[Cancelled]".into(),
             };
             if !quiet {
@@ -357,6 +358,16 @@ pub fn exec(app: &mut App, w: WindowId, args: &Value) {
             );
         });
     });
+}
+
+/// What ran, where, and where it looks for programs. Shown when it fails.
+fn describe(command: &Command, shell: Option<&str>, words: &[String]) -> String {
+    let what = shell.map_or_else(|| format!("[cmd: {words:?}]"), |s| format!("[shell_cmd: {s}]"));
+    let dir = command.get_current_dir().map(Path::to_owned).or_else(|| std::env::current_dir().ok());
+    let dir = dir.unwrap_or_default();
+    let own = command.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v);
+    let path = own.map_or_else(|| environment::var("PATH"), |p| p.to_string_lossy().into_owned());
+    format!("{what}\n[dir: {}]\n[path: {path}]", dir.display())
 }
 
 fn print(app: &mut App, v: ViewId, text: &str) {
@@ -399,7 +410,8 @@ pub fn results(app: &App, v: ViewId) -> Vec<BuildResult> {
     let (mut scratch, mut caps) = (Scratch::default(), Captures::default());
     let (mut out, mut at, mut file) = (Vec::new(), 0, None::<PathBuf>);
     for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches('\n');
+        // The command of a failed build may contain what looks like a place.
+        let body = if line.starts_with("[shell_cmd: ") { "" } else { line.trim_end_matches('\n') };
         let mut group = |re: &Option<Regex>| -> Option<Vec<Option<String>>> {
             let re = re.as_ref()?;
             re.find_at(body.as_bytes(), 0, &mut scratch, &mut caps)
@@ -444,12 +456,13 @@ pub fn go_result(app: &mut App, w: WindowId, forward: bool) {
         return app.status(Some(w), "No results");
     }
     let at = app.view(v).selection.first();
-    let now = results.iter().position(|r| r.at.begin() <= at.b && at.b <= r.at.end());
+    // Only one that was gone to is selected.
+    let now = results.iter().position(|r| (r.at.begin(), r.at.end()) == (at.begin(), at.end()));
     let next = match (now, forward) {
         // A caret at the end of the output is not at a result.
         (Some(i), true) => (i + 1) % results.len(),
         (Some(i), false) => (i + results.len() - 1) % results.len(),
-        (None, true) => results.iter().position(|r| r.at.begin() > at.b).unwrap_or(0),
+        (None, true) => results.iter().position(|r| r.at.begin() >= at.b).unwrap_or(0),
         (None, false) => results.iter().rposition(|r| r.at.end() < at.b).unwrap_or(results.len() - 1),
     };
     go_to(app, w, v, &results[next]);

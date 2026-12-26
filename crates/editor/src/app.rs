@@ -756,11 +756,14 @@ impl App {
     }
 
     /// Makes whatever `f` does to the text one undo step, and tells everyone
-    /// about the changes. Nothing happened if `f` returns `false`.
+    /// about the changes. Nothing happened if `f` returns `false`. Plugins hear
+    /// once of a command and those that it runs, and as in Sublime Text not at
+    /// all of a selection that one of them sets outside a command.
     pub fn step(&mut self, view: ViewId, name: &str, args: &Value, f: impl FnOnce(&mut App) -> bool) -> bool {
         let v = self.view(view);
         let before = v.selection.clone();
         let (count, buffer) = (self.buffer(view).change_count, v.buffer);
+        let inner = self.buffer(view).is_in_step();
         self.buffer_mut(view).begin(name, args, &before);
         let done = f(self);
         let Some(v) = self.views.get(&view) else {
@@ -777,9 +780,12 @@ impl App {
         let modified = self.buffer(view).change_count != count;
         if modified {
             self.modified(view);
+            if !inner {
+                self.emit(Event::Modified(view));
+            }
         }
         let moved = after != before;
-        if moved {
+        if moved && (modified || !name.is_empty()) {
             if !name.starts_with("soft_") {
                 let v = self.view_mut(view);
                 v.soft_undo.push(before);
@@ -788,7 +794,9 @@ impl App {
                     v.soft_undo.remove(0);
                 }
             }
-            self.emit(Event::SelectionModified(view));
+            if !inner {
+                self.emit(Event::SelectionModified(view));
+            }
         }
         if modified || moved {
             crate::complete::after_command(self, view, name, modified);
@@ -810,7 +818,6 @@ impl App {
         if let Some(w) = self.windows.iter_mut().find(blank).map(|w| w.id) {
             self.add_tab(w, view, Default::default());
         }
-        self.emit(Event::Modified(view));
     }
 
     /// Checks one condition of a key binding.

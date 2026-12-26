@@ -100,6 +100,8 @@ pub struct Host {
     ready: Cell<bool>,
     /// A plugin is changing a setting.
     sets: Cell<bool>,
+    /// The call of a plugin that runs, or 0.
+    calls: Cell<i64>,
     /// Results of requests that ended while another one was waited for.
     done: RefCell<HashMap<i64, Value>>,
     next: Cell<i64>,
@@ -219,6 +221,7 @@ pub fn install(app: &mut App) -> Rc<Host> {
         loaded: RefCell::default(),
         ready: Cell::new(false),
         sets: Cell::new(false),
+        calls: Cell::new(0),
         done: RefCell::default(),
         next: Cell::new(0),
         dialogs: Cell::new(0),
@@ -430,9 +433,15 @@ impl Host {
         p.as_mut().is_some_and(|p| p.input.write_all(line.as_bytes()).is_ok())
     }
 
-    /// Tells something without waiting for an answer.
+    /// Tells something without waiting for an answer. What a plugin caused
+    /// itself it hears before its call returns.
     fn note(&self, what: &[Value]) {
-        self.send(std::iter::once("n".into()).chain(what.iter().cloned()).collect());
+        let mut message = match self.calls.get() {
+            0 => vec!["n".into()],
+            call => vec!["s".into(), call.into()],
+        };
+        message.extend_from_slice(what);
+        self.send(message);
     }
 
     /// Asks for something and does what the plugin wants until it is done.
@@ -442,7 +451,9 @@ impl Host {
         if self.dialogs.get() > 0 || self.busy.borrow().is_some() {
             // Python will do this later. An answer would be of no use then.
             if matches!(kind, "run" | "callback" | "event") {
+                let call = self.calls.replace(0);
                 self.note(what);
+                self.calls.set(call);
             }
             return None;
         }
@@ -522,7 +533,10 @@ impl Host {
                     self.send(vec!["r".into(), id.into(), path.display().to_string().into()]);
                     return;
                 }
-                let reply = match self.api(app, name, args) {
+                let outer = self.calls.replace(id);
+                let result = self.api(app, name, args);
+                self.calls.set(outer);
+                let reply = match result {
                     Ok(v) => vec!["r".into(), id.into(), v],
                     Err(e) => vec!["e".into(), id.into(), e.into()],
                 };

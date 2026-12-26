@@ -7,6 +7,7 @@ The editor starts this program and talks to it with one JSON list per line:
     ["e", id, text]      a call failed      ["d", id, value]       a request is done
     ["q", id, what, …]   a request          ["x", what, …]         a note
     ["n", what, …]       a note
+    ["s", id, what, …]   a note about what that call caused
 """
 
 import heapq
@@ -100,16 +101,22 @@ def call(name, *args):
         event = waiting[me] = threading.Event()
     send(["c", me, name, args])
     if on_main:
-        # The editor may ask for something else before it answers. All that it
-        # does not wait for has to come after what runs now.
-        held = []
+        # The editor may ask for something else before it answers. What the call
+        # caused is told before it returns, and all else that the editor does
+        # not wait for has to come after what runs now.
+        held, caused = [], []
         while me not in replies:
             m = main_loop.get(timers=False)
-            if callable(m) or m[0] == "n":
+            if not callable(m) and m[0] == "s" and m[1] == me:
+                caused.append(m)
+            elif callable(m) or m[0] in "ns":
                 held.append(m)
             else:
+                if m[0] == "q":
+                    tell(caused)
                 serve(m)
         main_loop.put_back(held)
+        tell(caused)
     else:
         event.wait()
         del waiting[me]
@@ -118,6 +125,11 @@ def call(name, *args):
         wrong_type = " must be " in value or value.endswith(" is missing")
         raise (TypeError if wrong_type else ValueError)(value)
     return value
+
+
+def tell(notes):
+    while notes:
+        serve(notes.pop(0))
 
 
 def read_messages():
@@ -146,7 +158,9 @@ def serve(m):
     if m[0] in "re":
         replies[m[1]] = (m[0] == "r", m[2])
         return
-    if m[0] == "q":
+    if m[0] == "s":
+        guarded(requests[m[2]], *m[3:])
+    elif m[0] == "q":
         value = guarded(requests[m[2]], *m[3:])
         send(["d", m[1], value])
     else:

@@ -123,7 +123,7 @@ class BareFinder(importlib.abc.MetaPathFinder):
             inside = os.path.basename(root) + file[end + len(remex_host.SUFFIX) :]
         else:
             return None
-        if remex_convert.will_change(file, name):
+        if remex_convert.will_change(file, name) or is_recent(inside.split(os.sep)[0]):
             return None
         parts = [p.replace(".", remex_host.DOT) for p in inside.split(os.sep)[:-1]]
         plugins = sys.modules["sublime_plugin"].modules
@@ -144,6 +144,16 @@ class BareFinder(importlib.abc.MetaPathFinder):
             for known in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
                 del sys.modules[known]
         cls.found.clear()
+
+
+@functools.lru_cache(None)
+def is_recent(package):
+    """Those for Sublime Text 4 say which Python they want."""
+    file = ".python-version"
+    if os.path.exists(os.path.join(remex_host.folders, package, file)):
+        return True
+    archive = os.path.join(remex_host.archives, package + remex_host.SUFFIX)
+    return os.path.isfile(archive) and file in remex_host.ArchiveFinder(archive).files()[1]
 
 
 class PartFinder(importlib.abc.MetaPathFinder):

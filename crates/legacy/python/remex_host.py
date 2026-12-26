@@ -83,7 +83,8 @@ def send(message):
 
 def plain(x):
     """Gives JSON what it cannot write itself."""
-    if hasattr(x, "to_json"):
+    # Of the class, as stand-ins in tests seem to have everything.
+    if hasattr(type(x), "to_json"):
         return x.to_json()
     if isinstance(x, (set, frozenset, tuple)) or hasattr(x, "__iter__"):
         return list(x)

@@ -261,13 +261,29 @@ fn follow(app: App, w: WindowId, home: &Path, steps: &str) {
             }),
             "keys" => t.keys(s(1)),
             "run" => drop(t.app.run(s(1), &step.items().get(2).cloned().unwrap_or_default())),
-            "wait" => settle(&mut t.app, Duration::from_millis(step.items()[1].as_i64().unwrap() as u64)),
+            "wait" => {
+                let end = Instant::now() + Duration::from_millis(step.items()[1].as_i64().unwrap() as u64);
+                while Instant::now() < end {
+                    settle(&mut t.app, Duration::from_millis(50));
+                    agree(&mut t.app);
+                }
+            }
             "show" => show(&mut t),
             other => panic!("unknown step {other}"),
         }
         settle(&mut t.app, Duration::from_millis(150));
     }
     std::process::exit(0);
+}
+
+/// Presses the first button of messages.
+fn agree(app: &mut App) {
+    for e in std::mem::take(&mut app.effects) {
+        match e {
+            Effect::Ask(_, _, done) => done(app, 0),
+            e => app.effects.push(e),
+        }
+    }
 }
 
 fn show(t: &mut common::Test) {

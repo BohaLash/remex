@@ -6,10 +6,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
-    NSPasteboard, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSResponder,
-    NSServicesMenuRequestor, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsRedrawPolicy, NSWindow,
+    NSCursor, NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingItem,
+    NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardType,
+    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSResponder, NSServicesMenuRequestor, NSTextInputClient,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSWindow, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -37,6 +37,10 @@ pub struct Ivars {
     swallow_key: Cell<bool>,
     /// The next shortcut was offered to the key map before the menus.
     tried: Cell<bool>,
+    /// The icon of this file was pressed here, and may be dragged away.
+    pressed_file: RefCell<Option<(PathBuf, (f32, f32))>>,
+    /// The file that is dragged: where it was, and what finds it when moved.
+    dragged_file: RefCell<Option<(PathBuf, Option<Retained<NSURL>>)>>,
 }
 
 define_class!(
@@ -151,7 +155,7 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, e: &NSEvent) {
-            if !crate::tabs::dragged(e) {
+            if !self.drag_file(e) && !crate::tabs::dragged(e) {
                 self.moved(e);
             }
         }
@@ -168,6 +172,7 @@ define_class!(
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
+            self.ivars().pressed_file.take();
             if !crate::tabs::released(e) {
                 self.release(e);
             }
@@ -417,8 +422,11 @@ define_class!(
 
     unsafe impl NSDraggingDestination for RemexView {
         #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            NSDragOperation::Copy
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            // The file of this window is here already.
+            let own =
+                info.draggingSource().is_some_and(|s| std::ptr::eq(&raw const *s, (&raw const *self).cast()));
+            if own { NSDragOperation::None } else { NSDragOperation::Copy }
         }
 
         #[unsafe(method(performDragOperation:))]
@@ -439,7 +447,47 @@ define_class!(
             true
         }
     }
+
+    unsafe impl NSDraggingSource for RemexView {
+        /// Others get a copy. Only with the command key they may take the file.
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn drag_operations(&self, _s: &NSDraggingSession, _c: NSDraggingContext) -> NSDragOperation {
+            match NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command) {
+                true => NSDragOperation::Move | NSDragOperation::Generic,
+                false => NSDragOperation::Copy,
+            }
+        }
+
+        #[unsafe(method(ignoreModifierKeysForDraggingSession:))]
+        fn ignores_modifiers(&self, _s: &NSDraggingSession) -> bool {
+            true
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn drag_ended(&self, _s: &NSDraggingSession, _at: NSPoint, done: NSDragOperation) {
+            let Some((old, Some(url))) = self.ivars().dragged_file.take() else { return };
+            if done.intersects(NSDragOperation::Move | NSDragOperation::Generic) {
+                shell::later(move |s| follow(&mut s.app, old, url, 10));
+            }
+        }
+    }
 );
+
+/// The path of a file that is known by its number.
+fn place_of(url: &NSURL) -> Option<PathBuf> {
+    url.filePathURL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+}
+
+/// Finds out where a dragged file is now, which may take the other app a while.
+fn follow(app: &mut App, old: PathBuf, url: Retained<NSURL>, tries: usize) {
+    match place_of(&url).filter(|n| *n != old && !old.exists() && n.exists()) {
+        Some(new) => app.follow_file(&old, &new),
+        None if tries > 0 => {
+            app.after(std::time::Duration::from_millis(300), move |app| follow(app, old, url, tries - 1));
+        }
+        None => {}
+    }
+}
 
 /// Input methods pass plain strings or ones with attributes.
 fn plain(text: &AnyObject) -> String {
@@ -473,6 +521,8 @@ impl RemexView {
             offered: RefCell::default(),
             swallow_key: Cell::new(false),
             tried: Cell::new(false),
+            pressed_file: RefCell::default(),
+            dragged_file: RefCell::default(),
         };
         let this = RemexView::alloc(mtm).set_ivars(ivars);
         let this: Retained<RemexView> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -571,6 +621,8 @@ impl RemexView {
         let held = keys::modifiers(e.modifierFlags());
         let (mut title, mut plain) = (false, false);
         self.ui(|app, ui| {
+            let file = ui.file_at(at).filter(|_| button == Button::Left);
+            self.ivars().pressed_file.replace(file.map(|f| (f, at)));
             (title, plain) = (ui.is_title_bar(at), ui.is_plain_title_bar(at));
             ui.mouse_down(app, at, button, clicks, held);
         });
@@ -584,6 +636,35 @@ impl RemexView {
             2 if plain => shell::title_bar_clicked_twice(&w),
             _ => {}
         }
+    }
+
+    /// Hands the file to the system once its icon was pulled a little. Tells
+    /// whether the mouse belongs to the icon.
+    fn drag_file(&self, e: &NSEvent) -> bool {
+        let Some((file, from)) = self.ivars().pressed_file.borrow().clone() else { return false };
+        let at = self.at(e);
+        if (at.0 - from.0).hypot(at.1 - from.1) < 3.0 {
+            return true;
+        }
+        self.ivars().pressed_file.take();
+        // The system keeps the end of the drag for itself.
+        self.ui(|app, ui| ui.mouse_up(app, from, false));
+        let path = NSString::from_str(&file.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&path);
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&path);
+        let place = NSRect::new(
+            NSPoint::new(f64::from(at.0) - 16.0, f64::from(at.1) - 16.0),
+            NSSize::new(32.0, 32.0),
+        );
+        let item = NSDraggingItem::initWithPasteboardWriter(
+            NSDraggingItem::alloc(),
+            ProtocolObject::from_ref(&*url),
+        );
+        unsafe { item.setDraggingFrame_contents(place, Some(&icon)) };
+        self.ivars().dragged_file.replace(Some((file, url.fileReferenceURL())));
+        let items = NSArray::from_retained_slice(&[item]);
+        self.beginDraggingSessionWithItems_event_source(&items, e, ProtocolObject::from_ref(self));
+        true
     }
 
     fn moved(&self, e: &NSEvent) {
@@ -677,5 +758,24 @@ fn other_button(e: &NSEvent) -> Button {
         3 => Button::Back,
         4 => Button::Forward,
         _ => Button::Middle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moved_files_are_found() {
+        let dir = std::env::temp_dir().join(format!("remex-moved-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        let (old, new) = (dir.join("a b.txt"), dir.join("to/c.txt"));
+        std::fs::write(&old, "text").unwrap();
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&old.to_string_lossy()));
+        let url = url.fileReferenceURL().unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let found = place_of(&url).unwrap();
+        assert_eq!(found.canonicalize().unwrap(), new.canonicalize().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

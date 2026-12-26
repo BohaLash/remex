@@ -1,6 +1,6 @@
 //! Renders a window into a PNG without showing it, to check how things look:
 //!
-//! `shot OUT.png [size=1200x800] [scale=2] [set=KEY:JSON]... [PATH]...
+//! `shot OUT.png [size=1200x800] [scale=2] [title=32x81] [set=KEY:JSON]... [PATH]...
 //!  [run=COMMAND:ARGS]... [type=TEXT]... [click=X,Y] [hover=X,Y]`
 
 #[cfg(target_os = "macos")]
@@ -91,6 +91,8 @@ mod mac {
         let w = app.new_window();
         let mut ui = Ui::new(w);
         (ui.size, ui.scale) = (size, scale);
+        // The height of the title bar, and where the buttons in it end.
+        ui.title_bar = get("title").first().map_or((0.0, 0.0), |s| pair(s, 'x'));
         let settle = |app: &mut App, ui: &mut Ui| {
             for _ in 0..12 {
                 app.wait(Duration::from_millis(15));

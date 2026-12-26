@@ -616,7 +616,7 @@ fn tabs_share_the_title_bar() {
     s.t.settle();
     // The tab is next to the buttons, and the text below follows at once.
     let (x, y) = s.find("tab.txt");
-    assert!((80.0..110.0).contains(&x) && y < 28.0);
+    assert!((104.0..134.0).contains(&x) && y < 28.0);
     assert!(s.find("text").1 < 28.0 + 25.0);
     assert!(!s.ui.is_title_bar((x, y)) && s.ui.is_title_bar((900.0, y)) && !s.ui.is_title_bar((900.0, 40.0)));
     // The side bar starts below the buttons, and tabs need no gap then.
@@ -626,6 +626,48 @@ fn tabs_share_the_title_bar() {
     assert!(s.ui.is_plain_title_bar((120.0, 10.0)));
     s.t.app.window_mut(s.t.w).unwrap().tabs_visible = false;
     assert!(s.find("text").1 > 28.0 && s.ui.is_plain_title_bar((900.0, 10.0)));
+}
+
+/// The icon of the file is between the buttons of the window and the tabs.
+#[test]
+fn the_file_has_an_icon_to_drag() {
+    let mut s = Screen::new("ui-file-icon");
+    s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = false;
+    s.ui.title_bar = (28.0, 80.0);
+    let icon = (85.0, 14.0);
+    // Without a file the window can be moved from there.
+    s.t.open("", "text");
+    s.draw();
+    assert!(s.ui.file_at(icon).is_none() && s.ui.is_title_bar(icon));
+    let start = s.ui.first_tab();
+    let file = s.t.file("one.txt", "text");
+    s.t.app.open_file(s.t.w, &file, Default::default());
+    s.t.settle();
+    s.draw();
+    assert_eq!(s.ui.file_at(icon), Some(file.clone()));
+    assert!(!s.ui.is_title_bar(icon));
+    // The gap after it moves the window, and tabs do not jump.
+    assert!(s.ui.is_title_bar((95.0, 14.0)) && s.ui.is_title_bar((103.0, 14.0)) && s.ui.first_tab() == start);
+    // It is in the same place above the side bar.
+    s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = true;
+    s.draw();
+    assert_eq!(s.ui.file_at(icon), Some(file.clone()));
+    // Tabs follow a file that was moved.
+    let new = file.with_file_name("two.txt");
+    std::fs::rename(&file, &new).unwrap();
+    s.t.app.follow_file(&file, &new);
+    s.draw();
+    assert_eq!(s.ui.file_at(icon), Some(new));
+    // In full screen there is no title bar.
+    s.ui.title_bar = (0.0, 0.0);
+    s.draw();
+    assert!(s.ui.file_at(icon).is_none());
+    s.ui.title_bar = (28.0, 80.0);
+    s.t.file("Packages/User/Preferences.sublime-settings", "{\"show_file_icon\": false}");
+    s.t.app.reload_packages();
+    s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = false;
+    s.draw();
+    assert!(s.ui.file_at(icon).is_none() && s.ui.first_tab() < start);
 }
 
 /// Runs every key binding and every command of the palette, and draws after

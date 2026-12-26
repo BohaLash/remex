@@ -499,6 +499,26 @@ pub fn file(p: &mut Painter, r: Rect, c: Color) {
     p.outline(r, c, 1.5, 1.0);
 }
 
+/// A page with a folded corner.
+pub fn page(p: &mut Painter, r: Rect, c: Color) {
+    let r = p.snap(r.center(10.0, 13.0)).inset([0.5; 4]);
+    let (left, right, top, bottom, fold) = (r.x, r.right(), r.y, r.bottom(), 4.0);
+    let line = [
+        (right - fold, top + fold),
+        (right - fold, top),
+        (left, top),
+        (left, bottom),
+        (right, bottom),
+        (right, top + fold),
+        (right - fold, top + fold),
+        (right - fold, top),
+        (right, top + fold),
+    ];
+    for l in line.windows(2) {
+        p.line(l[0], l[1], 1.0, c);
+    }
+}
+
 pub fn plus(p: &mut Painter, r: Rect, c: Color) {
     let r = r.center(9.0, 9.0);
     p.line((r.x, r.y + 4.5), (r.right(), r.y + 4.5), 1.25, c);

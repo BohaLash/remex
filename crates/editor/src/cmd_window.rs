@@ -255,12 +255,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
                     if let Err(e) = std::fs::rename(&old, &new) {
                         return app.status(Some(w), &format!("Unable to rename: {e}"));
                     }
-                    for b in app.buffers.values_mut() {
-                        if let Some(rest) = b.file.as_ref().and_then(|f| f.strip_prefix(&old).ok()) {
-                            b.file =
-                                Some(if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) });
-                        }
-                    }
+                    app.follow_file(&old, &new);
                     refresh(app, w);
                 }),
                 None,

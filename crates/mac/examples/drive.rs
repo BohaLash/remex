@@ -15,11 +15,11 @@ mod mac {
     use objc2::{MainThreadMarker, msg_send};
     use objc2_app_kit::{
         NSApplication, NSEvent, NSEventModifierFlags as Flags, NSEventType, NSPasteboard,
-        NSPasteboardTypeString,
+        NSPasteboardNameDrag, NSPasteboardTypeFileURL, NSPasteboardTypeString,
     };
     use objc2_core_graphics::{CGEvent, CGEventFlags};
     use objc2_foundation::{
-        NSArgumentDomain, NSArray, NSDictionary, NSPoint, NSString, NSUserDefaults, ns_string,
+        NSArgumentDomain, NSArray, NSDictionary, NSPoint, NSString, NSURL, NSUserDefaults, ns_string,
     };
     use remex_editor::app::Handle;
     use remex_editor::prefs::{Bundle, Paths};
@@ -107,6 +107,68 @@ mod mac {
                 if ok { String::new() } else { format!(": {shown:?} instead of {text:?}") }
             );
         }
+    }
+
+    /// Pulls the icon of the file, and looks what other apps would get.
+    fn drag_icon(d: &Driver) {
+        let file = std::env::temp_dir().join(format!("remex dräg-{}.txt", std::process::id()));
+        std::fs::write(&file, "text").unwrap();
+        let path = file.canonicalize().unwrap();
+        let open = path.clone();
+        d.act(move || {
+            NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag }).clearContents();
+            // The drag ends where the pointer really is. This window does not
+            // take its own file, and so no other app gets it.
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            let (w, at) = (app.keyWindow().unwrap(), NSEvent::mouseLocation());
+            let size = w.frame().size;
+            w.setFrameOrigin(NSPoint::new(at.x - size.width / 2.0, at.y - size.height / 2.0));
+        });
+        d.get(move |app| app.open_file(app.windows[0].id, &open, Default::default()));
+        std::thread::sleep(Duration::from_millis(500));
+        d.act(|| {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            let (r, at) = (app.keyWindow().unwrap().frame(), NSEvent::mouseLocation());
+            let inside = (r.origin.x..r.origin.x + r.size.width).contains(&at.x)
+                && (r.origin.y..r.origin.y + r.size.height).contains(&at.y);
+            assert!(inside, "the pointer has left the window");
+            mouse(NSEventType::LeftMouseUp, 100.0, 40.0);
+            mouse(NSEventType::LeftMouseDragged, 100.0, 40.0);
+            mouse(NSEventType::LeftMouseDown, 86.0, 14.0);
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let (tx, rx) = channel();
+        d.act(move || {
+            let board = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag });
+            let url = board.stringForType(unsafe { NSPasteboardTypeFileURL });
+            let url = url.and_then(|t| NSURL::URLWithString(&t)).and_then(|u| u.path());
+            tx.send(url.map(|p| p.to_string())).unwrap();
+        });
+        let got = rx.recv().unwrap();
+        let ok = got.as_ref().is_some_and(|g| Path::new(g).canonicalize().is_ok_and(|g| g == path));
+        println!("{} dragging the icon of the file: {got:?}", if ok { "ok  " } else { "FAIL" });
+        // The drag has taken the first release, and waits for one more.
+        d.act(|| mouse(NSEventType::LeftMouseUp, 100.0, 40.0));
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    fn mouse(kind: NSEventType, x: f64, y: f64) {
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let w = app.keyWindow().unwrap();
+        let height = w.contentView().unwrap().bounds().size.height;
+        let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            NSPoint::new(x, height - y),
+            Flags::empty(),
+            0.0,
+            w.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        );
+        app.postEvent_atStart(&e.unwrap(), true);
     }
 
     /// Sends control and globe with a key. The system only takes real events.
@@ -275,6 +337,7 @@ mod mac {
         d.act(|| key("w", "w", 13, Flags::Command | Flags::Shift));
         std::thread::sleep(Duration::from_millis(200));
         println!("{} close window", if d.get(|app| app.windows.len()) == 1 { "ok  " } else { "FAIL" });
+        drag_icon(d);
         // The editor asks before it closes unsaved text, or keeps it.
         d.act(|| key("q", "q", 12, Flags::Command));
         std::thread::sleep(Duration::from_millis(1500));

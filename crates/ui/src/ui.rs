@@ -40,6 +40,8 @@ pub enum Target {
     Tabs(usize),
     /// The top of the window where there are no tabs.
     TitleBar,
+    /// The icon of the file in the title bar, to drag it to other apps.
+    FileIcon(PathBuf),
     SideBar,
     SideRow(PathBuf, bool),
     SideScroll,
@@ -223,7 +225,7 @@ pub struct Ui {
     pub(crate) hits: Vec<(Rect, Target)>,
     pub(crate) mouse: Option<(f32, f32)>,
     /// The link under the mouse that has a title, and since when it is.
-    tip: Option<(std::rc::Rc<crate::html::Link>, Instant)>,
+    tip: Option<(String, Instant)>,
     drag: Option<Drag>,
     /// A button is held, with these keys.
     held: Option<(Button, u8)>,
@@ -327,6 +329,20 @@ impl Ui {
     /// Nothing but the title is at the top, without any tabs.
     pub fn is_plain_title_bar(&self, at: (f32, f32)) -> bool {
         self.is_title_bar(at) && matches!(self.target(at), Some((_, Target::TitleBar)))
+    }
+
+    /// Where tabs start that are next to the buttons of the window.
+    pub fn after_buttons(&self, app: &App) -> f32 {
+        let icon = if chrome::shows_file_icon(app) { chrome::FILE_ICON } else { 0.0 };
+        self.title_bar.1 + icon
+    }
+
+    /// The file whose icon is here.
+    pub fn file_at(&self, at: (f32, f32)) -> Option<PathBuf> {
+        match self.target(at) {
+            Some((_, Target::FileIcon(file))) => Some(file),
+            _ => None,
+        }
     }
 
     /// The color for the title bar of the window.
@@ -514,6 +530,9 @@ impl Ui {
             panel::draw(self, p, app, &mut r);
             self.content = r;
             chrome::groups(self, p, app, r);
+            if tabs {
+                chrome::own_file(self, p, app);
+            }
         });
         p.mouse = self.mouse.filter(|_| self.drag.is_none());
         overlay::draw(self, &mut p, app);
@@ -538,22 +557,23 @@ impl Ui {
     /// Shows the title of a link when the mouse stays on it.
     fn link_tip(&mut self, p: &mut Painter) {
         const DELAY: Duration = Duration::from_millis(500);
-        let link = match p.mouse.and_then(|m| self.target(m)) {
-            Some((area, Target::Link(_, l))) if !l.title.is_empty() => Some((area, l)),
+        let tip = match p.mouse.and_then(|m| self.target(m)) {
+            Some((area, Target::Link(_, l))) if !l.title.is_empty() => Some((area, l.title.clone())),
+            Some((area, Target::FileIcon(file))) => Some((area, file.display().to_string())),
             _ => None,
         };
-        let Some((area, link)) = link else {
+        let Some((area, text)) = tip else {
             self.tip = None;
             return;
         };
         let since = match &self.tip {
-            Some((l, since)) if *l == link => *since,
+            Some((t, since)) if *t == text => *since,
             _ => Instant::now(),
         };
-        self.tip = Some((link.clone(), since));
+        self.tip = Some((text.clone(), since));
         match DELAY.checked_sub(since.elapsed()).filter(|d| !d.is_zero()) {
             Some(rest) => self.wake = Some(self.wake.map_or(rest, |w| w.min(rest))),
-            None => overlay::tip(self, p, area, &link.title),
+            None => overlay::tip(self, p, area, &text),
         }
     }
 

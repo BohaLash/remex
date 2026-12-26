@@ -70,7 +70,8 @@ fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, sho
         let height = props.num("tab_height").unwrap_or(30.0) + props.margin("content_margin")[1].min(8.0);
         // At the top the tabs are in the title bar, however tall the theme
         // wants them, next to the buttons of the window.
-        let (title, buttons) = if top { ui.title_bar } else { (0.0, 0.0) };
+        let title = if top { ui.title_bar.0 } else { 0.0 };
+        let buttons = if title > 0.0 { ui.after_buttons(app) } else { 0.0 };
         let strip = r.cut_top(if title > 0.0 { title } else { height });
         tabs(ui, p, app, g, strip, is_active, (buttons - strip.x).max(0.0));
     }
@@ -105,6 +106,40 @@ fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, sho
                 app.prefs.scheme(&app.view(*v).settings).foreground().fade(0.15),
             );
         }
+    }
+}
+
+/// Room for the icon of the file, and for a gap of ten points after it to move
+/// the window by.
+pub const FILE_ICON: f32 = 24.0;
+
+pub fn shows_file_icon(app: &App) -> bool {
+    app.prefs.global().bool("show_file_icon", true)
+}
+
+/// The icon after the buttons of the window that can be dragged to other apps
+/// as the file. It is faint if there is no file yet, and paler than usual if the
+/// file on the disk is not what the tab shows.
+pub fn own_file(ui: &mut Ui, p: &mut Painter, app: &App) {
+    let (height, x) = ui.title_bar;
+    if height <= 0.0 || x + FILE_ICON > ui.size.0 || !shows_file_icon(app) {
+        return;
+    }
+    let view = app.window(ui.window).and_then(|w| w.active_view());
+    let buffer = view.map(|v| app.buffer(v));
+    let file = buffer.filter(|b| !b.missing).and_then(|b| b.file.clone());
+    let area = Rect::new(x - 4.0, 0.0, FILE_ICON - 6.0, height);
+    let back = ui.title_color();
+    let front = if back.brightness() < 0.5 { Color::WHITE } else { Color::BLACK };
+    let strength = match (&file, buffer) {
+        (None, _) => 0.15,
+        (_, Some(b)) if b.is_dirty() => 0.3,
+        _ if p.hovered(area) => 0.85,
+        _ => 0.55,
+    };
+    paint::page(p, area, front.fade(strength).over(back));
+    if let Some(file) = file {
+        ui.hit(area, Target::FileIcon(file));
     }
 }
 

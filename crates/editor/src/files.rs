@@ -687,6 +687,18 @@ impl App {
         self.save_then(view, Box::new(next));
     }
 
+    /// A file or folder is somewhere else now, and so are those that are open.
+    pub fn follow_file(&mut self, old: &Path, new: &Path) {
+        for b in self.buffers.values_mut() {
+            if let Some(rest) = b.file.as_ref().and_then(|f| f.strip_prefix(old).ok()) {
+                let own = rest.as_os_str().is_empty();
+                b.file = Some(if own { new.to_owned() } else { new.join(rest) });
+                b.missing = false;
+            }
+        }
+        self.redraw = true;
+    }
+
     /// Looks whether the file was changed by another program.
     pub fn check_file(&mut self, view: ViewId) {
         self.check_git(view);

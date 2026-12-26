@@ -126,6 +126,9 @@
 	"select_previous_tab_on_close": true,
 	"show_tab_close_buttons": true,
 	"highlight_modified_tabs": false,
+	// The icon beside the buttons of the window. Drag it to other apps to copy
+	// the file there. Hold the command key as you begin to move the file.
+	"show_file_icon": true,
 	"bold_folder_labels": false,
 	"show_full_path": true,
 	"show_encoding": false,

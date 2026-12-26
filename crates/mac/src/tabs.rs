@@ -171,7 +171,7 @@ impl Shell {
             // A window with nothing else moves itself.
             None if alone && !full => from,
             None => {
-                first = if buttons > 0.0 { buttons } else { 80.0 };
+                first = if buttons > 0.0 { w.ui.after_buttons(&self.app) } else { 80.0 };
                 let (left, top) = (at.x - f64::from(first + grab.0), at.y + f64::from(grab.1));
                 let size = if full { (1000.0, 700.0) } else { (frame.size.width, frame.size.height) };
                 self.app.move_tab_to_new_window(view, Some([left, top - size.1, size.0, size.1]))

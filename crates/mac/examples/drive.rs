@@ -134,7 +134,7 @@ mod mac {
             assert!(inside, "the pointer has left the window");
             mouse(NSEventType::LeftMouseUp, 100.0, 40.0);
             mouse(NSEventType::LeftMouseDragged, 100.0, 40.0);
-            mouse(NSEventType::LeftMouseDown, 86.0, 14.0);
+            mouse(NSEventType::LeftMouseDown, 96.0, 14.0);
         });
         std::thread::sleep(Duration::from_millis(500));
         let (tx, rx) = channel();

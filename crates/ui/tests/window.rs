@@ -721,7 +721,7 @@ fn tabs_share_the_title_bar() {
     s.t.settle();
     // The tab is next to the buttons, and the text below follows at once.
     let (x, y) = s.find("tab.txt");
-    assert!((104.0..134.0).contains(&x) && y < 28.0);
+    assert!((114.0..144.0).contains(&x) && y < 28.0);
     assert!(s.find("text").1 < 28.0 + 25.0);
     assert!(!s.ui.is_title_bar((x, y)) && s.ui.is_title_bar((900.0, y)) && !s.ui.is_title_bar((900.0, 40.0)));
     // The side bar starts below the buttons, and tabs need no gap then.
@@ -739,7 +739,7 @@ fn the_file_has_an_icon_to_drag() {
     let mut s = Screen::new("ui-file-icon");
     s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = false;
     s.ui.title_bar = (28.0, 80.0);
-    let icon = (85.0, 14.0);
+    let icon = (95.0, 14.0);
     // Without a file the window can be moved from there.
     s.t.open("", "text");
     s.draw();
@@ -751,8 +751,9 @@ fn the_file_has_an_icon_to_drag() {
     s.draw();
     assert_eq!(s.ui.file_at(icon), Some(file.clone()));
     assert!(!s.ui.is_title_bar(icon));
-    // The gap after it moves the window, and tabs do not jump.
-    assert!(s.ui.is_title_bar((95.0, 14.0)) && s.ui.is_title_bar((103.0, 14.0)) && s.ui.first_tab() == start);
+    // The gaps beside it move the window, and tabs do not jump.
+    assert!([76.0, 85.0, 105.0, 113.0].iter().all(|x| s.ui.is_title_bar((*x, 14.0))));
+    assert!(s.ui.first_tab() == start);
     // It is in the same place above the side bar.
     s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = true;
     s.draw();

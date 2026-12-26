@@ -109,9 +109,9 @@ fn group(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, mut r: Rect, sho
     }
 }
 
-/// Room for the icon of the file, and for a gap of ten points after it to move
+/// Room for the icon of the file, with a gap of ten points on both sides to move
 /// the window by.
-pub const FILE_ICON: f32 = 24.0;
+pub const FILE_ICON: f32 = 34.0;
 
 pub fn shows_file_icon(app: &App) -> bool {
     app.prefs.global().bool("show_file_icon", true)
@@ -128,7 +128,7 @@ pub fn own_file(ui: &mut Ui, p: &mut Painter, app: &App) {
     let view = app.window(ui.window).and_then(|w| w.active_view());
     let buffer = view.map(|v| app.buffer(v));
     let file = buffer.filter(|b| !b.missing).and_then(|b| b.file.clone());
-    let area = Rect::new(x - 4.0, 0.0, FILE_ICON - 6.0, height);
+    let area = Rect::new(x + 6.0, 0.0, FILE_ICON - 16.0, height);
     let back = ui.title_color();
     let front = if back.brightness() < 0.5 { Color::WHITE } else { Color::BLACK };
     let strength = match (&file, buffer) {

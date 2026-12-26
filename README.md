@@ -3,7 +3,7 @@
 A small, fast, open-source text editor written in Rust. If Zed is VS Code
 reimagined, Remex is Sublime Text reimagined.
 
-![Remex with a file of its own source](assets/screenshot.png)
+![Remex with its own source: the side bar, tabs in the title bar and the minimap](assets/screenshot.png)
 
 > Status: early. It is made for macOS 11 and later, and was tested on macOS 26
 > with Apple silicon. Everything below the user interface is meant to be
@@ -20,6 +20,10 @@ reimagined, Remex is Sublime Text reimagined.
   Old ones are translated from Python 2 on the way: of 364 packages for Sublime
   Text 2 only, 92% load completely. See
   [Sublime Text packages](docs/sublime.md).
+- **Works with language servers** through the package
+  [LSP](https://github.com/sublimelsp/LSP), for completions, errors, definitions,
+  renaming and more. 22 packages for servers were tried, see
+  [Language servers](docs/sublime.md#language-servers).
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you
   see and change is in memory.
@@ -28,7 +32,7 @@ reimagined, Remex is Sublime Text reimagined.
 
 | | Remex | Sublime Text 4215 | Zed 1.33.0 |
 |---|--:|--:|--:|
-| Size of the app | **4.6 MB** | 140 MB | 191 MB |
+| Size of the app | **4.7 MB** | 146 MB | 201 MB |
 | Launch with a source file | **86 ms** | 285 ms | 250 ms |
 | Launch with a log of 200 MB | **95 ms** | 273 ms | 471 ms |
 | Launch with a log of 1 GB | **97 ms** | 290 ms | not measured |
@@ -77,9 +81,12 @@ settings; Zed ran without language servers and AI. How to read this:
   By then Remex has nothing to do and gives back what it needs only for drawing.
   While you type it takes about 20 MB more, and while you scroll about 35 MB,
   with short peaks of 50 MB: macOS keeps two or more pictures of a window then,
-  each of 13 MB in a window of this size. In one that fills the screen of the MacBook the 100
-  lines take 37 MB. A minimized window does not count its picture, which macOS
-  may take when it needs the memory. Support for Python plugins adds 16 MB, once
+  each of 13 MB in a window of this size. In one that fills the screen of the
+  MacBook the 100 lines take 37 MB. A minimized window does not count its picture, which macOS
+  may take when it needs the memory. The numbers depend on the state of the
+  system: measured again on December 26, the first five rows were 34 to 43 MB in
+  Remex, also in the version of the table, and 159 to 166 MB in Sublime Text, or
+  503 MB with the log. Support for Python plugins adds 16 MB, once
   there is such a plugin.
 - The times of keys are medians of 7 to 24 presses. Differences of a few
   milliseconds, as for Find, mean nothing. The minimap of Zed is off by default,

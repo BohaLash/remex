@@ -1,4 +1,4 @@
-//! Sublime's JSON dialect: comments and trailing commas are allowed.
+//! JSON as people write it in settings: comments and trailing commas are allowed.
 
 use crate::value::{Map, Value};
 use std::fmt::Write;
@@ -192,7 +192,7 @@ impl Parser<'_> {
                             }
                             char::from_u32(u).unwrap_or('\u{FFFD}')
                         }
-                        // Sublime keeps unknown escapes, e.g. unescaped regexes.
+                        // Unknown escapes are kept, e.g. unescaped regexes.
                         _ => {
                             out.push(b'\\');
                             self.pos -= 1;

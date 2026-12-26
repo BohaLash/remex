@@ -358,7 +358,7 @@ const BLOCKS: &[&str] = &[
     "hr",
 ];
 
-/// How elements look without any style. Browsers and Sublime Text do the same.
+/// How elements look without any style, the same as in browsers.
 pub fn defaults(l: &mut Look, s: &mut Sides, name: &str) {
     match name {
         "b" | "strong" => l.bold = true,

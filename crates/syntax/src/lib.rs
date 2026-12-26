@@ -1,4 +1,4 @@
-//! Syntax highlighting with Sublime Text grammars.
+//! Syntax highlighting with `.sublime-syntax` and `.tmLanguage` grammars.
 //!
 //! [`SyntaxSet`] indexes the available syntaxes and compiles their contexts on
 //! demand. [`Parser`] turns lines into [`Span`]s of interned scope stacks,

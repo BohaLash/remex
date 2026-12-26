@@ -153,7 +153,7 @@ fn welcome(p: &mut Painter, app: &App, r: Rect) {
     };
     let lines = [
         (28.0, true, 0.75, 44.0, "Remex".to_owned()),
-        (13.0, false, 0.6, 22.0, "A small, fast text editor in the spirit of Sublime Text.".to_owned()),
+        (13.0, false, 0.6, 22.0, "A small, fast text editor.".to_owned()),
         (13.0, false, 0.0, 20.0, String::new()),
         (13.0, false, 0.45, 22.0, format!("Create a new file{}", with("new_file"))),
         (13.0, false, 0.45, 22.0, format!("Open an existing one{}, or drag and drop it here", with(open))),

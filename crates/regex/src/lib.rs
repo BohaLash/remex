@@ -1,5 +1,5 @@
 //! A compact regular expression engine for the Oniguruma dialect used by
-//! Sublime Text syntax definitions, key bindings and the find panel.
+//! syntax definitions, key bindings and the find panel.
 //!
 //! It is a backtracking matcher, because grammars rely on lookaround, atomic
 //! groups and backreferences. Every program also carries the set of bytes a

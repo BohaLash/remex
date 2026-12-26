@@ -3,7 +3,7 @@ name = "remex"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A lightweight, fast text editor inspired by Sublime Text"
+description = "A lightweight, fast text editor"
 build = "build.rs"
 
 [dependencies]

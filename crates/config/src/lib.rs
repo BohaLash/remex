@@ -1,4 +1,4 @@
-//! Formats and lookup rules of Sublime Text configuration files.
+//! Formats and lookup rules of configuration files.
 
 pub mod json;
 pub mod packages;

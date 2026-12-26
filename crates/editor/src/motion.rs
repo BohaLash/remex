@@ -90,7 +90,7 @@ pub fn prev_word_start(rope: &Rope, mut at: usize, o: &Options) -> usize {
     at
 }
 
-/// Where `move` stops, as in Sublime Text: a run of punctuation counts only if
+/// Where `move` stops: a run of punctuation counts only if
 /// no word is right beside it, and brackets always do.
 pub fn stops(by: &str) -> i64 {
     use class::*;

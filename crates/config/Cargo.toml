@@ -1,6 +1,6 @@
 [package]
 name = "remex-config"
-description = "Sublime Text configuration formats and package resources"
+description = "Configuration formats and package resources"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

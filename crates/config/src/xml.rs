@@ -1,4 +1,4 @@
-//! A forgiving tokenizer for the XML and HTML subsets Sublime uses
+//! A forgiving tokenizer for the XML and HTML subsets of packages
 //! (property lists, snippets, minihtml).
 
 #[derive(Clone, Debug, PartialEq, Eq)]

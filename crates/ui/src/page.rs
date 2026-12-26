@@ -17,7 +17,7 @@ pub struct Laid {
     doc: Rc<Doc>,
 }
 
-/// Margins of the body, as in Sublime Text.
+/// Margins of the body.
 const BODY: [f32; 4] = [10.0, 8.0, 10.0, 8.0];
 
 pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, v: ViewId, r: Rect) {

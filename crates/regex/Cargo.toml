@@ -1,6 +1,6 @@
 [package]
 name = "remex-regex"
-description = "Oniguruma-flavoured backtracking regular expressions for Sublime syntax definitions"
+description = "Oniguruma-flavoured backtracking regular expressions for syntax definitions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

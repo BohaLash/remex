@@ -197,7 +197,7 @@ fn several_line_breaks() {
     }
 }
 
-/// One history for text and selections, as in Sublime Text.
+/// One history for text and selections.
 #[test]
 fn soft_undo() {
     let mut t = Test::new("soft-undo");
@@ -577,7 +577,7 @@ fn misspelled_words_are_found() {
 }
 
 #[test]
-fn indenting_like_sublime_text() {
+fn indenting() {
     let mut t = Test::new("shift");
     let v = t.open("", "|\t\tabc");
     for (before, command, after) in [
@@ -628,7 +628,7 @@ fn inserted_tabs_become_spaces_if_asked() {
 
 /// The numbers are from Sublime Text: where each caret of the line goes.
 #[test]
-fn words_like_sublime_text() {
+fn words() {
     let mut t = Test::new("words");
     let text = "ab cd, (ef) --gh  fooBar.x_y";
     let v = t.open("", text);
@@ -692,7 +692,7 @@ fn searches_find_the_last_empty_line() {
 }
 
 #[test]
-fn line_commands_like_sublime_text() {
+fn line_commands_at_edges() {
     let mut t = Test::new("lines-like");
     let v = t.open("JavaScript", "|");
     let cases = [

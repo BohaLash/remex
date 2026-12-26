@@ -1,6 +1,6 @@
 [package]
 name = "remex-syntax"
-description = "Sublime Text syntax definitions, scopes and selectors"
+description = "Syntax definitions, scopes and selectors"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

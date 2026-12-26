@@ -1,7 +1,8 @@
 # Remex
 
-A small, fast, open-source text editor written in Rust. If Zed is VS Code
-reimagined, Remex is Sublime Text reimagined.
+A small, fast, open-source text editor written in Rust. Its one idea: an editor
+should never make you wait. The app takes less than 5 MB, opens in less than a
+tenth of a second, and stays light with files of many gigabytes.
 
 ![Remex with its own source: the side bar, tabs in the title bar and the minimap](assets/screenshot.png)
 
@@ -9,11 +10,11 @@ reimagined, Remex is Sublime Text reimagined.
 > with Apple silicon. Everything below the user interface is meant to be
 > portable, but there are no apps for Linux and Windows yet.
 
-- **Familiar.** The look, the key bindings, the menus and the commands are those
-  you know from Sublime Text.
-- **Uses Sublime packages.** Syntaxes, color schemes, themes, key maps, snippets,
-  completions, menus, macros, build systems and settings work as they are, at
-  full speed. *Import from Sublime Text* copies what you have.
+- **Familiar.** Tabs, a side bar, a minimap, a command palette, Goto Anything and
+  many carets at once, with the shortcuts you expect.
+- **Uses packages for Sublime Text.** Syntaxes, color schemes, themes, key maps,
+  snippets, completions, menus, macros, build systems and settings work as they
+  are, at full speed. *Import from Sublime Text* copies what you have.
 - **Runs Python plugins too**, if you want: they are an optional download. Of
   2,902 packages with plugins that Package Control offers for the Mac, 97.8% load
   completely, and 94.7% of the commands compared do the same as in Sublime Text.

@@ -1,6 +1,6 @@
 //! Decoding files into UTF-8 buffers and back.
 
-/// Encodings Remex can load and save. Names match Sublime's `encoding` values.
+/// Encodings Remex can load and save. Packages and settings know them by these names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Encoding {
     #[default]
@@ -156,7 +156,7 @@ impl LineEnding {
         }
     }
 
-    /// Looks at the first line break only, like Sublime does.
+    /// Looks at the first line break only.
     pub fn detect(bytes: &[u8]) -> Option<LineEnding> {
         let i = memchr::memchr2(b'\n', b'\r', bytes)?;
         Some(match (bytes[i], bytes.get(i + 1)) {

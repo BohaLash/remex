@@ -19,8 +19,8 @@ import types
 import remex_host
 import remex_python2
 
-# Translations of other versions are made again.
-VERSION = "2"
+# Translations of other versions are made again, and compiled again.
+VERSION = "3"
 
 folder = ""
 known = set()

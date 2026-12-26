@@ -4,6 +4,8 @@ Modules that are gone are in `libraries`. The rest is added to the modules that
 are still there when a plugin imports them, so that others cost nothing.
 """
 
+import ast
+import copy
 import dis
 import functools
 import importlib
@@ -187,31 +189,92 @@ def asking():
     return None if any(e.start <= frame.f_lasti < e.end for e in caught) else frame.f_code.co_filename
 
 
+def with_old_ends(data):
+    """Until Python 3.7 a `StopIteration` inside of a generator was its end, and
+    is an error since then."""
+    text = data if isinstance(data, bytes) else data.encode() if isinstance(data, str) else b""
+    if not re.search(rb"\byield\b", text) or not re.search(rb"\bnext\b|\bStopIteration\b", text):
+        return data
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError):
+        return data
+    ending = ast.parse("def f():\n try: pass\n except StopIteration as _remex_end: return _remex_end.value").body[0].body[0]
+    changed = False
+    for f in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+        inside = list(own_nodes(f))
+        ends = any(is_end(n) for n in inside)
+        if ends and any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in inside):
+            first = 1 if ast.get_docstring(f, False) is not None else 0
+            handler = copy.deepcopy(ending.handlers[0])
+            for n in ast.walk(handler):
+                if hasattr(n, "lineno"):
+                    ast.copy_location(n, f)
+            # A function that is only its text is no generator.
+            f.body[first:] = [ast.copy_location(ast.Try(f.body[first:], [handler], [], []), f)]
+            changed = True
+    return tree if changed else data
+
+
+def own_nodes(function):
+    """What is in a function, without that of the functions inside of it."""
+    left = list(function.body)
+    while left:
+        node = left.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            left.extend(ast.iter_child_nodes(node))
+
+
+def is_end(node):
+    if isinstance(node, ast.Raise):
+        of = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+        return of is None or getattr(of, "id", None) == "StopIteration"
+    if not isinstance(node, ast.Call) or len(node.args) > 1:
+        return False
+    return getattr(node.func, "id", None) == "next" or getattr(node.func, "attr", None) == "next"
+
+
 def allow_old_code():
     loader = importlib.machinery.SourceFileLoader
     real = loader.source_to_code
 
+    def compiled(self, data, path, *args, **options):
+        if remex_convert.is_plugin(path):
+            data = with_old_ends(data)
+        return real(self, data, path, *args, **options)
+
     def source_to_code(self, data, path, *args, **options):
         other = isinstance(data, bytes) and remex_convert.translated(data, path)
         if other:
-            return real(self, other, path, *args, **options)
+            return compiled(self, other, path, *args, **options)
         if isinstance(data, bytes) and remex_convert.is_for_python_2(data, path):
             other = remex_convert.translate(data, path, always=True)
             if other:
-                return real(self, other, path, *args, **options)
+                return compiled(self, other, path, *args, **options)
         try:
-            return real(self, data, path, *args, **options)
+            return compiled(self, data, path, *args, **options)
         except SyntaxError:
             if not isinstance(data, bytes):
                 raise
             other = remex_convert.async_as_name(data)
             if other and remex_convert.is_right(other, path):
-                return real(self, other, path, *args, **options)
+                return compiled(self, other, path, *args, **options)
             other = remex_convert.translate(data, path)
             if other is None:
                 raise
-        return real(self, other, path, *args, **options)
+        return compiled(self, other, path, *args, **options)
 
+    # What was compiled in another way before is not used.
+    outside = importlib._bootstrap_external
+    usual = outside.cache_from_source
+
+    def cache_from_source(path, *args, **options):
+        if remex_convert.is_plugin(os.fspath(path)):
+            options["optimization"] = "remex" + remex_convert.VERSION
+        return usual(path, *args, **options)
+
+    outside.cache_from_source = importlib.util.cache_from_source = cache_from_source
     loader.source_to_code = source_to_code
     loader.exec_module = remex_host.ArchiveLoader.exec_module = remex_python2.run
 

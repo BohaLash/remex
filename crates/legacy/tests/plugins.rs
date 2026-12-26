@@ -1079,11 +1079,17 @@ fn plugins_for_python_2_are_translated() {
     );
     t.file("Packages/With.dots/other.py", "print 'dots', __name__\n");
     t.file("Packages/Runs/runs.py", "print('runs', unicode('x'), map(str, xrange(2))[0])\n");
+    // The end of a generator, as it was until Python 3.7.
+    let ends = "def pairs(x):\n    'pairs'\n    x = iter(x)\n    while True: yield next(x), next(x)\n\
+        def few():\n    yield 1\n    raise StopIteration\n\
+        def other():\n    try: next(iter([]))\n    except StopIteration: return 'as before'\n\
+        print('ends', list(pairs('abcde')), list(few()), other(), pairs.__doc__)\n";
+    t.file("Packages/Ends/ends.py", ends);
     t.app.reload_packages();
     let host = remex_legacy::install(&mut t.app);
     host.use_python(python);
     let mut l = Legacy { t, host };
-    l.until("all load", |l| l.host.loaded().len() == 13);
+    l.until("all load", |l| l.host.loaded().len() == 14);
     let translated = |file: &str| {
         let is = |t: &&String| t.starts_with("translated") && t.ends_with(file);
         l.t.app.console.iter().filter(is).count()
@@ -1100,6 +1106,7 @@ fn plugins_for_python_2_are_translated() {
         "got café! 0711 3 4 4.5",
         "in Text2 ['a'] [2, 1]",
         "not there",
+        "ends [('a', 'b'), ('c', 'd')] [1] as before pairs",
         "runs x 0",
         "dots With\u{2024}dots.other",
     ] {

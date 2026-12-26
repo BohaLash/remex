@@ -37,8 +37,72 @@ pub(crate) fn is_enabled(app: &App, name: &str, args: &Value) -> bool {
         "copy_path" | "reveal_in_finder" | "open_containing_folder" => {
             args.get("paths").is_some() || !target_paths(app, id, args).is_empty()
         }
+        "use_syntax_for_extension" => extension_and_syntax(app, id).is_some(),
         _ => true,
     }
+}
+
+/// The extension of the file in front, and the name of its syntax, unless files
+/// with that extension have it anyway.
+pub fn extension_and_syntax(app: &App, w: WindowId) -> Option<(String, String)> {
+    let b = app.buffer(app.window(w)?.active_view()?);
+    let file = b.file.as_ref()?;
+    let ext = file.extension().or(file.file_name())?.to_str()?.to_owned();
+    let set = &app.prefs.syntaxes;
+    let now = set.by_path(b.syntax())?;
+    set.by_file_name(&ext).is_none_or(|s| s.path != now.path).then(|| (ext, now.name.clone()))
+}
+
+/// Opens all files with the extension of this one with the same syntax from
+/// now on. That is kept in the user's settings for the syntax.
+fn use_syntax_for_extension(app: &mut App, w: WindowId) {
+    let Some((ext, name)) = extension_and_syntax(app, w) else { return };
+    let Some(view) = app.window(w).and_then(|x| x.active_view()) else { return };
+    let syntax = app.buffer(view).syntax().to_owned();
+    let set = app.prefs.syntaxes.clone();
+    let own = set.by_path(&syntax).map(|s| s.file_stem());
+    let stems: std::collections::BTreeSet<_> = set.syntaxes().iter().map(|s| s.file_stem()).collect();
+    for stem in stems {
+        let path = app.prefs.paths.user().join(format!("{stem}.sublime-settings"));
+        let is_own = own == Some(stem);
+        if (is_own || path.exists())
+            && let Err(e) = set_extension(&path, &ext, is_own)
+        {
+            return app.status(Some(w), &format!("Unable to save {}: {e}", path.display()));
+        }
+    }
+    app.reload_packages();
+    let same = |f: &PathBuf| f.extension().or(f.file_name()).is_some_and(|e| e.eq_ignore_ascii_case(&ext));
+    for v in app.views.keys().copied().collect::<Vec<_>>() {
+        if app.buffer(v).file.as_ref().is_some_and(same) && app.buffer(v).syntax() != syntax {
+            app.set_syntax(v, &syntax);
+        }
+    }
+    app.status(Some(w), &format!("Files with .{ext} use {name} now"));
+}
+
+/// Adds an extension to the settings of a syntax, or removes it.
+fn set_extension(path: &Path, ext: &str, on: bool) -> Result<(), String> {
+    let old = if path.exists() {
+        std::fs::read_to_string(path).map_err(|e| e.to_string())?
+    } else {
+        "{\n}\n".into()
+    };
+    let settings = remex_config::json::parse(&old).unwrap_or_default();
+    let before = settings.get("extensions").map_or(&[][..], Value::items);
+    let mut list = before.to_vec();
+    list.retain(|e| !e.as_str().is_some_and(|e| e.eq_ignore_ascii_case(ext)));
+    if on {
+        list.push(ext.into());
+    }
+    if list == before {
+        return Ok(());
+    }
+    let value = Value::Array(list);
+    let new = remex_config::json::set_key(&old, "extensions", (!value.items().is_empty()).then_some(&value));
+    let new = new.map_err(|e| e.to_string())?;
+    path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string())?;
+    std::fs::write(path, new).map_err(|e| e.to_string())
 }
 
 fn tab_at(app: &App, w: WindowId, args: &Value) -> Option<ViewId> {
@@ -192,6 +256,7 @@ pub const NAMES: &[&str] = &[
     "unselect_others",
     "unselect_to_left",
     "unselect_to_right",
+    "use_syntax_for_extension",
     "view_resource",
 ];
 
@@ -723,6 +788,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             }
         }
         "set_file_type_menu" | "select_syntax" => quick::show_commands(app, w, "Set Syntax: "),
+        "use_syntax_for_extension" => use_syntax_for_extension(app, w),
         "select_color_scheme" => select_resource(app, w, "color_scheme"),
         "select_theme" => select_resource(app, w, "theme"),
         "select_dictionary" => crate::spell::select_dictionary(app, w),

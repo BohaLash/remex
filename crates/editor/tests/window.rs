@@ -739,3 +739,29 @@ fn syntaxes_have_several_names() {
     assert_eq!(t.app.buffer(v).syntax(), "Packages/JavaScript/JavaScript.sublime-syntax");
     assert_eq!(t.app.view(v).settings.get("syntax").and_then(|s| s.as_str()), Some(name));
 }
+
+#[test]
+fn remembers_a_syntax_for_an_extension() {
+    let mut t = Test::new("extension");
+    let file = t.file("one.csv", "a,b\n");
+    let v = t.app.open_file(t.w, &file, OpenFlags::default()).unwrap();
+    let name = |t: &Test, v| t.app.buffer(v).syntax().rsplit('/').next().unwrap().to_owned();
+    assert_eq!(name(&t, v), "CSV (Rainbow).sublime-syntax");
+    let set = |t: &mut Test, name: &str| {
+        t.run("set_file_type", &format!(r#"{{"syntax": "Packages/CSV/{name}.sublime-syntax"}}"#));
+        t.run("use_syntax_for_extension", "");
+        t.settle();
+    };
+    set(&mut t, "CSV");
+    let file = t.file("two.CSV", "a,b\n");
+    let v = t.app.open_file(t.w, &file, OpenFlags::default()).unwrap();
+    assert_eq!(name(&t, v), "CSV.sublime-syntax");
+    let own = |t: &Test, s: &str| {
+        std::fs::read_to_string(t.home.join(format!("Packages/User/{s}.sublime-settings"))).unwrap()
+    };
+    assert!(own(&t, "CSV").contains("\"csv\""));
+    // Another choice replaces the first, also for files that are open.
+    set(&mut t, "CSV (Rainbow)");
+    assert!(!own(&t, "CSV").contains("csv") && own(&t, "CSV (Rainbow)").contains("CSV"));
+    assert!(t.app.views.keys().all(|v| name(&t, *v) == "CSV (Rainbow).sublime-syntax"));
+}

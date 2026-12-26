@@ -20,7 +20,7 @@ Written in [Lua](docs/plugins.md), so they need no Python. Each is optional.
 - [ ] **EditorConfig**: indentation and line endings from `.editorconfig`
 - [ ] **Git**: blame, and staging single changes
 - [ ] **Markdown preview**
-- [ ] **CSV**: a color for each column, aligned columns, and work as with a table:
-      sort, filter, move, add and delete columns
+- [ ] **CSV**: aligned columns, and work as with a table: sort, filter, move, add
+      and delete columns. Colors for the columns are built in already.
 
 Ideas are welcome: please open an issue.

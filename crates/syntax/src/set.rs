@@ -104,6 +104,7 @@ pub struct SyntaxSet {
     infos: Vec<SyntaxInfo>,
     by_path: HashMap<String, usize>,
     by_scope: HashMap<String, usize>,
+    chosen: Vec<(String, usize)>,
     first_line: OnceLock<Vec<(usize, Regex)>>,
     empty: OnceLock<Arc<Context>>,
     cache: Mutex<Cache>,
@@ -366,6 +367,12 @@ fn header(text: &str) -> String {
 }
 
 impl SyntaxInfo {
+    /// The name that settings of the syntax have.
+    pub fn file_stem(&self) -> &str {
+        let file = self.path.rsplit('/').next().unwrap_or("");
+        file.rsplit_once('.').map_or(file, |f| f.0)
+    }
+
     /// Reads the metadata of a syntax from its source text.
     pub fn read(path: &str, text: &str) -> Option<SyntaxInfo> {
         let v = if path.ends_with(".sublime-syntax") {
@@ -458,16 +465,33 @@ impl SyntaxSet {
                 *slot = i;
             }
         }
+        let chosen = SyntaxSet::chosen(&packages, &infos);
         let by_path = infos.iter().enumerate().map(|(i, s)| (s.path.clone(), i)).collect();
         SyntaxSet {
             packages,
             infos,
             by_path,
             by_scope,
+            chosen,
             first_line: OnceLock::new(),
             empty: OnceLock::new(),
             cache: Mutex::default(),
         }
+    }
+
+    /// Extensions with the syntax that the user wants for them: the settings of
+    /// a syntax may have a list `extensions`.
+    fn chosen(packages: &Packages, infos: &[SyntaxInfo]) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        for file in packages.package_files("User") {
+            let Some(name) = file.strip_suffix(".sublime-settings") else { continue };
+            let Some(i) = infos.iter().rposition(|s| s.file_stem() == name) else { continue };
+            let path = format!("Packages/User/{file}");
+            let list =
+                packages.read_json(&path).and_then(|v| v.get("extensions").cloned()).unwrap_or_default();
+            out.extend(list.items().iter().filter_map(|e| Some((e.as_str()?.to_owned(), i))));
+        }
+        out
     }
 
     pub fn syntaxes(&self) -> &[SyntaxInfo] {
@@ -514,6 +538,9 @@ impl SyntaxSet {
     pub fn by_file_name(&self, file: &str) -> Option<&SyntaxInfo> {
         let mut candidate = Some(file);
         while let Some(ext) = candidate {
+            if let Some((_, i)) = self.chosen.iter().find(|(e, _)| e.eq_ignore_ascii_case(ext)) {
+                return Some(&self.infos[*i]);
+            }
             // `.C` is C++, and `.c` is not.
             let exact = self.by_extension(|e| e == ext);
             if let Some(info) = exact.or_else(|| self.by_extension(|e| e.eq_ignore_ascii_case(ext))) {

@@ -183,7 +183,14 @@ fn syntaxes(app: &App) -> Vec<MenuItem> {
         m.checked = s.path == now;
         m
     };
-    list.into_iter().map(item).collect()
+    let mut out = Vec::new();
+    let found = app.active_window.and_then(|w| remex_editor::cmd_window::extension_and_syntax(app, w));
+    if let Some((ext, name)) = found {
+        out.push(MenuItem::new(format!("Use {name} for All .{ext} Files"), "use_syntax_for_extension", &[]));
+        out.push(MenuItem { separator: true, ..MenuItem::default() });
+    }
+    out.extend(list.into_iter().map(item));
+    out
 }
 
 fn is_checked(app: &App, m: &MenuItem) -> bool {

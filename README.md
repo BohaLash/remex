@@ -29,6 +29,9 @@ tenth of a second, and stays light with files of many gigabytes.
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you
   see and change is in memory.
+- **Colors the columns of CSV files**, also in those of many gigabytes. For a
+  calmer look choose the syntax *CSV*, and then *Use CSV for All .csv Files* in
+  the same menu.
 
 ## Numbers
 

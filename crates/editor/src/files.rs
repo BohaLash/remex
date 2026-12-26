@@ -548,6 +548,18 @@ impl App {
         match ext.as_str() {
             // Files that come or go change the list of all files.
             _ if known != path.is_file() => self.reload_packages(),
+            // The settings of a syntax also tell which files it is for.
+            "sublime-settings"
+                if rel.starts_with("Packages/User/")
+                    && self
+                        .prefs
+                        .syntaxes
+                        .syntaxes()
+                        .iter()
+                        .any(|s| path.file_stem() == Some(s.file_stem().as_ref())) =>
+            {
+                self.reload_packages()
+            }
             "sublime-settings" | "sublime-color-scheme" | "tmTheme" | "sublime-theme" => {
                 self.reload_settings()
             }

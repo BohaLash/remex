@@ -11,7 +11,7 @@ your own, and `Installed Packages/<Name>.sublime-package`.
 | `.sublime-syntax`, `.tmLanguage` | Syntaxes, also with `extends`, `embed` and `branch` |
 | `.sublime-color-scheme`, `.tmTheme` | Color schemes |
 | `.sublime-theme` | Themes, with their images |
-| `.sublime-settings` | Settings, also by platform and syntax |
+| `.sublime-settings` | Settings, also by platform and syntax, with `extensions` for files that a syntax is for |
 | `.sublime-keymap`, `.sublime-mousemap` | Keys and mouse buttons, with their contexts |
 | `.sublime-commands`, `.sublime-menu` | The command palette and menus |
 | `.sublime-snippet`, `.tmSnippet`, `.sublime-completions` | Snippets and completions |

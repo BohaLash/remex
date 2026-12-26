@@ -87,6 +87,7 @@
 	{ "caption": "Code Folding: Fold Level 3", "command": "fold_by_level", "args": {"level": 3} },
 	{ "caption": "Code Folding: Fold Level 4", "command": "fold_by_level", "args": {"level": 4} },
 	{ "caption": "Code Folding: Fold Level 5", "command": "fold_by_level", "args": {"level": 5} },
+	{ "caption": "Syntax: Use This One for All Files with This Extension", "command": "use_syntax_for_extension" },
 	{ "caption": "Goto Definition", "command": "goto_definition" },
 	{ "caption": "Goto Reference", "command": "goto_reference" },
 	{ "caption": "Goto Symbol in Project", "command": "goto_symbol_in_project" },

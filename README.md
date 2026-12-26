@@ -16,7 +16,8 @@ reimagined, Remex is Sublime Text reimagined.
   full speed. *Import from Sublime Text* copies what you have.
 - **Runs Python plugins too**, if you want: they are an optional download. Of
   2,902 packages with plugins that Package Control offers for the Mac, 97.6% load
-  completely. Old ones are translated from Python 2 on the way. See
+  completely, and 94.7% of the commands compared do the same as in Sublime Text.
+  Old ones are translated from Python 2 on the way. See
   [Sublime Text packages](docs/sublime.md).
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you

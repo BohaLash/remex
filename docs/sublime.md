@@ -133,6 +133,36 @@ mistakes that no translation can mend, contains tests or tools that are no
 plugins, brings programs for other processors, or misses a library, a program or
 a network.
 
+## Commands compared with Sublime Text
+
+In December 2026 the commands of all these packages were run in Remex and in
+Sublime Text Build 4215: each once, in the same small file with the same text
+selected, without a network and with nobody to answer questions. Then the text,
+the tabs, the dialogs and the errors were compared. 8,151 commands of about
+1,600 packages exist in both editors. Those that differed were run again, each in
+an editor of its own:
+
+| Result | Commands | |
+| --- | ---: | ---: |
+| the same result | 6,843 | 84.0% |
+| the same kind of error in both | 875 | 10.7% |
+| an error, or a crash, only in Sublime Text | 199 | 2.4% |
+| other text by nature: random, the time, the clipboard | 79 | 1.0% |
+| both stop answering | 6 | 0.1% |
+| something else differs | 149 | 1.8% |
+
+So **94.7% do the same**. Many of them need a program, a server or an answer that
+was not there, or do nothing in that file: this shows that they start and end
+alike, not that every feature works.
+
+The 149 include 70 errors that only Remex shows. 40 are of SublimeREPL, which
+in Remex tries to start interpreters that were not installed, while Sublime Text
+stays silent. Others are of WebOS (12), Spotify (8), TypeTodo (4) and Schemr (3).
+In 38 cases both show an error, but not the same.
+
+Another 740 commands exist only in Remex. 669 of them are of 85 packages none of
+whose commands were there in Sublime Text.
+
 ## Language servers
 
 [LSP](https://github.com/sublimelsp/LSP) is not in the list below, which counts

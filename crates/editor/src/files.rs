@@ -310,7 +310,12 @@ impl App {
         b.encoding = loaded.encoding;
         b.line_ending = loaded.ending.unwrap_or(default_ending);
         b.stamp = loaded.stamp;
-        b.huge = loaded.huge.map(|source| Huge { source, index: HashMap::new(), cancel: Arc::default() });
+        b.huge = loaded.huge.map(|source| Huge {
+            source,
+            index: HashMap::new(),
+            cancel: Arc::default(),
+            wanted: None,
+        });
         b.load(loaded.rope);
         let text = b.huge.is_none().then(|| b.rope.clone());
         b.set_reference(|r| r.file = text);
@@ -375,6 +380,13 @@ impl App {
         b.apply_index();
         for (v, top) in views.iter().zip(tops) {
             self.views.get_mut(v).expect("listed above").index_changed(&b.rope, top);
+        }
+        let wanted = b.huge.as_mut().filter(|_| b.rope.is_indexed()).and_then(|h| h.wanted.take());
+        // Who has moved on meanwhile stays there.
+        if let Some((view, line, col, at)) = wanted
+            && self.views.get(&view).is_some_and(|v| v.selection.iter().eq([&Region::caret(at)]))
+        {
+            self.go_to(view, line, col);
         }
         self.redraw = true;
     }
@@ -448,6 +460,11 @@ impl App {
         self.set_selection(view, Selection::single(Region::caret(at)));
         let (v, b) = self.both(view);
         v.show(&b.rope, at, true);
+        // Until all lines are counted, this is only near the right place.
+        let is_guess = !b.rope.is_indexed();
+        if let Some(h) = &mut self.buffer_mut(view).huge {
+            h.wanted = is_guess.then_some((view, line, col, at));
+        }
     }
 
     // Saving

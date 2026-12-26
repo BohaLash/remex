@@ -136,6 +136,9 @@ pub struct Huge {
     pub source: Arc<FileSource>,
     pub index: HashMap<usize, Metrics>,
     pub cancel: Arc<AtomicBool>,
+    /// A line and column to go to once all lines are counted, and where the
+    /// view has its caret until then.
+    pub wanted: Option<(crate::ViewId, usize, usize, usize)>,
 }
 
 impl Huge {

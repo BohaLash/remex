@@ -442,12 +442,7 @@ fn go_inside(app: &mut App, v: ViewId, c: char, query: &str, row: Option<usize>,
         ':' => {
             let (line, col) = query.split_once(':').unwrap_or((query, "1"));
             let Ok(line) = line.trim().parse::<usize>() else { return };
-            let start = rope.line_to_byte(line.clamp(1, rope.line_count()) - 1);
-            let mut at = start;
-            for _ in 1..col.trim().parse().unwrap_or(1) {
-                at = rope.next_char(at).min(rope.line_end(start));
-            }
-            Region::caret(at)
+            return app.go_to(v, line, col.trim().parse().unwrap_or(1));
         }
         '@' => {
             let Some((_, s)) = row.and_then(|i| app.symbols(v).into_iter().nth(i)) else { return };

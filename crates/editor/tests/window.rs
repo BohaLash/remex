@@ -765,3 +765,24 @@ fn remembers_a_syntax_for_an_extension() {
     assert!(!own(&t, "CSV").contains("csv") && own(&t, "CSV (Rainbow)").contains("CSV"));
     assert!(t.app.views.keys().all(|v| name(&t, *v) == "CSV (Rainbow).sublime-syntax"));
 }
+
+/// Lines of a huge file are counted after it was opened.
+#[test]
+fn opens_huge_files_at_the_right_line() {
+    let mut t = Test::new("huge-line");
+    // Short lines first and long ones after, so that a guess is far off.
+    let text = "a\n".repeat(400_000) + &"a much longer line than those before\n".repeat(60_000);
+    let path = t.file("big.log", &text);
+    t.file("Packages/User/Preferences.sublime-settings", r#"{"huge_file_size": 1000000}"#);
+    t.app.reload_packages();
+    for (line, found) in [(430_000, 430_000), (9_999_999, 460_001)] {
+        let at = OpenFlags { at: Some((line, 1)), ..OpenFlags::default() };
+        let v = t.app.open_file(t.w, &path, at).unwrap();
+        t.app.view_mut(v).size = (800.0, 600.0);
+        assert!(t.until(|a| a.buffer(v).rope.is_indexed()));
+        t.settle();
+        let caret = t.app.view(v).selection.first().b;
+        assert_eq!(t.app.buffer(v).rope.byte_to_line(caret) + 1, found);
+        t.app.close_view(v);
+    }
+}

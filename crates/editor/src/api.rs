@@ -279,7 +279,8 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             let pattern = a.str(0)?.to_lowercase();
             let name =
                 |f: &str| crate::sidebar::glob(&pattern, &f.rsplit('/').next().unwrap_or(f).to_lowercase());
-            strings(app.prefs.packages.find(name))
+            // No pattern at all means every file.
+            strings(app.prefs.packages.find(|f| pattern.is_empty() || name(f)))
         }
         "load_resource" => {
             let path = a.str(0)?;

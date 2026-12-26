@@ -192,6 +192,10 @@ class Changes(sublime_plugin.TextChangeListener):
     def on_text_changed(self, changes):
         print("changed", [c.str for c in changes], self.is_attached())
 
+class Viewer(sublime_plugin.ViewEventListener):
+    def on_load(self):
+        print("known at once", self.view.buffer().id() in Changes.known)
+
 class Output(ProcessListener):
     def on_data(self, proc, data):
         print("data", data.strip())
@@ -204,17 +208,28 @@ class AskCommand(sublime_plugin.TextCommand):
         a, b = self.view.style_for_scope("comment"), self.view.style_for_scope("string")
         print("places", a["source_line"] > 0, a["source_line"] != b["source_line"], a["source_file"])
         print("background", "background" in a)
+        print("resources", len(sublime.find_resources("")) > 100, sublime.find_resources("/"))
         AsyncProcess(None, "echo $WHAT; exit 3", {"WHAT": "héllo"}, Output()).start()
 "##,
     ) else {
         return;
     };
+    let file = l.t.file("a.txt", "one");
+    l.t.app.open_file(l.t.w, &file, Default::default()).unwrap();
+    l.until("the listener is told", |l| l.said("known at once True"));
     l.t.open("", "one|");
     l.t.type_("x");
     l.until("the change is heard", |l| l.said("'x'] True"));
     l.run("ask", "null");
     l.until("the process ends", |l| l.said("finished 3 False"));
-    for text in ["attached True True", "places True True Packages/", "background False", "data héllo"] {
+    let said = [
+        "attached True True",
+        "places True True Packages/",
+        "background False",
+        "data héllo",
+        "resources True []",
+    ];
+    for text in said {
         assert!(l.said(text), "{text}: {:?}", l.t.app.console);
     }
 }

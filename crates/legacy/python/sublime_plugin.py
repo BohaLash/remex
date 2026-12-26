@@ -594,14 +594,15 @@ def event(name, target, *args):
             unload_module(m)
         return
     view = sublime.View(target) if target is not None else None
+    # First, as other listeners look for these, maybe at once in their thread.
+    if view is not None and text_change_classes and name in ("on_new", "on_load", "on_activated"):
+        attach_changes(view)
     for suffix in ("", "_async"):
         for f, first in list(each_listener(name + suffix, view)):
             run(f, first + args, suffix)
     if name == "on_close" and view is not None:
         view_event_listeners.pop(view.id(), None)
         instances.pop((sublime.View, view.id()), None)
-    if name in ("on_new", "on_load") and text_change_classes:
-        attach_changes(view)
 
 
 def run(f, args, suffix):

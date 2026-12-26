@@ -128,12 +128,11 @@ pub fn python(app: &App) -> Option<PathBuf> {
 
 /// Names of the packages that have plugins in Python.
 pub fn packages(app: &App) -> Vec<String> {
-    let ignored = app.prefs.global().strings("ignored_packages");
     let mut out: Vec<String> = Vec::new();
     for m in modules(app) {
-        let package = m.split('.').next().unwrap_or("");
-        if !ignored.iter().any(|i| i == package) && out.last().is_none_or(|l| l != package) {
-            out.push(package.to_owned());
+        let package = m.split('.').next().unwrap_or("").replace(DOT, ".");
+        if out.last() != Some(&package) {
+            out.push(package);
         }
     }
     out
@@ -145,13 +144,19 @@ fn modules(app: &App) -> Vec<String> {
     let files = app.prefs.packages.with_extension("py").into_iter();
     files
         .filter_map(|p| module(&p))
-        .filter(|m| !ignored.iter().any(|i| m.split('.').next() == Some(i)))
+        .filter(|m| {
+            !ignored.iter().any(|i| m.split('.').next().map(|p| p.replace(DOT, ".")).as_ref() == Some(i))
+        })
         .collect()
 }
 
+const DOT: &str = "\u{2024}";
+
 fn module(path: &str) -> Option<String> {
     let (package, file) = path.strip_prefix("Packages/")?.strip_suffix(".py")?.split_once('/')?;
-    (!file.contains(['/', '.']) && !package.contains('.')).then(|| format!("{package}.{file}"))
+    // Names of modules have no dots of their own, so another one that looks
+    // the same takes their place, which the host knows.
+    (!file.contains(['/', '.'])).then(|| format!("{}.{file}", package.replace('.', DOT)))
 }
 
 /// Plugins look for the default packages next to the program. This makes a
@@ -269,12 +274,10 @@ impl Host {
 
     fn launch(&self, app: &App, python: &Path) -> std::io::Result<()> {
         let folder = install::folder(app).join("host");
-        for part in ["Default", "fallback/package_control", "libraries/distutils"] {
-            std::fs::create_dir_all(folder.join(part))?;
-        }
         for (name, bytes) in files() {
             let path = folder.join(name);
             if std::fs::read(&path).ok().as_ref() != Some(&bytes) {
+                std::fs::create_dir_all(path.parent().unwrap_or(&folder))?;
                 std::fs::write(path, bytes)?;
             }
         }

@@ -4,6 +4,7 @@ Modules that are gone are in `libraries`. The rest is added to the modules that
 are still there when a plugin imports them, so that others cost nothing.
 """
 
+import dis
 import functools
 import importlib
 import importlib.abc
@@ -17,8 +18,12 @@ import time
 import warnings
 
 import remex_convert
+import remex_host
+import remex_python2
 
 patches = {}
+# Modules that have another name now, by the old one.
+older = {}
 
 
 def patch(name):
@@ -63,7 +68,9 @@ def install():
     warnings.simplefilter("ignore", DeprecationWarning)
     allow_old_code()
     sys.meta_path.insert(0, Finder())
+    sys.meta_path.insert(0, PartFinder())
     sys.meta_path.append(OldFinder())
+    sys.meta_path.append(BareFinder())
     for name in [n for n in patches if n in sys.modules]:
         patches.pop(name)(sys.modules[name])
 
@@ -73,6 +80,8 @@ class OldFinder(importlib.abc.MetaPathFinder):
     `six` that packages bring."""
 
     def find_spec(self, name, path=None, target=None):
+        if name in older:
+            return older[name]
         for finder in sys.meta_path:
             if not hasattr(finder, "find_spec") and hasattr(finder, "find_module"):
                 loader = finder.find_module(name, path)
@@ -92,6 +101,92 @@ class OldLoader(importlib.abc.Loader):
         pass
 
 
+class BareFinder(importlib.abc.MetaPathFinder):
+    """In Sublime Text 2 all plugins were modules without a package, and could
+    import each other by the names of their files, such as `exec`."""
+
+    # What was found while a plugin loads, and the real names. The next plugin
+    # may mean another file.
+    found = {}
+
+    def find_spec(self, name, path=None, target=None):
+        file = asking() if path is None else None
+        if file is None:
+            return None
+        end = file.find(remex_host.SUFFIX + os.sep)
+        if file.startswith(os.path.join(remex_host.folders, "")):
+            inside = os.path.relpath(file, remex_host.folders)
+        elif end >= 0:
+            root = file[:end]
+            inside = os.path.basename(root) + file[end + len(remex_host.SUFFIX) :]
+        else:
+            return None
+        if remex_convert.will_change(file, name):
+            return None
+        parts = [p.replace(".", remex_host.DOT) for p in inside.split(os.sep)[:-1]]
+        plugins = sys.modules["sublime_plugin"].modules
+        places = [".".join(parts[:n]) for n in range(len(parts), 0, -1)] + ["Default"]
+        for real in [p + "." + name for p in places] + [m for m in plugins if m.partition(".")[2] == name]:
+            try:
+                spec = importlib.util.find_spec(real)
+            except (ImportError, ValueError, AttributeError):
+                continue
+            if spec and spec.origin != file and spec.loader:
+                self.found[name] = real
+                return importlib.machinery.ModuleSpec(name, SameModule(real), is_package=False)
+        return None
+
+    @classmethod
+    def forget(cls):
+        for name in cls.found:
+            for known in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
+                del sys.modules[known]
+        cls.found.clear()
+
+
+class PartFinder(importlib.abc.MetaPathFinder):
+    """The parts of what `BareFinder` found are not loaded twice either."""
+
+    def find_spec(self, name, path=None, target=None):
+        parent, _, last = name.rpartition(".")
+        if parent not in BareFinder.found:
+            return None
+        real = BareFinder.found[parent] + "." + last
+        if not importlib.util.find_spec(real):
+            return None
+        BareFinder.found[name] = real
+        return importlib.machinery.ModuleSpec(name, SameModule(real))
+
+
+class SameModule(importlib.abc.Loader):
+    """Gives a module that has another name already."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def create_module(self, spec):
+        module = importlib.import_module(self.name)
+        self.spec = module.__spec__
+        return module
+
+    def exec_module(self, module):
+        module.__spec__ = self.spec
+
+
+def asking():
+    """The file of a package that imports something, unless it is prepared for
+    not finding it."""
+    frame = sys._getframe(2)
+    while frame and frame.f_code.co_filename.startswith("<frozen"):
+        frame = frame.f_back
+    if frame and frame.f_code.co_filename == remex_python2.__file__:
+        frame = frame.f_back
+    if not frame or not remex_convert.is_plugin(frame.f_code.co_filename):
+        return None
+    caught = getattr(dis, "_parse_exception_table", lambda code: ())(frame.f_code)
+    return None if any(e.start <= frame.f_lasti < e.end for e in caught) else frame.f_code.co_filename
+
+
 def allow_old_code():
     loader = importlib.machinery.SourceFileLoader
     real = loader.source_to_code
@@ -100,6 +195,10 @@ def allow_old_code():
         other = isinstance(data, bytes) and remex_convert.translated(data, path)
         if other:
             return real(self, other, path, *args, **options)
+        if isinstance(data, bytes) and remex_convert.is_for_python_2(data, path):
+            other = remex_convert.translate(data, path, always=True)
+            if other:
+                return real(self, other, path, *args, **options)
         try:
             return real(self, data, path, *args, **options)
         except SyntaxError:
@@ -114,6 +213,7 @@ def allow_old_code():
         return real(self, other, path, *args, **options)
 
     loader.source_to_code = source_to_code
+    loader.exec_module = remex_host.ArchiveLoader.exec_module = remex_python2.run
 
 
 def add(module, **names):
@@ -174,6 +274,7 @@ def _(m):
     m.namedtuple = namedtuple
     abc = importlib.import_module("collections.abc")
     add(m, **{n: getattr(abc, n) for n in abc.__all__})
+    add(m, DictMixin=abc.MutableMapping)
 
 
 @patch("time")
@@ -183,7 +284,24 @@ def _(m):
 
 @patch("sys")
 def _(m):
-    add(m, setcheckinterval=lambda n: None, getcheckinterval=lambda: 100)
+    add(m, setcheckinterval=lambda n: None, getcheckinterval=lambda: 100, setdefaultencoding=lambda name: None)
+
+
+@patch("itertools")
+def _(m):
+    add(m, izip=zip, imap=map, ifilter=filter, izip_longest=m.zip_longest, ifilterfalse=m.filterfalse)
+
+
+@patch("email")
+def _(m):
+    """Its modules had other names."""
+    names = {"Utils": "utils", "Encoders": "encoders", "Header": "header", "Charset": "charset", "Errors": "errors"}
+    names.update({n: n.lower() for n in ("Message", "Parser", "Generator", "FeedParser")})
+    names["Iterators"] = "iterators"
+    names.update({n: "mime." + n[4:].lower() for n in "MIMEText MIMEBase MIMEMultipart MIMEImage MIMEAudio".split()})
+    for old, new in names.items():
+        spec = importlib.machinery.ModuleSpec("email." + old, SameModule("email." + new))
+        older[spec.name] = spec
 
 
 @patch("json")

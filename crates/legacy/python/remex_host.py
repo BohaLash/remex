@@ -208,6 +208,10 @@ def is_there(folder, name):
     return os.path.exists(os.path.join(folder, name)) and name in os.listdir(folder)
 
 
+# In the names of modules, for the dots in names of packages.
+DOT = "\u2024"
+
+
 class PackageFinder:
     """Packages come before libraries with the same name, as in Sublime Text,
     but not before those of Python."""
@@ -216,6 +220,7 @@ class PackageFinder:
         if "." in name or not name or name in getattr(sys, "stdlib_module_names", ()):
             return None
         places = []
+        package, name = name, name.replace(DOT, ".")
         folder = os.path.join(folders, name)
         if is_there(folders, name) and os.path.isdir(folder):
             places.append(folder)
@@ -232,7 +237,7 @@ class PackageFinder:
             if found:
                 break
         loader = PackageLoader(found)
-        spec = importlib.machinery.ModuleSpec(name, loader, origin=places[0], is_package=True)
+        spec = importlib.machinery.ModuleSpec(package, loader, origin=places[0], is_package=True)
         spec.submodule_search_locations = places
         return spec
 
@@ -248,7 +253,7 @@ class PackageLoader:
         if self.init:
             code = self.init.loader.get_code(self.init.name)
             module.__file__ = self.init.origin
-            exec(code, module.__dict__)
+            remex_python2.run_code(code, module)
 
 
 class ArchiveFinder:
@@ -389,7 +394,7 @@ def run_async():
 
 
 def main():
-    global incoming, outgoing, folders, archives, sublime, sublime_plugin, requests
+    global incoming, outgoing, folders, archives, sublime, sublime_plugin, remex_python2, requests
     # The protocol keeps the original streams for itself.
     incoming = os.fdopen(os.dup(0), "rb")
     outgoing = os.fdopen(os.dup(1), "wb", 0)
@@ -411,6 +416,7 @@ def main():
     sys.meta_path.insert(0, PackageFinder())
     import remex_convert
     import remex_older
+    import remex_python2
 
     remex_convert.start(sys.argv[4])
     remex_older.install()

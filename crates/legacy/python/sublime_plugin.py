@@ -1,12 +1,14 @@
 """The classes that plugins for Sublime Text are made of."""
 
 import importlib
+import os
 import re
 import sys
 import traceback
 
 import remex_convert
 import remex_host
+import remex_older
 import sublime
 
 application_commands, window_commands, text_commands = {}, {}, {}
@@ -290,6 +292,20 @@ def unload_module(name):
 
 
 def load(name):
+    # In Sublime Text 2 plugins were loaded in their folder, which old ones ask
+    # for by `os.getcwd()`.
+    before = os.getcwd()
+    folder = os.path.join(remex_host.folders, name.partition(".")[0].replace(remex_host.DOT, "."))
+    if os.path.isdir(folder):
+        os.chdir(folder)
+    try:
+        return load_here(name)
+    finally:
+        os.chdir(before)
+        remex_older.BareFinder.forget()
+
+
+def load_here(name):
     while True:
         try:
             if name in sys.modules:

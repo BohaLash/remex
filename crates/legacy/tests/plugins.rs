@@ -1062,11 +1062,28 @@ fn plugins_for_python_2_are_translated() {
     t.file("Packages/Async/named.py", decorated);
     t.file("Packages/New/fine.py", "try:\n    import Queue\nexcept ImportError:\n    print('new way')\n");
     t.file("Packages/Broken/broken.py", "def f(:\n");
+    // Text and bytes were the same, and plugins were loaded in their folder.
+    let text = "import hashlib, os, subprocess, urllib\n\
+        extra = 'extra'\nnames = __import__(extra).NAMES\n\
+        x = u'caf\\xe9'.encode('utf-8')\n\
+        p = subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)\n\
+        n = 7\nn /= 2\n\
+        print 'got', p.communicate(x)[0].decode('utf-8') + '!', hashlib.md5(x).hexdigest()[:4], n, 9 / 2, 9 / 2.0\n\
+        print 'in', os.path.basename(os.getcwd()), names, sorted([1, 2], lambda a, b: cmp(b, a))\n\
+        try: open('nothing', 'rb')\nexcept (IOError) as (e): print 'not there'\n";
+    t.file("Packages/Text2/text.py", text);
+    t.file("Packages/Text2/extra.py", "NAMES = ['a']\n");
+    t.file(
+        "Packages/With.dots/dots.py",
+        "import other\nfrom sgmllib import SGMLParser\nimport asynchat, simplejson\n",
+    );
+    t.file("Packages/With.dots/other.py", "print 'dots', __name__\n");
+    t.file("Packages/Runs/runs.py", "print('runs', unicode('x'), map(str, xrange(2))[0])\n");
     t.app.reload_packages();
     let host = remex_legacy::install(&mut t.app);
     host.use_python(python);
     let mut l = Legacy { t, host };
-    l.until("all load", |l| l.host.loaded().len() == 8);
+    l.until("all load", |l| l.host.loaded().len() == 13);
     let translated = |file: &str| {
         let is = |t: &&String| t.starts_with("translated") && t.ends_with(file);
         l.t.app.console.iter().filter(is).count()
@@ -1076,9 +1093,16 @@ fn plugins_for_python_2_are_translated() {
     {
         assert_eq!(translated(file), n, "{file}: {:?}", l.t.app.console);
     }
-    for text in
-        ["collections", "b'\\xc3\\xa9'", "latin loads", "decorated", "new way", "Broken.broken did not load"]
-    {
+    for text in ["collections", "é", "latin loads", "decorated", "new way", "Broken.broken did not load"] {
+        assert!(l.said(text), "{text}: {:?}", l.t.app.console);
+    }
+    for text in [
+        "got café! 0711 3 4 4.5",
+        "in Text2 ['a'] [2, 1]",
+        "not there",
+        "runs x 0",
+        "dots With\u{2024}dots.other",
+    ] {
         assert!(l.said(text), "{text}: {:?}", l.t.app.console);
     }
     l.t.open("", "x");

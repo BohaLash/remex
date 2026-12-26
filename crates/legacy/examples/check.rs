@@ -220,7 +220,10 @@ fn main() {
             "plugins",
             format!(
                 "{}/{modules}",
-                host.loaded().iter().filter(|m| m.split('.').next() == Some(package)).count()
+                host.loaded()
+                    .iter()
+                    .filter(|m| m.split('.').next() == Some(&package.replace('.', "\u{2024}")))
+                    .count()
             ),
         );
         out.insert("commands", host.commands().len());

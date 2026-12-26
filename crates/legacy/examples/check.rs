@@ -270,7 +270,7 @@ fn follow(app: App, w: WindowId, home: &Path, steps: &str) {
                 }
             }
             "show" => show(&mut t),
-            "log" => println!("{}", json::to_string_pretty(&log(&mut t.app).into())),
+            "log" => println!("{}", json::to_string_pretty(&log(&mut t.app))),
             other => panic!("unknown step {other}"),
         }
         settle(&mut t.app, Duration::from_millis(150));

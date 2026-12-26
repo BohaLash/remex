@@ -341,20 +341,25 @@ pub fn insert_lines(app: &mut App, v: ViewId, text: &str) {
     let rope = indenter.rope.clone();
     for e in &batch.edits {
         let mut line = rope.line_start(e.new_start);
+        // After nothing but blanks, a new line gets the same.
+        let end = rope.line_end(line);
+        let mut copied = (m::first_non_blank(&rope, line) >= end).then(|| rope.text(line..end));
         loop {
             let before = indenter.blanks(line);
             line = rope.line_end(line) + 1;
             if line > e.new_end {
                 break;
             }
-            let first = m::first_non_blank(&rope, line);
+            // The caret stays in front of blanks that followed it.
+            let first = m::first_non_blank(&rope, line).min(e.new_end);
             if first == rope.line_end(line) && line < rope.line_start(e.new_end) {
                 continue;
             }
             // With only comments above there is nothing else to go by.
-            let blanks = match indenter.above(line) {
-                Some(_) => indenter.of_new_line(line, &before),
-                None => before,
+            let blanks = match (&copied, indenter.above(line)) {
+                (Some(blanks), _) => blanks.clone(),
+                (None, Some(_)) => indenter.of_new_line(line, &before),
+                (None, None) => before,
             };
             let mut all = format!("{blanks}{}", rope.text(line..first));
             if indenter.o.spaces {
@@ -362,6 +367,7 @@ pub fn insert_lines(app: &mut App, v: ViewId, text: &str) {
             }
             indenter.new.insert(line, all.clone());
             changes.push((line..first, all.into_bytes()));
+            copied = None;
         }
     }
     let more = app.edit(v, &changes);

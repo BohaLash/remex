@@ -98,6 +98,22 @@ fn smart_expansion() {
     }
 }
 
+/// After nothing but blanks, a new line gets the same blanks.
+#[test]
+fn several_line_breaks() {
+    let mut t = Test::new("breaks");
+    for (from, to) in [
+        ("def f():\n    x = 1\n|", "def f():\n    x = 1\n\n\n|"),
+        ("def f():\n |   x = 1\n", "def f():\n \n\n |   x = 1\n"),
+        ("def f():|\n    x = 1\n", "def f():\n\n    |\n    x = 1\n"),
+    ] {
+        let v = t.open("Python", from);
+        t.app.view_mut(v).options.spaces = true;
+        t.run("insert", r#"{"characters": "\n\n"}"#);
+        t.expect(to);
+    }
+}
+
 /// One history for text and selections, as in Sublime Text.
 #[test]
 fn soft_undo() {

@@ -100,7 +100,7 @@ impl Regex {
 
     pub fn with_options(pattern: &str, options: Options) -> Result<Regex, Error> {
         let ast = parse::parse(pattern, options)?;
-        compile::compile(ast, options.not_empty)
+        compile::compile(ast, options)
     }
 
     /// Number of groups including the whole match.

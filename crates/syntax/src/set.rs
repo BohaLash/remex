@@ -239,7 +239,8 @@ impl Matcher {
             list.clear();
             list.extend(regexes.iter().filter_map(|&(i, r)| match u8::try_from(b) {
                 _ if inside && r.is_at_line_start() => None,
-                Ok(b) => r.first_bytes().contains(b).then(|| (i, r.second_bytes(b))),
+                // Zero would leave it out at the end of the text too.
+                Ok(b) => r.first_bytes().contains(b).then(|| (i, r.second_bytes(b).max(1))),
                 Err(_) => r.can_match_at_end().then_some((i, u32::MAX)),
             }));
             let known = lists.iter().position(|l| tries[l.0 as usize..l.1 as usize] == list[..]);

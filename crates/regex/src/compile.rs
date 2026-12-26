@@ -2,7 +2,7 @@
 
 use crate::class::{ByteSet, Class, Item, fold_variants};
 use crate::parse::{Assert, Ast, BackrefTo, CallTo, Parsed};
-use crate::{Error, Regex};
+use crate::{Error, Options, Regex};
 
 const MAX_PROGRAM: usize = 200_000;
 const MAX_LOOKBEHIND: u32 = 255;
@@ -62,6 +62,16 @@ pub enum Inst {
     Fail,
     SubMatch,
     Match,
+}
+
+impl Inst {
+    /// Sublime Text has another engine for patterns with these. Only there
+    /// `\Z` also matches before a line feed at the end.
+    fn is_special(&self) -> bool {
+        let possessive = matches!(self, Inst::RepeatSet { greed: Greed::Possessive, .. });
+        possessive
+            || matches!(self, Inst::Backref(..) | Inst::Behind { .. } | Inst::Atomic { .. } | Inst::Call(_))
+    }
 }
 
 /// Alternatives in their order, and which of them to try before each byte and
@@ -139,7 +149,7 @@ fn err(message: &str) -> Error {
     Error { message: message.to_owned(), offset: 0 }
 }
 
-pub fn compile(p: Parsed, not_empty: bool) -> Result<Regex, Error> {
+pub fn compile(p: Parsed, options: Options) -> Result<Regex, Error> {
     let mut c = Compiler {
         prog: vec![],
         classes: vec![],
@@ -168,12 +178,19 @@ pub fn compile(p: Parsed, not_empty: bool) -> Result<Regex, Error> {
             *target = c.calls.iter().find(|(g, _)| g == target).unwrap().1;
         }
     }
+    if !options.search && !c.prog.iter().any(Inst::is_special) {
+        for inst in &mut c.prog {
+            if let Inst::Assert(a @ Assert::TextEndNl) = inst {
+                *a = Assert::TextEnd;
+            }
+        }
+    }
     let reqs = c.requirements();
     c.possessify(&reqs);
     c.fill_choices(&reqs);
     // `\K` moves the start, and a match before it counts as empty.
     let moves = c.prog.iter().any(|i| matches!(i, Inst::Keep));
-    let mut start = Start { empty: !not_empty || moves, budget: 400, ..Start::default() };
+    let mut start = Start { empty: !options.not_empty || moves, budget: 400, ..Start::default() };
     c.starts(0, &reqs, &mut start);
     let line_start = c.only_at_line_start(0, &mut 100);
     let (mut first, at_end) = reqs[0];
@@ -188,7 +205,7 @@ pub fn compile(p: Parsed, not_empty: bool) -> Result<Regex, Error> {
         names: c.names,
         first,
         at_end: at_end && start.empty,
-        not_empty,
+        not_empty: options.not_empty,
         pairs: start.pairs,
         line_start,
         has_backrefs: c.backrefs,

@@ -48,9 +48,8 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, v: ViewId, r: Rect) {
     page.size = (doc.width, doc.height);
     view.size = (r.w, r.h);
     view.clamp_scroll();
-    if view.animate(p.animations.seconds) {
-        (ui.moving, ui.scrolling) = (true, true);
-    }
+    ui.moving |= view.animate(p.animations.seconds);
+    ui.placed(v, (view.scroll.0, view.shown_y));
     let (x, y) = (r.x - view.scroll.0, r.y - view.shown_y as f32);
     ui.hit(r, Target::Page(v));
     p.clipped(r, |p| {

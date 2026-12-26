@@ -236,8 +236,8 @@ pub struct Ui {
     pub(crate) views: HashMap<ViewId, ViewCache>,
     /// Something moves by itself and needs the next frame.
     pub(crate) moving: bool,
-    /// Text on the screen glides to another place.
-    pub(crate) scrolling: bool,
+    /// When something on the screen went to another place last.
+    shifted: Option<Instant>,
     wake: Option<Duration>,
     /// When something other than the carets has to change.
     due: Option<Instant>,
@@ -286,7 +286,7 @@ impl Ui {
             wheel: 0.0,
             views: HashMap::new(),
             moving: false,
-            scrolling: false,
+            shifted: None,
             wake: None,
             due: None,
             carets: None,
@@ -313,8 +313,19 @@ impl Ui {
         self.moving
     }
 
+    /// Does something large move, by itself or with the mouse? Then halves of two
+    /// frames must not be on the screen. This includes a moment after it, when
+    /// the last of these frames may still be on their way.
     pub fn is_scrolling(&self) -> bool {
-        self.scrolling
+        self.shifted.is_some_and(|t| t.elapsed() < Duration::from_millis(150))
+    }
+
+    /// The contents of a view are drawn at this place.
+    pub(crate) fn placed(&mut self, view: ViewId, at: (f32, f64)) {
+        let before = self.views.entry(view).or_default().place.replace(at);
+        if before.is_some_and(|b| b != at) {
+            self.shifted = Some(Instant::now());
+        }
     }
 
     pub fn mouse_position(&self) -> Option<(f32, f32)> {
@@ -473,7 +484,7 @@ impl Ui {
 
     fn frame(&mut self, app: &mut App, backend: &dyn Backend, seconds: f32) {
         self.asked_select(app);
-        (self.moving, self.scrolling) = (false, false);
+        self.moving = false;
         self.wake = None;
         self.carets = None;
         self.hits.clear();
@@ -1078,6 +1089,9 @@ impl Ui {
         self.mouse = Some(at);
         app.redraw = true;
         let Some(mut drag) = self.drag.take() else { return };
+        if !matches!(drag, Drag::Select { .. } | Drag::Columns { .. } | Drag::Text { .. }) {
+            self.shifted = Some(Instant::now());
+        }
         match &mut drag {
             Drag::Select { view, by, origin, before, subtract } if app.views.contains_key(view) => {
                 let v = *view;
@@ -1437,7 +1451,7 @@ impl Ui {
 
     /// Scrolls whatever is at the mouse.
     pub fn scroll(&mut self, app: &mut App, at: (f32, f32), dx: f32, dy: f32, held: u8) {
-        self.mouse = Some(at);
+        (self.mouse, self.shifted) = (Some(at), Some(Instant::now()));
         app.redraw = true;
         let in_list = |t: &Target| {
             matches!(

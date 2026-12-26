@@ -590,8 +590,8 @@ impl Shell {
         let sync = with_window || !w.shown;
         layer.setPresentsWithTransaction(sync);
         // Without waiting for the display the effect of a key is seen 8 ms
-        // earlier. It makes motion a little uneven, though, and a full screen
-        // could show halves of two frames.
+        // earlier. But the screen may show halves of two frames then, which can
+        // be seen when text moves, and always in full screen.
         let full_screen = w.ns.styleMask().contains(NSWindowStyleMask::FullScreen);
         let wait = full_screen || w.ui.is_scrolling();
         if layer.displaySyncEnabled() != wait {

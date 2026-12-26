@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 /// Things that depend on text and selection and take a while to find.
 #[derive(Default)]
 pub struct ViewCache {
+    /// How far it was scrolled in the last frame.
+    pub(crate) place: Option<(f32, f64)>,
     brackets: Option<(u64, usize, Option<(usize, usize)>)>,
     bracket_search: Brackets,
     hunks: Option<((u64, u64), Rc<Vec<Hunk>>)>,
@@ -407,9 +409,8 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
         let (view, b) = app.both(v);
         let rows = view.visible_rows();
         view.discover_giants(&b.rope, rows);
-        if view.animate(p.animations.seconds) {
-            (ui.moving, ui.scrolling) = (true, true);
-        }
+        ui.moving |= view.animate(p.animations.seconds);
+        ui.placed(v, (view.scroll.0, view.shown_y));
     }
     app.highlight_visible(v, Duration::from_millis(if widget { 1 } else { 4 }));
     let rope = app.rope(v);

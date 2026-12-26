@@ -549,6 +549,39 @@ fn menus() {
     let _ = (Value::Null, Rect::default());
 }
 
+/// Frames wait for the display while something moves, and appear at once while
+/// someone types.
+#[test]
+fn knows_what_scrolls() {
+    let mut s = Screen::new("ui-scrolls");
+    let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+    let v = s.t.open("", &text);
+    s.draw();
+    std::thread::sleep(Duration::from_millis(160));
+    let quiet = |s: &mut Screen| {
+        std::thread::sleep(Duration::from_millis(160));
+        s.draw();
+        assert!(!s.ui.is_scrolling());
+    };
+    quiet(&mut s);
+    s.t.app.run_in(Some(s.t.w), None, "insert", &json::parse(r#"{"characters": "a"}"#).unwrap());
+    s.draw();
+    assert!(!s.ui.is_scrolling());
+    // The wheel or a trackpad.
+    s.ui.scroll(&mut s.t.app, (400.0, 300.0), 0.0, -7.0, 0);
+    s.draw();
+    assert!(s.ui.is_scrolling() && s.t.app.view(v).shown_y == 7.0);
+    // Still for a moment, as the last frames are on their way.
+    s.draw();
+    assert!(s.ui.is_scrolling());
+    quiet(&mut s);
+    // Whatever else moves the text.
+    s.t.app.view_mut(v).scroll_by(0.0, 50.0);
+    s.draw();
+    assert!(s.ui.is_scrolling());
+    quiet(&mut s);
+}
+
 /// Rows that are cut off do not get clicks for what is below them.
 #[test]
 fn status_bar_below_a_long_side_bar() {

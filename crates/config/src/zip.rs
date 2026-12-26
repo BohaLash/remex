@@ -1,8 +1,10 @@
-//! Read-only access to zip archives (`.sublime-package`).
+//! Read-only access to zip archives (`.sublime-package`), and to the packs of
+//! files inside of the app, which are smaller.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::Mutex;
 
 enum Data {
     File(File, u64),
@@ -14,12 +16,22 @@ struct Entry {
     offset: u64,
     packed: usize,
     size: usize,
-    deflated: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    Stored,
+    Deflated,
+    /// A part of a block of a pack: where it starts, and the size of the block.
+    Part(usize, usize),
 }
 
 pub struct Zip {
     data: Data,
     entries: Vec<Entry>,
+    /// The last block that was read and where it is: files that are read one
+    /// after the other are often in the same.
+    last: Mutex<(u64, Vec<u8>)>,
 }
 
 fn u16_at(b: &[u8], i: usize) -> usize {
@@ -37,8 +49,38 @@ impl Zip {
         Zip::index(Data::File(file, len))
     }
 
+    /// A zip archive, or what `pack` made.
     pub fn from_static(bytes: &'static [u8]) -> Option<Zip> {
-        Zip::index(Data::Static(bytes))
+        if bytes.starts_with(PACK) { Zip::unpack(bytes) } else { Zip::index(Data::Static(bytes)) }
+    }
+
+    fn new(data: Data, entries: Vec<Entry>) -> Zip {
+        Zip { data, entries, last: Mutex::default() }
+    }
+
+    fn unpack(bytes: &'static [u8]) -> Option<Zip> {
+        let index = 8 + u32_at(bytes, 4);
+        let list = miniz_oxide::inflate::decompress_to_vec(bytes.get(8..index)?).ok()?;
+        let count = u32_at(&list, 0);
+        // Offset, packed size, size, and how much of it is known already.
+        let mut blocks = Vec::with_capacity(count);
+        let mut offset = index;
+        for b in list.get(4..4 + count * 8)?.chunks(8) {
+            blocks.push((offset, u32_at(b, 0), u32_at(b, 4), 0));
+            offset += u32_at(b, 0);
+        }
+        let mut entries = Vec::new();
+        let mut rest = &list[4 + count * 8..];
+        while let Some(end) = rest.iter().skip(6).position(|&b| b == 0) {
+            let size = u32_at(rest, 2);
+            let block = blocks.get_mut(u16_at(rest, 0))?;
+            let kind = Kind::Part(block.3, block.2);
+            let name = String::from_utf8(rest[6..6 + end].to_vec()).ok()?;
+            entries.push(Entry { name, offset: block.0 as u64, packed: block.1, size, kind });
+            block.3 += size;
+            rest = &rest[7 + end..];
+        }
+        Some(Zip::new(Data::Static(bytes), entries))
     }
 
     fn read_at(data: &Data, offset: u64, len: usize) -> Option<Vec<u8>> {
@@ -84,13 +126,13 @@ impl Zip {
                     offset: u32_at(&dir, p + 42) as u64,
                     packed: u32_at(&dir, p + 20),
                     size: u32_at(&dir, p + 24),
-                    deflated: u16_at(&dir, p + 10) == 8,
+                    kind: if u16_at(&dir, p + 10) == 8 { Kind::Deflated } else { Kind::Stored },
                 });
             }
             p += 46 + n + extra + comment;
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Some(Zip { data, entries })
+        Some(Zip::new(data, entries))
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -107,18 +149,79 @@ impl Zip {
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
         let e = self.find(name)?;
+        if let Kind::Part(start, whole) = e.kind {
+            return self.part(e, start, whole);
+        }
         let header = Self::read_at(&self.data, e.offset, 30)?;
         let start = e.offset + 30 + (u16_at(&header, 26) + u16_at(&header, 28)) as u64;
         let raw = Self::read_at(&self.data, start, e.packed)?;
-        if e.deflated {
-            miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, e.size).ok()
-        } else {
-            Some(raw)
+        match e.kind {
+            Kind::Deflated => miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, e.size).ok(),
+            _ => Some(raw),
         }
+    }
+
+    fn part(&self, e: &Entry, start: usize, whole: usize) -> Option<Vec<u8>> {
+        let block = || {
+            let raw = Self::read_at(&self.data, e.offset, e.packed)?;
+            miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, whole).ok()
+        };
+        if whole == e.size {
+            return block();
+        }
+        let mut last = self.last.lock().unwrap();
+        if last.0 != e.offset {
+            *last = (e.offset, block()?);
+        }
+        last.1.get(start..start + e.size).map(<[u8]>::to_vec)
     }
 }
 
-/// Writes a zip archive, used at build time to bundle the default packages.
+const PACK: &[u8] = b"RPK1";
+/// Smaller files are packed together, up to so many bytes.
+const SMALL: usize = 4096;
+const BLOCK: usize = 16384;
+
+/// Packs files for `from_static`, used at build time. Small files share blocks
+/// with others of their kind, which makes them much smaller than in a zip.
+pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut files: Vec<_> = files.iter().collect();
+    files.sort();
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    let mut open = std::collections::HashMap::new();
+    let mut names = Vec::new();
+    for (name, body) in files {
+        let kind = name.rsplit('.').next();
+        let shared = open.get(&kind).copied().filter(|&i: &usize| blocks[i].len() + body.len() <= BLOCK);
+        let block = if body.len() < SMALL { shared } else { None }.unwrap_or_else(|| {
+            blocks.push(Vec::new());
+            blocks.len() - 1
+        });
+        if body.len() < SMALL {
+            open.insert(kind, block);
+        }
+        blocks[block].extend(body);
+        names.extend((block as u16).to_le_bytes());
+        names.extend((body.len() as u32).to_le_bytes());
+        names.extend(name.as_bytes());
+        names.push(0);
+    }
+    let packed: Vec<_> = blocks.iter().map(|b| miniz_oxide::deflate::compress_to_vec(b, 10)).collect();
+    let mut list = (blocks.len() as u32).to_le_bytes().to_vec();
+    for (b, p) in blocks.iter().zip(&packed) {
+        list.extend((p.len() as u32).to_le_bytes());
+        list.extend((b.len() as u32).to_le_bytes());
+    }
+    list.extend(names);
+    let list = miniz_oxide::deflate::compress_to_vec(&list, 10);
+    let mut out = PACK.to_vec();
+    out.extend((list.len() as u32).to_le_bytes());
+    out.extend(list);
+    out.extend(packed.concat());
+    out
+}
+
+/// Writes a zip archive.
 pub fn write(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut dir = Vec::new();

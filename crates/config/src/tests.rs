@@ -187,3 +187,18 @@ fn places_in_a_list_count_from_0() {
     let places = crate::json::places_in_list(text, "rules", "y").unwrap();
     assert_eq!(places, [Some((4, 16)), None, Some((5, 18))]);
 }
+
+#[test]
+fn packs_give_back_their_files() {
+    let body = |i: usize| format!("text {i} ").repeat(i * 7).into_bytes();
+    let mut files: Vec<(String, Vec<u8>)> =
+        (0..300).map(|i| (format!("P{}/f{i}.{}", i % 7, ["a", "b", "c"][i % 3]), body(i))).collect();
+    files.push(("Zero/empty.a".into(), vec![]));
+    let z = zip::Zip::from_static(zip::pack(&files).leak()).unwrap();
+    for (name, body) in &files {
+        assert_eq!(z.read(name).as_ref(), Some(body), "{name}");
+    }
+    assert_eq!(z.names().count(), files.len());
+    assert!(z.names().is_sorted());
+    assert!(z.read("P0/nothing.a").is_none());
+}

@@ -20,5 +20,5 @@ fn main() {
     collect(&Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("python"), "", &mut files);
     files.sort();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    std::fs::write(out.join("python.zip"), remex_config::zip::write(&files)).unwrap();
+    std::fs::write(out.join("python.pack"), remex_config::zip::pack(&files)).unwrap();
 }

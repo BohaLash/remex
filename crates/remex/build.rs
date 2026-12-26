@@ -33,5 +33,5 @@ fn main() {
         .collect();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out.join("syntaxes.json"), index_to_json(&infos)).unwrap();
-    std::fs::write(out.join("packages.zip"), remex_config::zip::write(&files)).unwrap();
+    std::fs::write(out.join("packages.pack"), remex_config::zip::pack(&files)).unwrap();
 }

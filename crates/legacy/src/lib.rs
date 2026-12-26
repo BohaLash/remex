@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 /// What the host consists of: modules for plugins, and parts of Python and of
 /// Package Control that plugins expect. Packed, as few people need them.
 fn files() -> impl Iterator<Item = (String, Vec<u8>)> {
-    let packed = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/python.zip")));
+    let packed = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/python.pack")));
     let packed = packed.expect("packed when this was built");
     let names: Vec<String> = packed.names().map(str::to_owned).collect();
     names.into_iter().filter_map(move |n| packed.read(&n).map(|bytes| (n, bytes)))

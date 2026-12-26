@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 fn bundle() -> Bundle {
-    let packages = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/packages.zip"))).map(Arc::new);
+    let packages = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/packages.pack"))).map(Arc::new);
     let index = json::parse(include_str!(concat!(env!("OUT_DIR"), "/syntaxes.json"))).unwrap_or_default();
     Bundle { packages, syntaxes: index.items().iter().filter_map(SyntaxInfo::from_value).collect() }
 }

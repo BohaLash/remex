@@ -15,9 +15,10 @@ reimagined, Remex is Sublime Text reimagined.
   completions, menus, macros, build systems and settings work as they are, at
   full speed. *Import from Sublime Text* copies what you have.
 - **Runs Python plugins too**, if you want: they are an optional download. Of
-  2,902 packages with plugins that Package Control offers for the Mac, 97.6% load
+  2,902 packages with plugins that Package Control offers for the Mac, 97.8% load
   completely, and 94.7% of the commands compared do the same as in Sublime Text.
-  Old ones are translated from Python 2 on the way. See
+  Old ones are translated from Python 2 on the way: of 364 packages for Sublime
+  Text 2 only, 92% load completely. See
   [Sublime Text packages](docs/sublime.md).
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you
@@ -27,7 +28,7 @@ reimagined, Remex is Sublime Text reimagined.
 
 | | Remex | Sublime Text 4215 | Zed 1.33.0 |
 |---|--:|--:|--:|
-| Size of the app | **4.9 MB** | 140 MB | 191 MB |
+| Size of the app | **4.6 MB** | 140 MB | 191 MB |
 | Launch with a source file | **86 ms** | 285 ms | 250 ms |
 | Launch with a log of 200 MB | **95 ms** | 273 ms | 471 ms |
 | Launch with a log of 1 GB | **97 ms** | 290 ms | not measured |
@@ -66,8 +67,9 @@ settings; Zed ran without language servers and AI. How to read this:
 - *Launch* is the median time from starting the process until its window is on
   the screen, with files already in the cache of the system. It does not tell
   when the text of a large file is complete, which Sublime Text loads after
-  that. With five seconds of rest before each launch Remex took 69 to 87 ms. The
-  first launch of a new build takes about 200 ms. Low Power Mode and the first
+  that. With five seconds of rest before each launch Remex took 69 to 87 ms, and
+  70 to 83 ms on another day, on battery. The window has its text by then; the
+  title bar of the system replaces a picture of it about 35 ms later. The first launch of a new build takes about 200 ms. Low Power Mode and the first
   launch after a restart of the computer were not measured.
 - *Memory* is what the Activity Monitor shows, with all child processes, four to
   ten seconds after the launch, in windows of the size that each editor chooses.

@@ -47,6 +47,12 @@ they do not load otherwise. The tool for that,
 another 0.2 MB. The files of the package stay as they are: the translation is
 kept beside the support, until the package or Remex changes.
 
+A translated plugin also runs as it did in Python 2: text and bytes can be
+mixed, whole numbers divided by whole numbers are whole numbers, and it finds
+its other files as in Sublime Text 2, by their bare names and from its own
+folder. Files that contain only compiled code of Python 2 (`.pyc`) cannot be
+translated.
+
 > **Legacy plugins cost speed.** They run in a process of their own that uses
 > more memory. The window does not wait for them at launch, but they are ready
 > later than the rest. Whenever a plugin has to answer before the editor can go
@@ -113,9 +119,9 @@ all.
 | Packages | | |
 |---|--:|--:|
 | with plugins | 2,902 | |
-| … all plugins load | 2,833 | 97.6% |
-| … some of them load | 29 | 1.0% |
-| … none loads | 40 | 1.4% |
+| … all plugins load | 2,837 | 97.8% |
+| … some of them load | 27 | 0.9% |
+| … none loads | 38 | 1.3% |
 | without plugins | 1,865 | |
 | … all files are read | 1,838 | 98.6% |
 | … a file has a mistake | 27 | 1.4% |
@@ -127,11 +133,33 @@ say that every feature works: many commands need a program, an account or a
 network.
 
 Without the translation from Python 2 there were 96 packages that do not load
-completely; it makes 27 of them work. When Sublime Text Build 4215 got 95 of the
+completely; it makes 31 of them work. When Sublime Text Build 4215 got 95 of the
 96, it loaded only one, BSScript, further than Remex does now. What is left has
 mistakes that no translation can mend, contains tests or tools that are no
 plugins, brings programs for other processors, or misses a library, a program or
 a network.
+
+After the last change to the translation the 463 packages that it could touch,
+that had failed before or that were picked at random were tested again; the other
+results are from before.
+
+### Packages for Sublime Text 2
+
+An older list of Package Control names packages that were made for Sublime Text 2
+only. Current versions of Package Control do not offer them, so they are not part
+of the numbers above. 364 with plugins can still be downloaded, and were tested
+in the same way as unpacked folders:
+
+| Packages | | |
+|---|--:|--:|
+| all plugins load | 336 | 92.3% |
+| some of them load | 14 | 3.8% |
+| none loads | 14 | 3.8% |
+
+Without a translation 190 of them load completely. Most of the rest ask for a
+library, a program or another package that is not there, contain programs for
+other processors, are for Windows only, or have mistakes of their own. Another 92
+packages of that list cannot be downloaded any more.
 
 ## Commands compared with Sublime Text
 

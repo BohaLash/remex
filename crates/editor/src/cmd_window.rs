@@ -605,14 +605,17 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             } else if panel == "console" {
                 show_console(app, w);
             } else if panel.starts_with("output.") {
-                app.widget(w, &panel);
+                // Only what a plugin or a build made before.
                 let x = app.window_mut(w).expect("checked above");
+                if !x.widgets.contains_key(&panel) {
+                    return true;
+                }
                 let input = panel.replacen("output.", "input.", 1);
                 x.panel = Some(panel);
                 if x.inputs.contains_key(&input) {
                     (x.panel_input, x.focus) = (input, Focus::Panel);
                 }
-            } else {
+            } else if matches!(&*panel, "find" | "replace" | "find_in_files" | "incremental_find") {
                 crate::cmd_find::show_panel(app, w, &panel, args);
             }
         }

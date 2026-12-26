@@ -1154,8 +1154,10 @@ class AskCommand(sublime_plugin.TextCommand):
         print("regions", [(r.a, r.b) for r in v.get_regions("k")])
         print("lines", [tuple(r) for r in v.find_all("^$")])
         s = sublime.load_settings("Preferences.sublime-settings")
-        s.set("tab_size", 7); s.erase("tab_size")
-        print("erased", s.get("tab_size"))
+        s.set("tab_size", 7); live = [v.settings().get("tab_size")]
+        s.erase("tab_size")
+        print("live", live, v.settings().get("tab_size"), s.get("tab_size"))
+        print("outside", v.find_by_class(-1, True, 2), v.find_by_class(99, False, 1), v.extract_scope(-1))
         del heard[:]
         v.run_command("move", {"by": "characters", "forward": True})
         quiet = list(heard)
@@ -1173,7 +1175,8 @@ class AskCommand(sublime_plugin.TextCommand):
         "selector True []",
         "regions [(0, 2), (3, 2), (4, 5)]",
         "lines []",
-        "erased 4",
+        "live [7] 4 4",
+        "outside 2 3 (-1, 0)",
         "heard [] ['move']",
     ] {
         assert!(l.said(line), "{line}: {:?}", l.t.app.console);

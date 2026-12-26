@@ -584,7 +584,9 @@ impl App {
     /// Reads all packages again, for example after one was installed.
     pub fn reload_packages(&mut self) {
         let dark = self.prefs.dark;
-        self.prefs = crate::prefs::Prefs::load(self.prefs.paths.clone(), self.prefs.bundle.clone());
+        let new = crate::prefs::Prefs::load(self.prefs.paths.clone(), self.prefs.bundle.clone());
+        new.keep_unsaved(&self.prefs);
+        self.prefs = new;
         self.prefs.dark = dark;
         self.completions.forget();
         let (set, meta) = (self.prefs.syntaxes.clone(), self.prefs.metadata.clone());

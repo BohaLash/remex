@@ -81,6 +81,8 @@ pub struct Prefs {
     pub dark: bool,
     /// Problems found while loading, for the console.
     pub errors: RefCell<Vec<String>>,
+    /// Settings of files that plugins set or erased without saving them.
+    unsaved: RefCell<HashMap<String, HashMap<String, Option<Value>>>>,
 }
 
 impl Prefs {
@@ -115,6 +117,7 @@ impl Prefs {
             themes: RefCell::default(),
             dark: false,
             errors: RefCell::default(),
+            unsaved: RefCell::default(),
         }
     }
 
@@ -145,6 +148,7 @@ impl Prefs {
             themes: RefCell::default(),
             dark: false,
             errors: RefCell::default(),
+            unsaved: RefCell::default(),
         }
     }
 
@@ -154,7 +158,14 @@ impl Prefs {
         if let Some(m) = self.files.borrow().get(name) {
             return m.clone();
         }
-        let all = Arc::new(self.merged(name, |_| true));
+        let mut all = self.merged(name, |_| true);
+        for (key, value) in self.unsaved.borrow().get(name).into_iter().flatten() {
+            match value.clone().or_else(|| self.default_of(name, key)) {
+                Some(v) => drop(all.insert(key.as_str(), v)),
+                None => drop(all.remove(key)),
+            }
+        }
+        let all = Arc::new(all);
         self.files.borrow_mut().insert(name.to_owned(), all.clone());
         all
     }
@@ -162,6 +173,23 @@ impl Prefs {
     /// What a setting of a file is when the user has not changed it.
     pub fn default_of(&self, name: &str, key: &str) -> Option<Value> {
         self.merged(name, |path| !path.starts_with("Packages/User/")).get(key).cloned()
+    }
+
+    pub fn keep_unsaved(&self, before: &Prefs) {
+        self.unsaved.swap(&before.unsaved);
+    }
+
+    /// Changes a setting of a file until the app quits, or erases it. With
+    /// `saved`, the file has it by now.
+    pub fn set_unsaved(&self, name: &str, key: &str, value: Option<Value>, saved: bool) {
+        let mut all = self.unsaved.borrow_mut();
+        let of_file = all.entry(name.to_owned()).or_default();
+        if saved {
+            of_file.remove(key);
+        } else {
+            of_file.insert(key.to_owned(), value);
+        }
+        self.files.borrow_mut().remove(name);
     }
 
     fn merged(&self, name: &str, wanted: impl Fn(&str) -> bool) -> Map {
@@ -254,8 +282,13 @@ impl Prefs {
 
     /// Settings of a syntax: `Python.sublime-settings` for `Python`.
     pub fn syntax_settings(&self, syntax: &str) -> Arc<Map> {
-        let file = syntax.rsplit('/').next().unwrap_or(syntax);
-        let stem = file.rsplit_once('.').map_or(file, |s| s.0);
-        self.settings_file(&format!("{stem}.sublime-settings"))
+        self.settings_file(&syntax_file(syntax))
     }
+}
+
+/// The name of the files with settings for a syntax.
+pub fn syntax_file(syntax: &str) -> String {
+    let file = syntax.rsplit('/').next().unwrap_or(syntax);
+    let stem = file.rsplit_once('.').map_or(file, |s| s.0);
+    format!("{stem}.sublime-settings")
 }

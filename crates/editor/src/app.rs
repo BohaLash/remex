@@ -6,7 +6,7 @@ use crate::keymap::{Condition, Key};
 use crate::layout::Measure;
 use crate::metadata::Metadata;
 use crate::plugin::{Event, Plugins};
-use crate::prefs::Prefs;
+use crate::prefs::{Prefs, syntax_file};
 use crate::region::{Region, Selection};
 use crate::view::{View, ViewId};
 use crate::window::{BLANK, Focus, Window, WindowId};
@@ -456,6 +456,21 @@ impl App {
         self.emit(Event::SettingsChanged(None));
     }
 
+    /// A plugin sets or erases a setting of a file. That counts at once, even
+    /// if it never saves the file.
+    pub fn set_in_file(&mut self, name: &str, key: &str, value: Option<Value>) {
+        self.prefs.set_unsaved(name, key, value, false);
+        let for_all = name == "Preferences.sublime-settings";
+        for v in self.views.keys().copied().collect::<Vec<_>>() {
+            if for_all || syntax_file(self.buffer(v).syntax()) == name {
+                self.refresh_settings(v);
+            }
+        }
+        if for_all {
+            self.effects.push(Effect::ThemeChanged);
+        }
+    }
+
     /// Sets a syntax by its path, or by another name that plugins use. One that
     /// is not there makes it plain text.
     pub fn set_syntax(&mut self, view: ViewId, name: &str) {
@@ -786,7 +801,7 @@ impl App {
             }
         }
         let moved = after != before;
-        if moved && (modified || !name.is_empty()) {
+        if moved && !inner && (modified || !name.is_empty()) {
             if !name.starts_with("soft_") {
                 let v = self.view_mut(view);
                 v.soft_undo.push(before);
@@ -795,9 +810,7 @@ impl App {
                     v.soft_undo.remove(0);
                 }
             }
-            if !inner {
-                self.emit(Event::SelectionModified(view));
-            }
+            self.emit(Event::SelectionModified(view));
         }
         self.view_mut(view).leave_made_lines(&rope);
         if modified || moved {

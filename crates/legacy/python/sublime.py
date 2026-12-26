@@ -460,6 +460,7 @@ class Settings:
         if key not in values or values[key] != value:
             values[key] = value
             _changes.setdefault(self._name, {})[key] = value
+            _call("settings.set", self._name, key, value)
             _notify("file:" + self._name)
 
     def erase(self, key):
@@ -473,6 +474,7 @@ class Settings:
             if default is not None:
                 values[key] = default
             _changes.setdefault(self._name, {})[key] = None
+            _call("settings.set", self._name, key, None)
             if default != old:
                 _notify("file:" + self._name)
 
@@ -1545,11 +1547,16 @@ class View(_Thing):
         return [(_region(r), s) for r, s in self._do("extract_tokens_with_scopes", region)]
 
     def extract_scope(self, pt):
+        if pt < 0:
+            return Region(pt, pt + 1)
         return self._region("extract_scope", pt)
 
     def expand_to_scope(self, pt, selector):
         if pt >= self.size():
             return None
+        if pt < 0:
+            r = self.expand_to_scope(0, selector)
+            return r and Region(pt, max(r.b + pt, 0))
         for r in self.find_by_selector(selector):
             if r.contains(pt):
                 return r

@@ -357,6 +357,11 @@ fn syntax_value(s: &remex_syntax::SyntaxInfo) -> Value {
     .into()
 }
 
+/// Whether searches that begin outside of the text stop at its end.
+fn is_class(app: &App, v: ViewId, rope: &Rope, at: usize, classes: i64, separators: &str) -> bool {
+    motion::classify(rope, at, separators, &app.view(v).options.sub_separators) & classes != 0
+}
+
 /// Matching nothing counts as 0, and the least match as 1.
 fn score(scopes: ScopeStack, selector: &str) -> Value {
     let score = Selector::new(selector).score(scopes);
@@ -370,6 +375,11 @@ fn settings_call(app: &mut App, method: &str, a: &Args) -> Res {
         "load" => Value::Object((*app.prefs.settings_file(&name)).clone()),
         "get" => app.prefs.settings_file(&name).get(a.str(1)?).cloned().unwrap_or_else(|| a.get(2).clone()),
         "default" => app.prefs.default_of(&name, a.str(1)?).into(),
+        // Without a value it is erased.
+        "set" => {
+            app.set_in_file(&name, a.str(1)?, Some(a.get(2).clone()).filter(|v| !v.is_null()));
+            Value::Null
+        }
         // Name and changes, where null removes a key.
         "save" => {
             let path = app.prefs.paths.user().join(&name);
@@ -377,6 +387,7 @@ fn settings_call(app: &mut App, method: &str, a: &Args) -> Res {
             for (k, v) in a.get(1).as_object().iter().flat_map(|m| m.iter()) {
                 let v = Some(v).filter(|v| !v.is_null());
                 text = json::set_key(&text, k, v).map_err(|e| format!("{name}: {e}"))?;
+                app.prefs.set_unsaved(&name, k, None, true);
             }
             std::fs::create_dir_all(app.prefs.paths.user()).map_err(|e| e.to_string())?;
             std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -997,7 +1008,9 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "find_by_class" => {
             let s = separators(app, v, a.text(3));
             let asked = a.int(0, 0);
-            if asked < 0 || asked > rope.char_len() as i64 {
+            if (asked < 0 || asked > rope.char_len() as i64)
+                && is_class(app, v, &rope, at(0), a.int(2, 0), &s)
+            {
                 return Ok(point(at(0)));
             }
             point(motion::find_class(
@@ -1012,7 +1025,8 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "expand_by_class" => {
             let r = region(&rope, a.get(0))?;
             let (classes, s) = (a.int(1, 0), separators(app, v, a.text(2)));
-            if a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64) {
+            let outside = a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64);
+            if outside && is_class(app, v, &rope, r.a, classes, &s) {
                 return Ok(both(r.range()));
             }
             let start =

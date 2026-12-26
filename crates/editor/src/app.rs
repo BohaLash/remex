@@ -427,6 +427,11 @@ impl App {
 
     /// To be called after a setting of the view itself was changed.
     pub fn view_setting_changed(&mut self, view: ViewId, key: &str) {
+        if key == "syntax" {
+            let name = self.view(view).settings.get(key);
+            let name = name.and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            self.set_syntax(view, &name);
+        }
         if key.starts_with("font") || key.starts_with("line_padding") {
             let measure = self.platform.measure(&self.view(view).settings);
             let (v, b) = self.both(view);
@@ -451,18 +456,32 @@ impl App {
         self.emit(Event::SettingsChanged(None));
     }
 
-    pub fn set_syntax(&mut self, view: ViewId, path: &str) {
-        let Some(path) = self.prefs.syntaxes.by_path(path).map(|s| s.path.clone()) else { return };
-        let (set, meta) = (self.prefs.syntaxes.clone(), self.prefs.metadata.clone());
-        let b = self.buffer_mut(view);
-        if b.syntax() == path {
+    /// Sets a syntax by its path, or by another name that plugins use. One that
+    /// is not there makes it plain text.
+    pub fn set_syntax(&mut self, view: ViewId, name: &str) {
+        if name.is_empty() {
             return;
         }
-        b.set_syntax(set, meta, &path);
-        let buffer = b.id;
+        let path = self.prefs.syntaxes.by_any_name(name).map(|s| s.path.clone());
+        let path = path.unwrap_or_else(|| {
+            self.log(format!("there is no syntax {name}"));
+            PLAIN_TEXT.to_owned()
+        });
+        let (set, meta) = (self.prefs.syntaxes.clone(), self.prefs.metadata.clone());
+        let b = self.buffer_mut(view);
+        let (buffer, same) = (b.id, b.syntax() == path);
+        if !same {
+            b.set_syntax(set, meta, &path);
+        }
         for v in self.views_of(buffer) {
-            self.syntax_changed(v);
-            self.refresh_settings(v);
+            if !same {
+                self.syntax_changed(v);
+                self.refresh_settings(v);
+            }
+            // Plugins get back what they gave.
+            if !name.starts_with("scope:") {
+                self.view_mut(v).settings.set("syntax", name.into());
+            }
         }
         self.redraw = true;
     }

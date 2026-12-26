@@ -1241,11 +1241,10 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "syntax" => app.prefs.syntaxes.by_path(app.buffer(v).syntax()).map(syntax_value).into(),
         "assign_syntax" => {
             let name = a.str(0)?;
-            let path = match name.strip_prefix("scope:") {
-                Some(scope) => app.prefs.syntaxes.by_scope(scope).map(|s| s.path.clone()),
-                None => Some(name.to_owned()),
-            };
-            app.set_syntax(v, &path.ok_or("unknown syntax")?);
+            if name.starts_with("scope:") && app.prefs.syntaxes.by_any_name(name).is_none() {
+                return Err("unknown syntax".into());
+            }
+            app.set_syntax(v, name);
             Value::Null
         }
         "symbols" => list(app.symbols(v), |(name, s)| {

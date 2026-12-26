@@ -445,6 +445,28 @@ impl SyntaxSet {
         self.by_path.get(path).map(|&i| &self.infos[i])
     }
 
+    /// What plugins mean: a path, also with the ending that it had in older
+    /// versions, only the name of a file, or `scope:` with a scope.
+    pub fn by_any_name(&self, name: &str) -> Option<&SyntaxInfo> {
+        if let Some(scope) = name.strip_prefix("scope:") {
+            return self.by_scope(scope);
+        }
+        if let Some(found) = self.by_path(name) {
+            return Some(found);
+        }
+        let Some((folder, file)) = name.rsplit_once('/') else {
+            let last =
+                |s: &&SyntaxInfo| s.path.rsplit('/').next().is_some_and(|f| f.eq_ignore_ascii_case(name));
+            return self.infos.iter().filter(last).max_by_key(|s| s.path.to_lowercase());
+        };
+        let newer = file.strip_suffix(".tmLanguage").map(|f| format!("{f}.sublime-syntax"));
+        [Some(file), newer.as_deref()].into_iter().flatten().find_map(|file| {
+            self.infos.iter().find(|s| {
+                s.path.rsplit_once('/').is_some_and(|(d, f)| d == folder && f.eq_ignore_ascii_case(file))
+            })
+        })
+    }
+
     pub fn by_scope(&self, scope: &str) -> Option<&SyntaxInfo> {
         self.by_scope.get(scope).map(|&i| &self.infos[i])
     }

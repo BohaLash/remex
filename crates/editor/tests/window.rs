@@ -690,3 +690,27 @@ fn a_file_is_open_once_whatever_the_case_of_its_name() {
     let v = t.app.open_file(w, &path, Default::default());
     assert_eq!(t.app.open_file(w, &t.home.join("some.TXT"), Default::default()), v);
 }
+
+#[test]
+fn syntaxes_have_several_names() {
+    let mut t = Test::new("syntax-names");
+    let v = t.open("", "x");
+    for (name, found) in [
+        ("Packages/Python/Python.tmLanguage", "Python/Python.sublime-syntax"),
+        ("json.sublime-syntax", "JSON/JSON.sublime-syntax"),
+        ("Packages/Python/python.sublime-syntax", "Python/Python.sublime-syntax"),
+        ("scope:source.json", "JSON/JSON.sublime-syntax"),
+        ("", "JSON/JSON.sublime-syntax"),
+        ("Python.tmLanguage", "Text/Plain text.tmLanguage"),
+        ("Packages/Text/Plain text.tmLanguage", "Text/Plain text.tmLanguage"),
+    ] {
+        t.app.set_syntax(v, name);
+        assert_eq!(t.app.buffer(v).syntax(), format!("Packages/{found}"), "{name}");
+    }
+    // The setting does the same, and keeps what it was given.
+    let name = "Packages/JavaScript/JavaScript.tmLanguage";
+    t.app.view_mut(v).settings.set("syntax", name.into());
+    t.app.view_setting_changed(v, "syntax");
+    assert_eq!(t.app.buffer(v).syntax(), "Packages/JavaScript/JavaScript.sublime-syntax");
+    assert_eq!(t.app.view(v).settings.get("syntax").and_then(|s| s.as_str()), Some(name));
+}

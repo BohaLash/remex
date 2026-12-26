@@ -1,0 +1,91 @@
+%YAML 1.2
+---
+# A color for each column. After eight columns they start again. The scopes are
+# such that any color scheme has different colors for them.
+name: CSV (Rainbow)
+scope: text.csv.rainbow
+version: 2
+extends: CSV.sublime-syntax
+file_extensions: [csv, tsv, psv]
+
+contexts:
+  main:
+    - match: (?={{before}}\t)
+      set: scope:text.csv.rainbow.tab#rest-of-file
+    - match: (?={{before}}\|)
+      set: scope:text.csv.rainbow.pipe#rest-of-file
+    - match: (?={{before}};)
+      set: scope:text.csv.rainbow.semicolon#rest-of-file
+    - match: (?=.)
+      set: rest-of-file
+
+  rest-of-file:
+    - match: (?=.)
+      push: column-1
+
+  field:
+    - match: \n
+      pop: 1
+    - match: '{{start}} *"'
+      push: quoted
+
+  quoted:
+    - match: '""'
+    - match: '"'
+      pop: 1
+
+  column-1:
+    - meta_content_scope: meta.column.1.csv support.function.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-2
+
+  column-2:
+    - meta_content_scope: meta.column.2.csv constant.numeric.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-3
+
+  column-3:
+    - meta_content_scope: meta.column.3.csv string.unquoted.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-4
+
+  column-4:
+    - meta_content_scope: meta.column.4.csv keyword.other.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-5
+
+  column-5:
+    - meta_content_scope: meta.column.5.csv entity.other.attribute-name.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-6
+
+  column-6:
+    - meta_content_scope: meta.column.6.csv support.type.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-7
+
+  column-7:
+    - meta_content_scope: meta.column.7.csv entity.name.tag.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-8
+
+  column-8:
+    - meta_content_scope: meta.column.8.csv variable.parameter.csv
+    - include: field
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+      set: column-1

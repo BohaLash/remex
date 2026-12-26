@@ -1,0 +1,16 @@
+%YAML 1.2
+---
+name: CSV (Rainbow, Pipe)
+scope: text.csv.rainbow.pipe
+version: 2
+hidden: true
+extends: CSV (Rainbow).sublime-syntax
+
+variables:
+  delimiter: '\|'
+  digits: '[\d.,]'
+
+contexts:
+  main:
+    - match: (?=.)
+      set: rest-of-file

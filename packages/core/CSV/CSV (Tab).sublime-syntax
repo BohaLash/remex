@@ -1,0 +1,16 @@
+%YAML 1.2
+---
+name: CSV (Tab)
+scope: text.csv.tab
+version: 2
+hidden: true
+extends: CSV.sublime-syntax
+
+variables:
+  delimiter: '\t'
+  digits: '[\d.,]'
+
+contexts:
+  main:
+    - match: (?=.)
+      set: [rest-of-file, header]

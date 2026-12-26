@@ -1,0 +1,16 @@
+%YAML 1.2
+---
+name: CSV (Pipe)
+scope: text.csv.pipe
+version: 2
+hidden: true
+extends: CSV.sublime-syntax
+
+variables:
+  delimiter: '\|'
+  digits: '[\d.,]'
+
+contexts:
+  main:
+    - match: (?=.)
+      set: [rest-of-file, header]

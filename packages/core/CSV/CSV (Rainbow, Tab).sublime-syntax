@@ -1,0 +1,16 @@
+%YAML 1.2
+---
+name: CSV (Rainbow, Tab)
+scope: text.csv.rainbow.tab
+version: 2
+hidden: true
+extends: CSV (Rainbow).sublime-syntax
+
+variables:
+  delimiter: '\t'
+  digits: '[\d.,]'
+
+contexts:
+  main:
+    - match: (?=.)
+      set: rest-of-file

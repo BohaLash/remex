@@ -109,6 +109,8 @@ mod tests {
             ("a.cljc", "ClojureScript"),
             ("a.PY", "Python"),
             ("Makefile", "Makefile"),
+            ("a.csv", "CSV (Rainbow)"),
+            ("a.tsv", "CSV (Rainbow)"),
         ] {
             assert_eq!(set.by_file_name(file).map(|s| s.name.as_str()), Some(name), "{file}");
         }

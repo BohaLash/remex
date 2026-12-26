@@ -1,0 +1,6 @@
+{
+	// Tabs and spaces at the end of a line may be empty columns.
+	"trim_trailing_white_space_on_save": "none",
+	"translate_tabs_to_spaces": false,
+	"word_wrap": false
+}

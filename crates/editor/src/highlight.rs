@@ -94,6 +94,8 @@ pub struct Highlighter {
     finder: SymbolFinder,
     /// Spans of a huge file by the byte where their chunk starts.
     local: HashMap<usize, LineSpans>,
+    /// The state that its other chunks start in.
+    rest: Option<State>,
 }
 
 /// Work for another thread: parse chunks in order until states converge.
@@ -269,6 +271,7 @@ impl Highlighter {
             version: 0,
             finder: SymbolFinder::default(),
             local: HashMap::new(),
+            rest: None,
         };
         h.reset(rope);
         h
@@ -278,6 +281,7 @@ impl Highlighter {
     pub fn reset(&mut self, rope: &Rope) {
         self.version = unique();
         self.local.clear();
+        self.rest = None;
         self.cursor = (0, 0);
         self.frontier = 0;
         self.chunks = if rope.len() > MAX_PARSED { vec![] } else { split_lines(rope.line_count()).collect() };
@@ -318,6 +322,7 @@ impl Highlighter {
         self.version = unique();
         self.local.clear();
         if self.is_huge() {
+            self.rest = self.rest.take().filter(|_| line > 0);
             return;
         }
         let (from, first) = self.locate(line);
@@ -490,6 +495,25 @@ impl Highlighter {
         Some((spans, line - first))
     }
 
+    /// The state in which a chunk of a huge file starts. Of all lines before it
+    /// only the first is read, for syntaxes that learn something from it.
+    fn local_start(&mut self, rope: &Rope, first: usize) -> State {
+        let start = self.parser.start(&self.syntax);
+        if first == 0 {
+            return start;
+        }
+        if self.rest.is_none() {
+            let mut lines = Lines::new(rope, 0);
+            let mut end = start.clone();
+            self.parser.run(start.clone(), 0, &mut |i, out| lines.read(i, out), &mut |_, _, state| {
+                end = state.clone();
+                false
+            });
+            self.rest = Some(self.parser.rest_of_file(&end).unwrap_or(start));
+        }
+        self.rest.clone().expect("just made")
+    }
+
     /// In huge files parsing starts anew at every chunk.
     fn local_spans(&mut self, rope: &Rope, line: usize) -> Option<(LineSpans, usize)> {
         let first = line / CHUNK * CHUNK;
@@ -497,7 +521,7 @@ impl Highlighter {
         if let Some(s) = self.local.get(&at) {
             return Some((s.clone(), line - first));
         }
-        let start = self.parser.start(&self.syntax);
+        let start = self.local_start(rope, first);
         let (spans, _) =
             parse_chunk(&mut self.parser, &mut self.finder, &self.meta, rope, first, CHUNK, start, true);
         if self.local.len() >= KEEP {
@@ -534,7 +558,8 @@ impl Highlighter {
     /// files, and lines and columns there.
     pub fn contexts_at(&mut self, rope: &Rope, at: usize) -> Vec<(String, String, usize, usize)> {
         let line = rope.byte_to_line(at);
-        let (mut state, mut first) = (self.parser.start(&self.syntax), line / CHUNK * CHUNK);
+        let mut first = line / CHUNK * CHUNK;
+        let mut state = self.local_start(rope, first);
         if !self.is_huge() {
             self.advance(rope, line, Duration::from_secs(1));
             let (i, start) = self.locate(line);
@@ -588,5 +613,44 @@ impl Highlighter {
             first += c.lines;
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remex_config::Packages;
+    use std::path::Path;
+
+    fn highlighter(syntax: &str, text: &str) -> (Highlighter, Rope) {
+        let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/core");
+        let packages = Arc::new(Packages::load(None, Path::new("/nonexistent"), &core, &[]));
+        let set = Arc::new(SyntaxSet::load(packages, vec![]));
+        let rope = Rope::from(text);
+        (Highlighter::new(set, Arc::new(Metadata::default()), syntax, &rope), rope)
+    }
+
+    fn ends(h: &mut Highlighter, rope: &Rope, line: usize) -> Vec<u32> {
+        let (spans, i) = h.spans(rope, line).unwrap();
+        spans[i].iter().map(|s| s.end).collect()
+    }
+
+    /// The rows look like other delimiters, but the first line has a tab.
+    #[test]
+    fn huge_files_remember_the_first_line() {
+        for name in ["CSV", "CSV (Rainbow)"] {
+            let text = format!("a\tb\n{}", "x;y,z|\tw\n".repeat(1000));
+            let (mut h, mut rope) = highlighter(&format!("Packages/CSV/{name}.sublime-syntax"), &text);
+            h.advance(&rope, 900, Duration::from_secs(9));
+            let normal = ends(&mut h, &rope, 900);
+            assert!(normal.starts_with(&[6, 7]), "{name}: {normal:?}");
+            // What `reset` does with a file that is too large.
+            h.chunks.clear();
+            assert_eq!(ends(&mut h, &rope, 900), normal, "{name}");
+            // Another first line changes all others.
+            rope.replace(0..3, b"a;b");
+            h.edited(0, 0, 0);
+            assert!(ends(&mut h, &rope, 900).starts_with(&[1, 2]), "{name}");
+        }
     }
 }

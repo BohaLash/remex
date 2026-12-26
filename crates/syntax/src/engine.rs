@@ -359,6 +359,20 @@ impl Parser {
         out
     }
 
+    /// The state in the context `rest-of-file`, if `state` is in it or above it.
+    /// A syntax has it to tell that all that follows the first line is read
+    /// alike, so that reading can begin anywhere in a very large file.
+    pub fn rest_of_file(&self, state: &State) -> Option<State> {
+        let mut entry = Some(&state.top);
+        while let Some(e) = entry {
+            if self.set.origin_of(&e.matcher).is_some_and(|(_, name)| name == "rest-of-file") {
+                return Some(State { top: e.clone(), branches: vec![] });
+            }
+            entry = e.parent.as_ref();
+        }
+        None
+    }
+
     /// Paths and names of the contexts at a place of a line, innermost first.
     /// `state` is the one before the line.
     pub fn contexts_at(&mut self, mut state: State, text: &str, at: usize) -> Vec<(String, String)> {

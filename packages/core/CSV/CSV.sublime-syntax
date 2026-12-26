@@ -1,0 +1,62 @@
+%YAML 1.2
+---
+# Dims delimiters and quotes, and colors the header and numbers. Files open with
+# "CSV (Rainbow)", unless you choose this one for them in the menu.
+#
+# The first line that is not empty tells the delimiter: a tab if it has one,
+# or else |, a semicolon or a comma. A hidden syntax for each of the others only
+# changes the variables.
+name: CSV
+scope: text.csv
+version: 2
+
+variables:
+  delimiter: ','
+  digits: '[\d.]'
+  start: (?:^|(?<={{delimiter}}))
+  number: '{{start}} *[-+]?\d{{digits}}*(?:[eE][-+]?\d+)?%?(?= *(?:{{delimiter}}|$))'
+  # Text without the inside of quotes.
+  before: ^(?:"[^"\n]*"|[^"\n])*?
+
+contexts:
+  main:
+    - match: (?={{before}}\t)
+      set: ['scope:text.csv.tab#rest-of-file', 'scope:text.csv.tab#header']
+    - match: (?={{before}}\|)
+      set: ['scope:text.csv.pipe#rest-of-file', 'scope:text.csv.pipe#header']
+    - match: (?={{before}};)
+      set: ['scope:text.csv.semicolon#rest-of-file', 'scope:text.csv.semicolon#header']
+    - match: (?=.)
+      set: [rest-of-file, header]
+
+  # Remex knows this name: in very large files, which it colors in parts, each
+  # part starts here if the first line of the file led here. So the delimiter is
+  # the same everywhere.
+  rest-of-file:
+    - include: fields
+    - match: '{{number}}'
+      scope: constant.numeric.csv
+
+  # Data without a header often has a number in its first line.
+  header:
+    - meta_content_scope: meta.header.csv entity.other.attribute-name.csv
+    - match: ^(?=.*{{number}})
+      pop: 1
+    - match: \n
+      pop: 1
+    - include: fields
+
+  fields:
+    - match: '{{delimiter}}'
+      scope: punctuation.separator.csv
+    - match: '{{start}} *(")'
+      captures:
+        1: punctuation.section.quoted.begin.csv
+      push: quoted
+
+  quoted:
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.section.quoted.end.csv
+      pop: 1

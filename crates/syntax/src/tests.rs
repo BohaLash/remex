@@ -273,3 +273,45 @@ fn the_last_package_of_the_alphabet_gets_a_file() {
     assert_eq!(s.detect(Some("x.one"), "").unwrap().path, "Packages/Zoo/Z.sublime-syntax");
     assert_eq!(s.detect(Some("x.two"), "").unwrap().path, "Packages/User/U.sublime-syntax");
 }
+
+/// Pieces of a text in the bundled CSV syntaxes, with a mark for each column, or
+/// for numbers, delimiters and the header.
+fn csv(name: &str, text: &str) -> String {
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/core");
+    let packages = Packages::load(None, std::path::Path::new("/nonexistent"), &core, &[]);
+    let set = Arc::new(SyntaxSet::load(Arc::new(packages), vec![]));
+    for s in set.syntaxes().iter().filter(|s| s.path.starts_with("Packages/CSV/")) {
+        assert_eq!(set.problems(&s.path), Vec::<String>::new(), "{}", s.path);
+    }
+    let marked = scopes(&set, &format!("Packages/CSV/{name}.sublime-syntax"), text);
+    let mark = |s: &String| {
+        let (text, scopes) = s.rsplit_once('=').unwrap();
+        let kind = scopes.split(' ').next_back().unwrap();
+        let kind = scopes.strip_prefix("meta.column.").map_or(kind, |s| &s[..1]);
+        match kind {
+            "punctuation.separator.csv" => " ".to_owned(),
+            "constant.numeric.csv" => format!("#{text}"),
+            "entity.other.attribute-name.csv" => format!("^{text}"),
+            k if k.len() == 1 => format!("{k}{text}"),
+            _ => text.to_owned(),
+        }
+    };
+    marked.iter().map(mark).collect()
+}
+
+#[test]
+fn csv_columns() {
+    let rainbow = |text| csv("CSV (Rainbow)", text);
+    assert_eq!(rainbow("a,b\n\"x, y\",5\"\n"), "1a 2b1\"x, y\" 25\"");
+    assert_eq!(rainbow("a,\"two\nlines\",c\nd,e\n"), "1a 2\"two2lines\" 3c1d 2e");
+    assert_eq!(rainbow("1,5;2|3;\"a;b\"\n"), "11,5;2 23;\"a;b\"");
+    assert_eq!(rainbow("\nx, y\tz\na;b\tc\n"), "1x, y 2z1a;b 2c");
+    assert_eq!(rainbow("1,2,3,4,5,6,7,8,9\n"), "11 22 33 44 55 66 77 88 19");
+}
+
+#[test]
+fn csv_header_and_numbers() {
+    let simple = |text| csv("CSV", text);
+    assert_eq!(simple("name;size\nx;1,5\n"), "^name ^size #1,5");
+    assert_eq!(simple("x,7\ny,-2e3\n"), " #7 #-2e3");
+}

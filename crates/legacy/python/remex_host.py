@@ -429,6 +429,9 @@ def main():
         sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fallback"))
     # Libraries that plugins expect to be there, unless a package brought them.
     sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libraries"))
+    # A Python with setuptools has a hook for its own `distutils`, which is not
+    # what old plugins expect.
+    sys.meta_path[:] = [f for f in sys.meta_path if type(f).__name__ != "DistutilsMetaFinder"]
     sys.path_hooks.insert(0, ArchiveFinder)
     sys.meta_path.insert(0, PackageFinder())
     import remex_convert

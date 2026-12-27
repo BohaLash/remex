@@ -18,6 +18,17 @@ Core ideas:
 > portable, but there are no apps for Linux and Windows yet, see the
 > [roadmap](ROADMAP.md).
 
+## Download
+
+For [Apple silicon](https://github.com/BohaLash/remex/releases/latest/download/Remex-apple.zip),
+for [Intel](https://github.com/BohaLash/remex/releases/latest/download/Remex-intel.zip),
+or for [both](https://github.com/BohaLash/remex/releases/latest/download/Remex-universal.zip).
+Unpack it and move `Remex.app` to the folder Applications.
+
+The app has no certificate of Apple yet, so macOS refuses to open it the first
+time. To allow it, choose **Open Anyway** in **System Settings › Privacy &
+Security**. Up to macOS 14, a right click on the app and **Open** does the same.
+
 ## Features
 
 - **Familiar.** Tabs, a side bar, a minimap, a command palette, Goto Anything and
@@ -194,5 +205,6 @@ cargo test --workspace
 [MIT](LICENSE). The syntaxes in `packages/vendor` come from
 [sublimehq/Packages](https://github.com/sublimehq/Packages) and have
 [their own license](packages/vendor/LICENSE).
+Those of all libraries are in the app, in `Contents/Resources/Licenses.txt`.
 
 Remex is not connected to Sublime HQ. Sublime Text is their trademark.

@@ -1,0 +1,29 @@
+# A tag such as v0.1.0 makes a release with the downloads. Its text is in
+# docs/releases/0.1.0.md.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag, the version and the notes fit together
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          test -s "docs/releases/${GITHUB_REF_NAME#v}.md"
+      - run: cargo test --workspace
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: sh scripts/release.sh
+      - run: >
+          gh release create "$GITHUB_REF_NAME" --verify-tag
+          --title "Remex ${GITHUB_REF_NAME#v}"
+          --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
+          target/dist/Remex-apple.zip target/dist/Remex-intel.zip target/dist/Remex-universal.zip
+        env:
+          GH_TOKEN: ${{ github.token }}

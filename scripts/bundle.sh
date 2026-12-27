@@ -36,6 +36,7 @@ mkdir -p "$app/Contents/SharedSupport/bin"
 ln -s ../../MacOS/remex "$app/Contents/SharedSupport/bin/subl"
 cp assets/icon.icns "$app/Contents/Resources/Remex.icns"
 cp "$REMEX_RESOURCES/packages.pack" "$REMEX_RESOURCES/python.pack" "$app/Contents/Resources/"
+python3 scripts/licenses.py > "$app/Contents/Resources/Licenses.txt"
 sed "s/VERSION/$version/g" assets/Info.plist > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 # Without a certificate the signature only makes the program run here.

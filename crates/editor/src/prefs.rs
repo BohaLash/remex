@@ -42,6 +42,11 @@ impl Paths {
         self.root.join("Installed Packages")
     }
 
+    /// Packages that Remex installs itself, as archives.
+    pub fn native(&self) -> PathBuf {
+        self.root.join("Native Packages")
+    }
+
     pub fn user(&self) -> PathBuf {
         self.packages().join("User")
     }
@@ -88,7 +93,9 @@ pub struct Prefs {
 impl Prefs {
     pub fn load(paths: Paths, bundle: Bundle) -> Prefs {
         let load = |ignored: &[String]| {
-            Arc::new(Packages::load(bundle.packages.clone(), &paths.installed(), &paths.packages(), ignored))
+            let (native, installed) = (paths.native(), paths.installed());
+            let archives = [(&*native, ".zip"), (&*installed, ".sublime-package")];
+            Arc::new(Packages::load_all(bundle.packages.clone(), &archives, &paths.packages(), ignored))
         };
         let mut packages = load(&[]);
         let mut p = Prefs::with_packages(paths.clone(), bundle.clone(), packages.clone());

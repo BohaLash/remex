@@ -4,6 +4,7 @@ pub mod json;
 pub mod packages;
 pub mod plist;
 pub mod settings;
+pub mod sha256;
 pub mod value;
 pub mod xml;
 pub mod yaml;

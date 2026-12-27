@@ -1,8 +1,8 @@
 //! Lookup of package resources such as `Packages/Python/Python.sublime-syntax`.
 //!
-//! A package can come from the archive bundled with the app, from a zipped
-//! `.sublime-package`, and from a folder; files in later sources override
-//! those of the same name in earlier ones.
+//! A package can come from the archive bundled with the app, from an archive
+//! that was installed, and from a folder; files in later sources override those
+//! of the same name in earlier ones.
 
 use crate::value::Value;
 use crate::zip::Zip;
@@ -56,6 +56,17 @@ fn walk(root: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
 impl Packages {
     /// Indexes all sources. `bundled` holds files named `Package/file`.
     pub fn load(bundled: Option<Arc<Zip>>, installed: &Path, loose: &Path, ignored: &[String]) -> Packages {
+        Packages::load_all(bundled, &[(installed, ".sublime-package")], loose, ignored)
+    }
+
+    /// The same with several folders of archives, each with how their names
+    /// end. Of two archives for one package the later one counts.
+    pub fn load_all(
+        bundled: Option<Arc<Zip>>,
+        archives: &[(&Path, &str)],
+        loose: &Path,
+        ignored: &[String],
+    ) -> Packages {
         let mut p = Packages { packages: vec![], bundled, bundled_names: vec![] };
         if let Some(z) = &p.bundled {
             let mut last = "";
@@ -69,12 +80,14 @@ impl Packages {
         for name in p.bundled_names.clone() {
             p.entry(&name).bundled = true;
         }
-        for e in std::fs::read_dir(installed).into_iter().flatten().flatten() {
-            let file = e.file_name().to_string_lossy().into_owned();
-            if let Some(name) = file.strip_suffix(".sublime-package") {
-                match Zip::open(&e.path()) {
-                    Some(z) => p.entry(name).zip = Some(z),
-                    None => eprintln!("remex: cannot read package {}", e.path().display()),
+        for (folder, end) in archives {
+            for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let file = e.file_name().to_string_lossy().into_owned();
+                if let Some(name) = file.strip_suffix(end) {
+                    match Zip::open(&e.path()) {
+                        Some(z) => p.entry(name).zip = Some(z),
+                        None => eprintln!("remex: cannot read package {}", e.path().display()),
+                    }
                 }
             }
         }

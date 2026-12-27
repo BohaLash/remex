@@ -6,7 +6,6 @@
 //! plugins no process is started.
 
 pub mod install;
-mod sha256;
 
 use remex_config::{Value, json, zip::Zip};
 use remex_editor::api::{self, Callbacks};

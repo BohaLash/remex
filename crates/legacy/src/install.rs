@@ -1,6 +1,7 @@
 //! Installs and removes the Python that legacy plugins need.
 
-use crate::{Host, packages, python, sha256, with_host};
+use crate::{Host, packages, python, with_host};
+use remex_config::sha256;
 use remex_editor::quick::{self, Item};
 use remex_editor::{App, Effect};
 use std::path::{Path, PathBuf};

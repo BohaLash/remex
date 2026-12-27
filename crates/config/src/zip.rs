@@ -1,6 +1,7 @@
 //! Read-only access to zip archives (`.sublime-package`), and to the packs of
 //! files inside of the app, which are smaller.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -8,7 +9,7 @@ use std::sync::Mutex;
 
 enum Data {
     File(File, u64),
-    Static(&'static [u8]),
+    Memory(Cow<'static, [u8]>),
 }
 
 struct Entry {
@@ -58,8 +59,13 @@ impl Zip {
 
     /// A zip archive, or what `pack` made.
     pub fn from_static(bytes: &'static [u8]) -> Option<Zip> {
-        let data = Data::Static(bytes);
-        if bytes.starts_with(PACK) { Zip::unpack(data) } else { Zip::index(data) }
+        Zip::from_memory(bytes.into())
+    }
+
+    pub fn from_memory(bytes: Cow<'static, [u8]>) -> Option<Zip> {
+        let is_pack = bytes.starts_with(PACK);
+        let data = Data::Memory(bytes);
+        if is_pack { Zip::unpack(data) } else { Zip::index(data) }
     }
 
     fn new(data: Data, entries: Vec<Entry>) -> Zip {
@@ -94,7 +100,7 @@ impl Zip {
 
     fn read_at(data: &Data, offset: u64, len: usize) -> Option<Vec<u8>> {
         match data {
-            Data::Static(b) => b.get(offset as usize..offset as usize + len).map(<[u8]>::to_vec),
+            Data::Memory(b) => b.get(offset as usize..offset as usize + len).map(<[u8]>::to_vec),
             Data::File(f, size) => {
                 if offset + len as u64 > *size {
                     return None;
@@ -109,7 +115,7 @@ impl Zip {
     fn index(data: Data) -> Option<Zip> {
         let len = match &data {
             Data::File(_, n) => *n,
-            Data::Static(b) => b.len() as u64,
+            Data::Memory(b) => b.len() as u64,
         };
         // Archives rarely have comments, so try a short tail first.
         let mut found = None;
@@ -150,6 +156,11 @@ impl Zip {
 
     pub fn contains(&self, name: &str) -> bool {
         self.find(name).is_some()
+    }
+
+    /// How large a file says that it is.
+    pub fn size(&self, name: &str) -> Option<usize> {
+        self.find(name).map(|e| e.size)
     }
 
     fn find(&self, name: &str) -> Option<&Entry> {

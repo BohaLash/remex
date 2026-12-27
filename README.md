@@ -1,8 +1,15 @@
 # Remex
 
-A small, fast, open-source text editor written in Rust. Its one idea: an editor
-should never make you wait. The app takes less than 5 MB, opens in less than a
-tenth of a second, and stays light with files of many gigabytes.
+A small, fast, open-source text editor written in Rust. The app takes less than
+5 MB, opens in less than a tenth of a second, and stays light even with files of
+many gigabytes.
+
+Core ideas:
+
+- a simple and familiar interface
+- extremely fast, and light on memory and disk
+- edits huge files right on the disk, without loading them into memory
+- backward compatible with Sublime Text plugins
 
 ![Remex with its own source: the side bar, tabs in the title bar and the minimap](assets/screenshot.png)
 
@@ -10,6 +17,8 @@ tenth of a second, and stays light with files of many gigabytes.
 > with Apple silicon. Everything below the user interface is meant to be
 > portable, but there are no apps for Linux and Windows yet, see the
 > [roadmap](ROADMAP.md).
+
+## Features
 
 - **Familiar.** Tabs, a side bar, a minimap, a command palette, Goto Anything and
   many carets at once, with the shortcuts you expect.
@@ -29,9 +38,6 @@ tenth of a second, and stays light with files of many gigabytes.
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you
   see and change is in memory.
-- **Colors the columns of CSV files**, also in those of many gigabytes. For a
-  calmer look choose the syntax *CSV*, and then *Use CSV for All .csv Files* in
-  the same menu.
 
 ## Numbers
 

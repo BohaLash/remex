@@ -325,6 +325,12 @@
 		{ "caption": "Save Macro…", "command": "save_macro" },
 		{ "caption": "-", "id": "packages" },
 		{ "caption": "Packages", "id": "packages", "children": [
+			{ "caption": "Install…", "command": "packages_install" },
+			{ "caption": "Install from Link…", "command": "packages_install_from_link" },
+			{ "caption": "Install from Folder or Zip File…", "command": "packages_install_from_disk" },
+			{ "caption": "Update…", "command": "packages_update" },
+			{ "caption": "Remove…", "command": "packages_remove" },
+			{ "caption": "-" },
 			{ "caption": "Browse Packages…", "command": "open_dir", "args": {"dir": "$packages"} },
 			{ "caption": "Reload Packages", "command": "reload_packages" }
 		] }

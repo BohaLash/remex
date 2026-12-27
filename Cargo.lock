@@ -366,6 +366,7 @@ dependencies = [
  "remex-legacy",
  "remex-lua",
  "remex-mac",
+ "remex-store",
  "remex-syntax",
 ]
 
@@ -433,6 +434,15 @@ dependencies = [
 [[package]]
 name = "remex-regex"
 version = "0.1.0"
+
+[[package]]
+name = "remex-store"
+version = "0.1.0"
+dependencies = [
+ "remex-config",
+ "remex-editor",
+ "remex-lua",
+]
 
 [[package]]
 name = "remex-syntax"

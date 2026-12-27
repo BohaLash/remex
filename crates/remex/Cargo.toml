@@ -12,6 +12,7 @@ remex-config.workspace = true
 remex-editor.workspace = true
 remex-legacy.workspace = true
 remex-lua.workspace = true
+remex-store.workspace = true
 remex-syntax.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

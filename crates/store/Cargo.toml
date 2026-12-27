@@ -1,0 +1,13 @@
+[package]
+name = "remex-store"
+description = "Finds, installs and updates packages for Remex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+remex-config.workspace = true
+remex-editor.workspace = true
+
+[dev-dependencies]
+remex-lua.workspace = true

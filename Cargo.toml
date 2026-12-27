@@ -17,6 +17,7 @@ remex-legacy = { path = "crates/legacy" }
 remex-lua = { path = "crates/lua" }
 remex-mac = { path = "crates/mac" }
 remex-regex = { path = "crates/regex" }
+remex-store = { path = "crates/store" }
 remex-syntax = { path = "crates/syntax" }
 remex-theme = { path = "crates/theme" }
 remex-text = { path = "crates/text" }

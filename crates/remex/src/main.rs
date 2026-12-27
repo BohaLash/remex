@@ -74,6 +74,8 @@ fn start(paths: Paths, args: Args) -> ExitCode {
             request.run(app, None);
         }),
         plugins: Box::new(move |app| {
+            // Also without plugins, to remove one that makes trouble.
+            remex_store::install(app);
             if !args.fresh {
                 remex_lua::install(app);
                 remex_legacy::install(app);

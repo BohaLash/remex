@@ -677,9 +677,9 @@ fn menus_have_no_dead_items() {
         let mut items = vec![];
         all(&menu::load(&mut s.t.app, name), &mut items);
         for m in items {
-            // The app itself adds those for Python.
-            let python = m.command.ends_with("_legacy_plugins");
-            if python || m.command == "set_file_type" || seen.contains(&m.command) {
+            // The app itself adds those for Python and for packages.
+            let added = m.command.ends_with("_legacy_plugins") || m.command.starts_with("packages_");
+            if added || m.command == "set_file_type" || seen.contains(&m.command) {
                 continue;
             }
             seen.push(m.command.clone());

@@ -107,8 +107,8 @@ Zed and VS Code without AI. How to read this:
 
 - *Size*: Remex and Zed are for Macs with Apple silicon only here. Sublime Text,
   Lapce and VS Code also contain the code for Intel; without it, Lapce would have
-  about 45 MB. Remex with both takes 9 MB, and 4.9 MB as a download. All without
-  the optional Python for old plugins.
+  about 45 MB. Remex takes 4.8 MB for Intel and 8.6 MB with both, which is a
+  download of 4.7 MB. All without the optional Python for old plugins.
 - *Lapce* shows a terminal and a side bar at first, in a smaller window, and was
   left like that. It could not download its grammars, so its text had no colors,
   which saves it some work.

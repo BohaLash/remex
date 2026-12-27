@@ -14,9 +14,14 @@ release() {
 	shift
 	sh scripts/bundle.sh "$dist/$name" "$@"
 	(cd "$dist/$name" && 7z a -tzip -mx=9 -mfb=258 -mpass=15 -snl "../Remex-$name.zip" Remex.app > /dev/null)
-	size=$(wc -c < "$dist/Remex-$name.zip")
-	echo "Remex-$name.zip: $size bytes"
-	[ "$size" -lt "$limit" ] || { echo "That is more than $limit bytes." >&2; exit 1; }
+	check "$name.zip" "$(wc -c < "$dist/Remex-$name.zip")"
+	# Unpacked, too, but not with the programs for two kinds of processors.
+	[ $# -gt 1 ] || check "$name.app" "$(find "$dist/$name" -type f -exec cat {} + | wc -c)"
+}
+
+check() {
+	echo "$1:" $2 bytes
+	[ "$2" -lt "$limit" ] || { echo "That is more than $limit bytes." >&2; exit 1; }
 }
 
 release universal aarch64-apple-darwin x86_64-apple-darwin

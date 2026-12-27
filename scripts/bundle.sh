@@ -17,7 +17,10 @@ if [ $# -eq 0 ]; then
 	programs=target/release/remex
 else
 	for target in "$@"; do
-		cargo build --release -p remex --target "$target"
+		# Rust makes much bigger programs for Intel. Copying fewer functions into
+		# others takes 0.4 MB off, and makes nothing more than 4% slower.
+		case $target in x86_64-*) flags="-Cllvm-args=-inline-threshold=100" ;; *) flags= ;; esac
+		RUSTFLAGS="${RUSTFLAGS:-} $flags" cargo build --release -p remex --target "$target"
 		programs="$programs target/$target/release/remex"
 	done
 fi

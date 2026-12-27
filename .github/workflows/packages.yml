@@ -1,0 +1,63 @@
+# Makes the archives of all packages and the list of them. From `main` they go
+# to the release `packages`, where the editor looks for them.
+name: Packages
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - packages/native/**
+      - packages/external.json
+      - crates/store/**
+      - .github/workflows/packages.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One after the other, as an older list must not replace a newer one.
+concurrency: packages-${{ github.ref }}
+
+jobs:
+  # Reads what others wrote, so it may not change anything here.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run -p remex-store --example publish -- target/packages
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: target/packages
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages
+          path: packages
+      # It must never become the latest release: the links to the downloads of
+      # the editor lead there.
+      - run: >
+          gh release view packages > /dev/null 2>&1 ||
+          gh release create packages --prerelease --latest=false --title Packages
+          --notes "What **Packages: Install** in Remex downloads. This is not a version of the editor."
+      # The archives come before the list that names them. Those that are there
+      # already have the same content, as their names contain a checksum.
+      - run: |
+          gh release view packages --json assets --jq '.assets[].name' > there
+          for file in packages/*.zip; do
+            [ -e "$file" ] || continue
+            grep -qxF "$(basename "$file")" there || gh release upload packages "$file"
+          done
+          gh release upload packages packages/index.json --clobber

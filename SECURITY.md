@@ -25,7 +25,9 @@ problem to yourself until then.
 Plugins, in Lua as well as in Python, are not in a sandbox. They can do whatever
 you can: read and change files, use the network and start programs. So can build
 systems when you run them. Install only what you trust. That a plugin can do
-these things is not a vulnerability.
+these things is not a vulnerability. Packages of others in the
+[list](docs/packages.md#the-list) were reviewed, but that is no guarantee. Please
+report one that does harm in the same way as a vulnerability.
 
 These are, for example:
 
@@ -33,4 +35,6 @@ These are, for example:
 - A package without plugins, such as a theme or a syntax, runs code.
 - A file or package corrupts the memory of Remex.
 - Remex writes to files that it was not asked to change.
-- The optional Python is installed although its checksum is wrong.
+- The optional Python, or a package from the list, is installed although its
+  checksum is wrong.
+- A package is installed without a question to the user, other than from the list.

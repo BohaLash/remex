@@ -13,7 +13,8 @@ has to keep Remex small and fast.
 
 ## Native plugins
 
-Written in [Lua](docs/plugins.md), so they need no Python. Each is optional.
+Written in [Lua](docs/plugins.md), so they need no Python. Each is optional, and
+installed as a [package](docs/packages.md).
 
 - [ ] **Language servers**: completions, errors, definitions and renaming
 - [ ] **Format on save** with the usual tools, such as `rustfmt` and Prettier

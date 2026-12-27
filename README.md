@@ -47,6 +47,8 @@ Security**. Up to macOS 14, a right click on the app and **Open** does the same.
   renaming and more. 22 packages for servers were tried, see
   [Language servers](docs/sublime.md#language-servers).
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
+- **Installs packages** from a list, from a link to a Git repository, or from a
+  folder or zip file, see [Packages](docs/packages.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you
   see and change is in memory.
 
@@ -198,6 +200,7 @@ cargo test --workspace
 | `mac` | Windows, menus, keys, fonts and drawing with Metal |
 | `lua` | Plugins in Lua |
 | `legacy` | Plugins in Python, in a process of their own |
+| `store` | Installs and updates packages |
 | `remex` | The program |
 
 ## License

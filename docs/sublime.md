@@ -78,7 +78,7 @@ need that one.
 For something new, or to replace a slow plugin, write it
 [in Lua](plugins.md).
 
-Install packages by hand, or put `Package Control.sublime-package` into
+To install plugins in Python, copy packages by hand, or put `Package Control.sublime-package` into
 `Installed Packages`: Package Control runs as a legacy plugin.
 
 ### What differs

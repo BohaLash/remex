@@ -3,7 +3,7 @@
 A plugin is a file `Packages/<Package>/<name>.lua`. Remex runs it at once and
 again whenever the file is saved. **Preferences › Browse Packages…** opens the
 folder. Lua (5.4) only starts if there is a plugin, so an editor without
-plugins does not pay for it.
+plugins does not pay for it. To share a plugin, see [Packages](packages.md).
 
 ```lua
 -- Packages/Shout/shout.lua

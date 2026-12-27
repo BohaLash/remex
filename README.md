@@ -105,8 +105,8 @@ empty folder for its settings and no extensions; blinking carets and completions
 while typing were off for the times of keys. Zed ran without language servers,
 Zed and VS Code without AI. How to read this:
 
-- *Size* is that of the app as it is downloaded. Sublime Text, Lapce and VS Code
-  contain the code for two kinds of processors; for one, Lapce would have about
+- *Size*: Remex and Zed are for Macs with Apple silicon only. Sublime Text, Lapce
+  and VS Code also contain the code for Intel; without it, Lapce would have about
   45 MB. That of Remex is without the optional Python for old plugins.
 - *Lapce* shows a terminal and a side bar at first, in a smaller window, and was
   left like that. It could not download its grammars, so its text had no colors,

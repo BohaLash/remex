@@ -559,7 +559,7 @@ fn misspelled_words_are_found() {
     assert_eq!(line(&mut t, v, 0), ["wzzrd"]);
     assert!(spell::in_lines(&mut t.app, v, 2..3).is_empty());
     // A word that is typed is not wrong yet.
-    t.keys("primary+down");
+    t.run("move_to", r#"{"to": "eof"}"#);
     t.type_(" xzz");
     for _ in 0..20 {
         assert!(spell::in_lines(&mut t.app, v, 2..3).is_empty());

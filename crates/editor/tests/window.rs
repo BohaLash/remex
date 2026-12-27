@@ -366,7 +366,7 @@ fn huge_files_stay_on_disk() {
     t.app.view_mut(v).size = (800.0, 600.0);
     assert!(t.app.buffer(v).huge.is_some());
     assert!(t.until(|a| a.buffer(v).rope.line_count() == 100_001));
-    t.keys("primary+down");
+    t.run("move_to", r#"{"to": "eof"}"#);
     t.type_("end");
     t.app.go_to(v, 50_000, 1);
     t.type_("mid ");

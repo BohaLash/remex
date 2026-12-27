@@ -5,7 +5,6 @@ use crate::rope::{Data, Rope};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
@@ -77,7 +76,7 @@ pub fn save(rope: &Rope, path: &Path, encoding: Encoding, ending: LineEnding) ->
 /// Makes `to` a copy-on-write clone of the file behind `from`.
 #[cfg(target_os = "macos")]
 fn clone_file(from: &File, to: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
     let Ok(to) = std::ffi::CString::new(to.as_os_str().as_bytes()) else { return false };
     // SAFETY: valid descriptor and a NUL-terminated path.
     unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, to.as_ptr(), 0) == 0 }

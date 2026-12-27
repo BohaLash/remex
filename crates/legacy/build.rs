@@ -1,6 +1,6 @@
 //! Packs the Python files of the host into one archive.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) {
     println!("cargo::rerun-if-changed={}", dir.display());
@@ -19,6 +19,5 @@ fn main() {
     let mut files = vec![];
     collect(&Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("python"), "", &mut files);
     files.sort();
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    std::fs::write(out.join("python.pack"), remex_config::zip::pack(&files)).unwrap();
+    remex_config::zip::save_pack(&files, "python.pack");
 }

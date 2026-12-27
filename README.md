@@ -1,8 +1,8 @@
 # Remex
 
-A small, fast, open-source text editor written in Rust. The app takes less than
-5 MB, opens in less than a tenth of a second, and stays light even with files of
-many gigabytes.
+A small, fast, open-source text editor written in Rust. It is a download of less
+than 5 MB, opens in less than a tenth of a second, and stays light even with
+files of many gigabytes.
 
 Core ideas:
 
@@ -105,9 +105,10 @@ empty folder for its settings and no extensions; blinking carets and completions
 while typing were off for the times of keys. Zed ran without language servers,
 Zed and VS Code without AI. How to read this:
 
-- *Size*: Remex and Zed are for Macs with Apple silicon only. Sublime Text, Lapce
-  and VS Code also contain the code for Intel; without it, Lapce would have about
-  45 MB. That of Remex is without the optional Python for old plugins.
+- *Size*: Remex and Zed are for Macs with Apple silicon only here. Sublime Text,
+  Lapce and VS Code also contain the code for Intel; without it, Lapce would have
+  about 45 MB. Remex with both takes 9 MB, and 4.9 MB as a download. All without
+  the optional Python for old plugins.
 - *Lapce* shows a terminal and a side bar at first, in a smaller window, and was
   left like that. It could not download its grammars, so its text had no colors,
   which saves it some work.
@@ -161,6 +162,7 @@ tools of Xcode:
 ```sh
 cargo run --release -p remex -- FILE   # try it
 scripts/bundle.sh                      # makes target/Remex.app
+scripts/release.sh                     # makes the downloads in target/dist
 cargo test --workspace
 ```
 

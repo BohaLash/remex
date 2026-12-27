@@ -46,21 +46,30 @@ impl Zip {
     pub fn open(path: &Path) -> Option<Zip> {
         let file = File::open(path).ok()?;
         let len = file.metadata().ok()?.len();
-        Zip::index(Data::File(file, len))
+        let data = Data::File(file, len);
+        if Self::read_at(&data, 0, 4)? == PACK { Zip::unpack(data) } else { Zip::index(data) }
+    }
+
+    /// A file in the folder `Resources` of the app that this program is in.
+    pub fn of_app(name: &str) -> Option<Zip> {
+        let program = std::env::current_exe().and_then(|p| p.canonicalize()).ok()?;
+        Zip::open(&program.parent()?.parent()?.join("Resources").join(name))
     }
 
     /// A zip archive, or what `pack` made.
     pub fn from_static(bytes: &'static [u8]) -> Option<Zip> {
-        if bytes.starts_with(PACK) { Zip::unpack(bytes) } else { Zip::index(Data::Static(bytes)) }
+        let data = Data::Static(bytes);
+        if bytes.starts_with(PACK) { Zip::unpack(data) } else { Zip::index(data) }
     }
 
     fn new(data: Data, entries: Vec<Entry>) -> Zip {
         Zip { data, entries, last: Mutex::default() }
     }
 
-    fn unpack(bytes: &'static [u8]) -> Option<Zip> {
-        let index = 8 + u32_at(bytes, 4);
-        let list = miniz_oxide::inflate::decompress_to_vec(bytes.get(8..index)?).ok()?;
+    fn unpack(data: Data) -> Option<Zip> {
+        let size = u32_at(&Self::read_at(&data, 4, 4)?, 0);
+        let index = 8 + size;
+        let list = miniz_oxide::inflate::decompress_to_vec(&Self::read_at(&data, 8, size)?).ok()?;
         let count = u32_at(&list, 0);
         // Offset, packed size, size, and how much of it is known already.
         let mut blocks = Vec::with_capacity(count);
@@ -80,7 +89,7 @@ impl Zip {
             block.3 += size;
             rest = &rest[7 + end..];
         }
-        Some(Zip::new(Data::Static(bytes), entries))
+        Some(Zip::new(data, entries))
     }
 
     fn read_at(data: &Data, offset: u64, len: usize) -> Option<Vec<u8>> {
@@ -182,8 +191,23 @@ const PACK: &[u8] = b"RPK1";
 const SMALL: usize = 4096;
 const BLOCK: usize = 16384;
 
-/// Packs files for `from_static`, used at build time. Small files share blocks
-/// with others of their kind, which makes them much smaller than in a zip.
+/// Saves a pack for the build script of a crate. It gets into the program, or
+/// into the folder `REMEX_RESOURCES` if there is one: an app for two kinds of
+/// processors has two programs, which share what is in its `Resources`.
+pub fn save_pack(files: &[(String, Vec<u8>)], name: &str) {
+    println!("cargo::rerun-if-env-changed=REMEX_RESOURCES");
+    println!("cargo::rustc-check-cfg=cfg(packs_in_app)");
+    let shared = std::env::var_os("REMEX_RESOURCES");
+    if shared.is_some() {
+        println!("cargo::rustc-cfg=packs_in_app");
+    }
+    let folder = shared.or_else(|| std::env::var_os("OUT_DIR")).expect("cargo sets OUT_DIR");
+    std::fs::create_dir_all(&folder).expect("a folder for the pack");
+    std::fs::write(Path::new(&folder).join(name), pack(files)).expect("the pack can be saved");
+}
+
+/// Packs files for `open` and `from_static`. Small files share blocks with
+/// others of their kind, which makes them much smaller than in a zip.
 pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut files: Vec<_> = files.iter().collect();
     files.sort();

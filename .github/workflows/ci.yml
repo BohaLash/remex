@@ -31,9 +31,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: scripts/bundle.sh dist aarch64-apple-darwin x86_64-apple-darwin
-      - run: ditto -c -k --keepParent dist/Remex.app Remex.zip
+      # Fails if one of them is over 5 MB.
+      - run: sh scripts/release.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: Remex
-          path: Remex.zip
+          path: target/dist/Remex-universal.zip
+          archive: false
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/dist/Remex-apple.zip
+          archive: false
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/dist/Remex-intel.zip
+          archive: false

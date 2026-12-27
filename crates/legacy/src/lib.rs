@@ -27,10 +27,14 @@ use std::time::{Duration, Instant};
 /// What the host consists of: modules for plugins, and parts of Python and of
 /// Package Control that plugins expect. Packed, as few people need them.
 fn files() -> impl Iterator<Item = (String, Vec<u8>)> {
+    #[cfg(packs_in_app)]
+    let packed = Zip::of_app("python.pack");
+    #[cfg(not(packs_in_app))]
     let packed = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/python.pack")));
-    let packed = packed.expect("packed when this was built");
-    let names: Vec<String> = packed.names().map(str::to_owned).collect();
-    names.into_iter().filter_map(move |n| packed.read(&n).map(|bytes| (n, bytes)))
+    packed.into_iter().flat_map(|packed| {
+        let names: Vec<String> = packed.names().map(str::to_owned).collect();
+        names.into_iter().filter_map(move |n| packed.read(&n).map(|bytes| (n, bytes)))
+    })
 }
 
 /// How long the editor waits for a plugin: for answers it needs while someone

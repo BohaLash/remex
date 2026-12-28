@@ -972,9 +972,12 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             for e in a.get(0).items() {
                 let [r, text] = e.items() else { return Err("an edit has a region and a text".into()) };
                 let r = region(&rope, r)?.range();
-                changes.push((r, text.as_str().ok_or("the new text must be a string")?.as_bytes().to_vec()));
+                let text = text.as_str().ok_or("the new text must be a string")?.as_bytes().to_vec();
+                // They mostly come in order.
+                let at =
+                    changes.partition_point(|(c, _): &(Range<_>, _)| (c.start, c.end) <= (r.start, r.end));
+                changes.insert(at, (r, text));
             }
-            changes.sort_by_key(|(r, _)| (r.start, r.end));
             if changes.windows(2).any(|w| w[0].0.end > w[1].0.start) {
                 return Err("edits must not overlap".into());
             }

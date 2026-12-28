@@ -13,7 +13,6 @@ use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
 use remex_editor::{App, ViewId, WindowId};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -40,7 +39,7 @@ pub struct Host {
     /// When the editor began to wait.
     since: Cell<Option<Instant>>,
     /// Running programs by the number of their callback.
-    processes: RefCell<HashMap<i64, Process>>,
+    processes: RefCell<Vec<(i64, Process)>>,
     me: Weak<Host>,
 }
 
@@ -142,48 +141,16 @@ impl Host {
                 paths.into_iter().find(|p| app.prefs.packages.read(p).is_some())
             })
         })?;
-        let me = self.me.clone();
-        let spawn = lua.create_function(move |_, (command, options, id): (LuaValue, LuaValue, i64)| {
-            let (command, options) = (from_lua(&command, 0)?, from_lua(&options, 0)?);
-            host(&me)?.with(|app| process::spawn(app, &command, &options, id))
-        })?;
-        let me = self.me.clone();
-        let start = lua.create_function(move |_, (command, options, id): (LuaValue, LuaValue, i64)| {
-            let (command, options, host) = (from_lua(&command, 0)?, from_lua(&options, 0)?, host(&me)?);
-            let process = host.with(|app| Process::start(app, &command, &options, id))?;
-            host.processes.borrow_mut().insert(id, process);
-            Ok(())
-        })?;
-        let me = self.me.clone();
-        // With a text it is written, and otherwise the input ends.
-        let write = lua.create_function(move |_, (id, text): (i64, Option<mlua::LuaString>)| {
-            let host = host(&me)?;
-            let mut all = host.processes.borrow_mut();
-            Ok(all.get_mut(&id).is_some_and(|p| match text {
-                Some(text) => p.write(&text.as_bytes()),
-                None => p.close(),
-            }))
-        })?;
-        let me = self.me.clone();
-        let stop = lua.create_function(move |_, id: i64| {
-            drop(host(&me)?.processes.borrow_mut().remove(&id));
-            Ok(())
-        })?;
-        let me = self.me.clone();
-        let program = lua.create_function(move |_, (name, outside, id): (String, Vec<String>, i64)| {
-            let outside = outside.into_iter().map(Into::into).collect();
-            host(&me)?.with(|app| process::find(app, name, outside, id))
-        })?;
+        for name in ["spawn", "start", "find_program", "write", "stop"] {
+            let me = self.me.clone();
+            let f = move |_: &Lua, (a, b, id): (LuaValue, LuaValue, i64)| host(&me)?.program(name, a, b, id);
+            own.set(name, lua.create_function(f)?)?;
+        }
         let list = lua.create_table()?;
         lua.set_named_registry_value(LIST, &list)?;
         own.set("list", list)?;
         own.set("null", LuaValue::NULL)?;
         own.set("find_module", find)?;
-        own.set("find_program", program)?;
-        own.set("spawn", spawn)?;
-        own.set("start", start)?;
-        own.set("write", write)?;
-        own.set("stop", stop)?;
         own.set(
             "traceback",
             lua.create_function(|lua, e: LuaValue| {
@@ -229,14 +196,41 @@ impl Host {
         self.lua.get().and_then(|l| to_lua(l, args).ok()).unwrap_or(LuaValue::Nil)
     }
 
+    /// What Lua does with programs. All in one function, as each that Lua can
+    /// call takes room.
+    fn program(&self, what: &str, a: LuaValue, b: LuaValue, id: i64) -> mlua::Result<bool> {
+        let at = self.processes.borrow().iter().position(|p| p.0 == id);
+        match (what, at) {
+            ("write", None) | ("stop", None) => return Ok(false),
+            ("stop", Some(at)) => {
+                self.processes.borrow_mut().remove(at);
+                return Ok(true);
+            }
+            // Without a text the input ends.
+            ("write", Some(at)) => {
+                let process = &self.processes.borrow()[at].1;
+                return Ok(match a {
+                    LuaValue::String(text) => process.write(&text.as_bytes()),
+                    _ => process.close(),
+                });
+            }
+            _ => {}
+        }
+        let (a, b) = (from_lua(&a, 0)?, from_lua(&b, 0)?);
+        self.with(|app| match what {
+            "spawn" => process::spawn(app, &a, &b, id),
+            "start" => self.processes.borrow_mut().push((id, Process::start(app, &a, &b, id))),
+            _ => process::find(app, &a, &b, id),
+        })?;
+        Ok(true)
+    }
+
     /// A program wrote something or ended. Nothing is heard of one that was
     /// stopped.
     fn process_event(&self, app: &mut App, id: i64, kind: &str, bytes: &[u8], code: Option<i32>) {
-        if !self.processes.borrow().contains_key(&id) {
-            return;
-        }
+        let Some(at) = self.processes.borrow().iter().position(|p| p.0 == id) else { return };
         if kind == "exit" {
-            self.processes.borrow_mut().remove(&id);
+            self.processes.borrow_mut().remove(at);
         }
         if let Ok(text) = self.lua(app).create_string(bytes) {
             self.run::<()>(app, "callback", (id, kind, text, code));
@@ -310,7 +304,7 @@ impl PluginHost for Host {
         };
         self.run::<()>(app, "event", (name, target, a, b));
         if matches!(event, Event::Exit) {
-            process::stop_all(self.processes.take().into_values());
+            process::stop_all(self.processes.take());
         }
     }
 

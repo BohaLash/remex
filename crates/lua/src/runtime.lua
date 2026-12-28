@@ -331,12 +331,12 @@ function remex.start(command, o)
 end
 function Process:write(bytes)
   assert(type(bytes) == "string", "a program reads text")
-  return host.write(self.id, bytes)
+  return host.write(bytes .. "", nil, self.id)
 end
-function Process:close() return host.write(self.id) end
+function Process:close() return host.write(nil, nil, self.id) end
 function Process:stop()
   callbacks[self.id] = nil
-  host.stop(self.id)
+  host.stop(nil, nil, self.id)
 end
 function Process:is_running() return callbacks[self.id] ~= nil end
 
@@ -458,7 +458,7 @@ local function forget(plugin)
   for id, c in pairs(callbacks) do
     if not plugin or c.plugin == plugin then
       callbacks[id] = nil
-      host.stop(id)
+      host.stop(nil, nil, id)
     end
   end
   if not plugin then commands, listeners = {}, {} end

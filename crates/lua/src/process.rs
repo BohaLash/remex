@@ -5,13 +5,12 @@ use remex_config::{Map, Value};
 use remex_editor::api::Callbacks;
 use remex_editor::app::Handle;
 use remex_editor::{App, environment};
+use std::fs::File;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
 use std::process::{Command, Stdio};
 use std::rc::Weak;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Input that a program did not read yet. More than this is refused.
@@ -73,8 +72,10 @@ pub fn spawn(app: &mut App, what: &Value, options: &Value, id: i64) {
 }
 
 /// Looks for a program and gives its path to a callback, or nothing.
-pub fn find(app: &App, name: String, outside: Vec<PathBuf>, id: i64) {
+pub fn find(app: &App, name: &Value, outside: &Value, id: i64) {
     environment::load(app);
+    let name = name.to_text().unwrap_or_default();
+    let outside: Vec<_> = outside.items().iter().filter_map(Value::as_str).map(Into::into).collect();
     let handle = app.handle();
     std::thread::spawn(move || {
         let path = environment::find_program(&name, &outside).map(|p| p.to_string_lossy().into_owned());
@@ -98,67 +99,98 @@ fn read(pipe: Option<impl Read>) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The process group of a program: 0 before it starts and after its end.
+const STARTING: i32 = -1;
+
+/// What the threads of a program and the plugin share.
 #[derive(Default)]
-struct Group {
-    id: i32,
+struct State {
+    /// The process group: 0 before it starts and after its end, or `STARTING`.
+    group: i32,
     stopped: bool,
+    /// What the program did not read yet, and how much of it is being written.
+    input: Vec<u8>,
+    writing: usize,
+    /// No more input comes.
+    closed: bool,
+    /// How many pipes are read, and which of them wait for the plugin.
+    open: usize,
+    unseen: [bool; 2],
 }
 
-impl Group {
+impl State {
     fn signal(&self, signal: i32) {
-        if self.id > 0 {
+        if self.group > 0 {
             // SAFETY: only signals the group of a child that was not waited
             // for yet, so nothing else can have its number.
-            unsafe { libc::kill(-self.id, signal) };
+            unsafe { libc::kill(-self.group, signal) };
         }
     }
 }
 
-/// A program that runs until it ends or this is dropped.
-pub struct Process {
-    input: Option<Sender<Vec<u8>>>,
-    waiting: Arc<AtomicUsize>,
-    group: Arc<Mutex<Group>>,
+/// The state, and a bell for each change of it.
+#[derive(Default)]
+struct Shared(Mutex<State>, Condvar);
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
+    fn change(&self, f: impl FnOnce(&mut State)) {
+        f(&mut self.lock());
+        self.1.notify_all();
+    }
+
+    fn until(&self, done: impl Fn(&State) -> bool) -> MutexGuard<'_, State> {
+        let mut state = self.lock();
+        while !done(&state) {
+            state = self.1.wait(state).unwrap();
+        }
+        state
+    }
 }
+
+/// A program that runs until it ends or this is dropped.
+pub struct Process(Arc<Shared>);
 
 impl Process {
     pub fn start(app: &App, what: &Value, options: &Value, id: i64) -> Process {
         let c = command(app, what, options);
         let handle = app.handle();
-        let (input, texts) = channel::<Vec<u8>>();
-        let (waiting, group) = (Arc::new(AtomicUsize::new(0)), Arc::<Mutex<Group>>::default());
-        let process = Process { input: Some(input), waiting: waiting.clone(), group: group.clone() };
+        let shared = Arc::<Shared>::default();
+        let process = Process(shared.clone());
         std::thread::spawn(move || {
             let mut c = c();
             // Together with programs that it starts.
             std::os::unix::process::CommandExt::process_group(&mut c, 0);
-            let mut child = {
-                let mut group = group.lock().unwrap();
-                if group.stopped {
+            {
+                let mut state = shared.lock();
+                if state.stopped {
                     return;
                 }
-                match c.spawn() {
-                    Ok(child) => {
-                        group.id = child.id() as i32;
-                        child
-                    }
-                    Err(e) => return tell(&handle, id, "exit", e.to_string().into_bytes(), None, || {}),
-                }
+                state.group = STARTING;
+            }
+            // Without the lock, as it takes a moment.
+            let child = c.spawn();
+            let mut state = shared.lock();
+            state.group = child.as_ref().map_or(0, |c| c.id() as i32);
+            state.open = 2;
+            if state.stopped {
+                state.signal(libc::SIGTERM);
+            }
+            drop(state);
+            let mut child = match child {
+                Ok(child) => child,
+                Err(e) => return tell(&handle, &shared, id, EXIT, e.to_string().into_bytes(), None),
             };
-            let stdin = child.stdin.take();
-            std::thread::spawn(move || {
-                let mut stdin = stdin;
-                for text in texts {
-                    if stdin.as_mut().is_some_and(|p| p.write_all(&text).is_err()) {
-                        stdin = None;
-                    }
-                    waiting.fetch_sub(text.len(), Ordering::Relaxed);
-                }
-            });
-            let (open, closed) = channel::<()>();
-            follow(child.stdout.take(), &handle, id, "output", open.clone());
-            follow(child.stderr.take(), &handle, id, "error", open);
+            let file = |pipe: Option<OwnedFd>| File::from(pipe.expect("is a pipe"));
+            let (stdin, to) = (file(child.stdin.take().map(Into::into)), shared.clone());
+            std::thread::spawn(move || feed(stdin, &to));
+            let pipes = [child.stdout.take().map(Into::into), child.stderr.take().map(Into::into)];
+            for (kind, pipe) in pipes.into_iter().enumerate() {
+                let (pipe, handle, shared) = (file(pipe), handle.clone(), shared.clone());
+                std::thread::spawn(move || follow(pipe, &handle, &shared, id, kind));
+            }
             // It keeps its number until the others of its group are gone.
             let pid = child.id();
             // SAFETY: waits for our own child; the struct is only written to.
@@ -170,98 +202,113 @@ impl Process {
                 }
             }
             let status = {
-                let mut group = group.lock().unwrap();
-                group.signal(libc::SIGKILL);
-                group.id = 0;
+                let mut state = shared.lock();
+                state.signal(libc::SIGKILL);
+                state.group = 0;
                 child.wait()
             };
             // What it wrote comes first, unless somebody else keeps the pipe.
-            let _ = closed.recv_timeout(GRACE);
-            tell(&handle, id, "exit", vec![], status.ok().and_then(|s| s.code()), || {});
+            let (mut state, begin) = (shared.lock(), Instant::now());
+            while state.open > 0 && !state.stopped && begin.elapsed() < GRACE {
+                state = shared.1.wait_timeout(state, GRACE).unwrap().0;
+            }
+            drop(state);
+            tell(&handle, &shared, id, EXIT, vec![], status.ok().and_then(|s| s.code()));
         });
         process
     }
 
     /// Tells whether the program is going to get it.
     pub fn write(&self, text: &[u8]) -> bool {
-        let Some(input) = &self.input else { return false };
-        if self.waiting.load(Ordering::Relaxed) + text.len() > WAITING {
-            return false;
+        let mut state = self.0.lock();
+        let can = !state.closed && state.input.len() + state.writing + text.len() <= WAITING;
+        if can {
+            state.input.extend_from_slice(text);
+            self.0.1.notify_all();
         }
-        self.waiting.fetch_add(text.len(), Ordering::Relaxed);
-        input.send(text.to_vec()).is_ok()
+        can
     }
 
-    /// The program finds the end of its input after what was written.
-    pub fn close(&mut self) -> bool {
-        self.input.take().is_some()
+    /// The program finds the end of its input after what was written. Tells
+    /// whether that is news.
+    pub fn close(&self) -> bool {
+        let mut news = false;
+        self.0.change(|s| news = !std::mem::replace(&mut s.closed, true));
+        news
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let mut group = self.group.lock().unwrap();
-        group.stopped = true;
-        if group.id == 0 {
-            return;
-        }
-        group.signal(libc::SIGTERM);
-        let group = self.group.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(GRACE);
-            group.lock().unwrap().signal(libc::SIGKILL);
+        self.0.change(|state| {
+            state.stopped = true;
+            state.closed = true;
+            state.signal(libc::SIGTERM);
         });
+        if self.0.lock().group != 0 {
+            let shared = self.0.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(GRACE);
+                shared.lock().signal(libc::SIGKILL);
+            });
+        }
     }
 }
 
 /// Stops programs before the editor quits, which nothing survives.
-pub fn stop_all(all: impl Iterator<Item = Process>) {
-    let groups: Vec<_> = all.map(|p| p.group.clone()).collect();
+pub fn stop_all(all: Vec<(i64, Process)>) {
+    let all: Vec<_> = all.into_iter().map(|p| p.1.0.clone()).collect();
     let begin = Instant::now();
-    while groups.iter().any(|g| g.lock().unwrap().id != 0) && begin.elapsed() < GRACE / 4 {
+    while all.iter().any(|p| p.lock().group != 0) && begin.elapsed() < GRACE / 4 {
         std::thread::sleep(Duration::from_millis(5));
     }
-    groups.iter().for_each(|g| g.lock().unwrap().signal(libc::SIGKILL));
+    all.iter().for_each(|p| p.lock().signal(libc::SIGKILL));
 }
 
-/// Reads on another thread. Goes on only when the plugin has seen the last
-/// part, so that a program cannot fill the memory.
-fn follow(
-    pipe: Option<impl Read + Send + 'static>,
-    handle: &Handle,
-    id: i64,
-    kind: &'static str,
-    open: Sender<()>,
-) {
-    let (Some(mut pipe), handle) = (pipe, handle.clone()) else { return };
-    std::thread::spawn(move || {
-        let _open = open;
-        let mut buffer = vec![0; 64 << 10];
-        while let Ok(n @ 1..) = pipe.read(&mut buffer) {
-            let (seen, was_seen) = sync_channel(1);
-            tell(&handle, id, kind, buffer[..n].to_vec(), None, move || {
-                let _ = seen.send(());
-            });
-            if was_seen.recv().is_err() {
-                break;
-            }
+/// Writes what the plugin gives. A program that reads no more gets nothing, and
+/// the plugin hears of its end.
+fn feed(mut stdin: File, shared: &Shared) {
+    let mut good = true;
+    loop {
+        let mut state = shared.until(|s| s.closed || !s.input.is_empty());
+        let text = std::mem::take(&mut state.input);
+        state.writing = text.len();
+        drop(state);
+        if text.is_empty() {
+            return;
         }
-    });
+        good = good && stdin.write_all(&text).is_ok();
+        shared.lock().writing = 0;
+    }
 }
+
+/// Goes on only when the plugin has seen the last part, so that a program cannot
+/// fill the memory.
+fn follow(mut pipe: File, handle: &Handle, shared: &Arc<Shared>, id: i64, kind: usize) {
+    let mut buffer = vec![0; 64 << 10];
+    while let Ok(n @ 1..) = pipe.read(&mut buffer) {
+        shared.lock().unseen[kind] = true;
+        tell(handle, shared, id, kind, buffer[..n].to_vec(), None);
+        if shared.until(|s| s.stopped || !s.unseen[kind]).stopped {
+            break;
+        }
+    }
+    shared.change(|s| s.open -= 1);
+}
+
+/// What there is to tell of a program.
+const KINDS: [&str; 3] = ["output", "error", "exit"];
+const EXIT: usize = 2;
 
 /// Gives news of a program to its plugin.
-fn tell(
-    handle: &Handle,
-    id: i64,
-    kind: &'static str,
-    bytes: Vec<u8>,
-    code: Option<i32>,
-    then: impl FnOnce() + Send + 'static,
-) {
+fn tell(handle: &Handle, shared: &Arc<Shared>, id: i64, kind: usize, bytes: Vec<u8>, code: Option<i32>) {
+    let shared = shared.clone();
     handle.post(move |app| {
         if let Some(host) = HOST.with_borrow(Weak::upgrade) {
-            host.process_event(app, id, kind, &bytes, code);
+            host.process_event(app, id, KINDS[kind], &bytes, code);
         }
-        then();
+        if kind != EXIT {
+            shared.change(|s| s.unseen[kind] = false);
+        }
     });
 }

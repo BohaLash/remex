@@ -11,7 +11,7 @@ use remex_config::{Map, Value};
 use remex_editor::api::{self, Callbacks};
 use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
-use remex_editor::{App, ViewId, WindowId, complete};
+use remex_editor::{App, ViewId, WindowId};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
@@ -332,12 +332,7 @@ impl PluginHost for Host {
         }
         let rope = app.rope(view);
         let points: Vec<usize> = at.iter().map(|b| rope.byte_to_char(*b)).collect();
-        let found: Option<(LuaValue, bool)> = self.run(app, "completions", (view.0, prefix, points));
-        let Some((items, exclusive)) = found else { return };
-        let items: Vec<_> =
-            from_lua(&items, 0).unwrap_or_default().items().iter().filter_map(complete::from_value).collect();
-        let wishes = complete::Wishes { no_words: exclusive, no_files: exclusive, ..Default::default() };
-        complete::add(app, request, items, wishes);
+        self.run::<()>(app, "completions", (view.0, prefix, points, request));
     }
 
     fn is_enabled(&self, app: &mut App, view: Option<ViewId>, name: &str, args: &Value) -> Option<bool> {

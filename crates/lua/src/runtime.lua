@@ -421,17 +421,16 @@ function host.rewrite(view, name, args)
   end
 end
 
-function host.completions(view, prefix, points)
-  local out, exclusive = {}, false
+function host.completions(view, prefix, points, request)
   view = to_view(view)
+  local function answer(items, o) call("app.add_completions", request, items or {}, o or {}) end
   for _, l in ipairs(listeners.query_completions or {}) do
     if applies(l.selector, view) then
-      local items, only = guarded(l.plugin, l.f, view, prefix, points)
-      for _, item in ipairs(items or {}) do table.insert(out, item) end
-      exclusive = exclusive or only == true
+      local items, only = guarded(l.plugin, l.f, view, prefix, points, answer)
+      only = only == true and { words = false, files = false } or {}
+      call("app.add_completions", request, items, only)
     end
   end
-  return out, exclusive
 end
 
 -- Without a plugin, all of them.

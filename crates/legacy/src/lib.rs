@@ -633,7 +633,7 @@ impl Host {
                 let request = get(1).as_i64().unwrap_or(0) as u64;
                 let items: Vec<_> = get(2).items().iter().filter_map(complete::from_value).collect();
                 let wishes = complete::Wishes::from_flags(get(3).as_i64().unwrap_or(0));
-                complete::add(app, request, items, wishes);
+                complete::add(app, request, Some(items), wishes);
             }
             _ => {}
         }

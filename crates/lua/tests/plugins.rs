@@ -120,6 +120,58 @@ fn events_and_contexts() {
 }
 
 #[test]
+fn completions_that_arrive_later() {
+    let mut t = with(
+        "lua-later",
+        r#"
+        local ask, n = nil, 0
+        remex.on("query_completions", function(view, prefix, at, answer)
+          ask, n = answer, n + 1
+          return nil, prefix == ""
+        end)
+        remex.app_command("answer", function(args) ask(args.items, args.options) end)
+        remex.app_command("count", function() print("asked " .. n) end)
+        "#,
+    );
+    let shown = |t: &Test| {
+        let shown = t.app.completions.shown.iter();
+        shown.map(|c| c.item.trigger.clone()).collect::<Vec<_>>()
+    };
+    let v = t.open("", "other |");
+    // Nothing else is shown while it is waited for.
+    run(&mut t, "auto_complete", "null");
+    assert!(shown(&t).is_empty());
+    // Who types on gets what fits,
+    t.type_("on");
+    std::thread::sleep(Duration::from_millis(60));
+    t.settle();
+    run(&mut t, "answer", r#"{"items": ["one", "two", "only"]}"#);
+    assert_eq!(shown(&t), ["one", "only"]);
+    // in the order of the plugin if it wants, and is asked again for more.
+    run(&mut t, "auto_complete", "null");
+    run(
+        &mut t,
+        "answer",
+        r#"{"items": ["loon", "on"], "options": {"words": false, "files": false, "ordered": true, "dynamic": true}}"#,
+    );
+    assert_eq!(shown(&t), ["loon"]);
+    t.type_("e");
+    run(&mut t, "answer", r#"{"items": ["one more"]}"#);
+    assert_eq!(shown(&t), ["one more"]);
+    run(&mut t, "count", "null");
+    assert_eq!(t.app.console.last().unwrap(), "asked 3");
+    // Who goes elsewhere gets nothing.
+    run(&mut t, "hide_auto_complete", "null");
+    run(&mut t, "auto_complete", "null");
+    run(&mut t, "answer", r#"{"items": []}"#);
+    run(&mut t, "auto_complete", "null");
+    t.app.select(v, vec![Region::caret(0)]);
+    run(&mut t, "move", r#"{"by": "characters", "forward": true}"#);
+    run(&mut t, "answer", r#"{"items": ["other", "one"]}"#);
+    assert!(shown(&t).is_empty(), "{:?}", shown(&t));
+}
+
+#[test]
 fn panels_timers_and_processes() {
     let mut t = with(
         "lua-panels",

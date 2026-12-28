@@ -210,6 +210,22 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             app.log(a.text(0));
             Value::Null
         }
+        // The number of the question, a list or nothing, and options.
+        "add_completions" => {
+            let (o, items) = (a.get(2), a.get(1));
+            let off = |k: &str| o.bool(k) == Some(false);
+            let on = |k: &str| o.bool(k) == Some(true);
+            let wishes = crate::complete::Wishes {
+                no_words: off("words"),
+                no_files: off("files"),
+                dynamic: on("dynamic"),
+                ordered: on("ordered"),
+            };
+            let items = (!items.is_null())
+                .then(|| items.items().iter().filter_map(crate::complete::from_value).collect());
+            crate::complete::add(app, a.int(0, 0) as u64, items, wishes);
+            Value::Null
+        }
         "status_message" => {
             app.status(None, a.text(0));
             Value::Null

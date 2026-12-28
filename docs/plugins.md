@@ -48,8 +48,13 @@ scope at the first cursor has to match (text commands only).
 - With a view: `new`, `load`, `activated`, `deactivated`, `modified`,
   `selection_modified`, `pre_save`, `post_save`, `pre_close`, `close`, `hover`.
 - With a window: `new_window`, `pre_close_window`.
-- `query_completions(view, prefix, points)` returns a list of completions, as in
-  a `.sublime-completions` file, and `true` to hide all others.
+- `query_completions(view, prefix, points, answer)` returns a list of
+  completions, as in a `.sublime-completions` file, and `true` to hide all
+  others. If it takes longer, return `nil` and call `answer(items, options)`
+  later. It does nothing if the list was closed meanwhile, or if there was
+  another question. `options` may have `words = false` to hide words of the text,
+  `files = false` to hide snippets and completions from files, `dynamic = true`
+  to be asked again with each letter, and `ordered = true` to keep the order.
 - `query_context(view, key, operator, operand, match_all)` returns whether a
   condition of a key binding holds, or `nil` if it is not yours.
 - `text_command(view, name, args)` returns another name and other arguments to
@@ -129,5 +134,4 @@ When a plugin is loaded again, nothing of the old one is called any more: no
 command, event, timer or other function.
 
 A plugin runs on the thread of the editor. One that does not return for 10
-seconds is stopped; use `remex.spawn` or
-`remex.start` for work that takes long.
+seconds is stopped; use `remex.spawn` or `remex.start` for work that takes long.

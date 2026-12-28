@@ -90,7 +90,9 @@ fn publish(folder: &Path) -> Result<(), String> {
     let mut packages = vec![];
     for path in folders(&root().join("native"))? {
         let name = name_of(&path);
-        let package = read_folder(&path).and_then(|f| Package::new(f, &name));
+        // It may use what comes with the next version of the editor, which older
+        // ones see in the list.
+        let package = read_folder(&path).and_then(|f| Package::read(f, &name)).map(|(p, _)| p);
         let package = package.and_then(|p| check(&p).cloned()).map_err(|e| format!("{name}: {e}"))?;
         if package.name != name || !name.starts_with(OFFICIAL) {
             return Err(format!(

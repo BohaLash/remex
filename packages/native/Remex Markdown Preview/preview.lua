@@ -316,3 +316,10 @@ remex.on("close", function(view)
     end
   end
 end)
+
+-- Nobody would update them any more.
+remex.on("unload", function()
+  for _, p in pairs(previews) do
+    if p.sheet:is_valid() then p.sheet:close() end
+  end
+end)

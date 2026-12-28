@@ -98,6 +98,23 @@ fn follows_the_text() {
     assert!(!t.app.is_enabled("markdown_preview", &Value::Null));
 }
 
+/// Nothing would update a preview without its package.
+#[test]
+fn a_preview_ends_with_the_package() {
+    let mut t = start("md-unload");
+    let a = t.file("a.md", "# One\n");
+    t.app.open_file(t.w, &a, Default::default());
+    t.settle();
+    toggle(&mut t);
+    assert!(page(&t).is_some());
+    t.app.emit(remex_editor::plugin::Event::PackagesChanged);
+    t.settle();
+    assert!(page(&t).is_none());
+    assert_eq!(t.app.window(t.w).unwrap().groups.len(), 1);
+    toggle(&mut t);
+    assert!(html(&t).contains("One"));
+}
+
 #[test]
 fn links_and_pictures() {
     let mut t = start("md-links");

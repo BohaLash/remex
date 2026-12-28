@@ -112,6 +112,7 @@ from packages (`res://`), the disk (`file://`) and `data:`, never from the web.
 | `remex.load_settings("Shout.sublime-settings")` | has `get`, `set` and `save` |
 | `remex.set_timeout(f, ms)` | runs `f` later |
 | `remex.spawn(command, { cwd, input, env }, f)` | runs a program in the background and passes `{code, stdout, stderr}`. Input and output are bytes that nothing changes. In `env`, `false` removes a variable |
+| `remex.find_program(name)` | the path of a program, looked up like in your terminal, or `nil`. Use it for programs that run in an opened folder, as a bare name can lead to one in there |
 | `remex.ask(text, buttons, f)` | passes the number of the button |
 | `remex.file_dialog(options, f)` | |
 | `remex.run_command`, `status_message`, `get_clipboard`, `set_clipboard`, `open_url`, `find_resources`, `load_resource`, `encode_value`, `decode_value`, … | as in `sublime` |

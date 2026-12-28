@@ -66,6 +66,8 @@ fn positions_and_regions() {
     assert_eq!(eval("view:line(3)"), "(0, 12)");
     assert_eq!(eval("view:classify(0) & remex.class.line_start"), "64");
     assert_eq!(eval("view:classify(9)"), "528");
+    assert_eq!(eval("remex.find_program('sh'):match('^/.*/sh$') ~= nil"), "true");
+    assert_eq!(eval("remex.find_program('no-such-program')"), "");
     assert_eq!(eval("x = {1, 2}"), "");
     assert_eq!(eval("x"), "[1,2]");
     assert_eq!(eval("view == window:active_view()"), "true");

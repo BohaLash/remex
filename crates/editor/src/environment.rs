@@ -5,6 +5,8 @@ use crate::App;
 use remex_config::Value;
 use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::channel;
@@ -44,12 +46,17 @@ pub fn is_ready() -> bool {
     VARS.get().is_some() || BEGIN.get().is_none_or(|b| b.elapsed() > LIMIT)
 }
 
-/// Gives the variables to a program. Waits for them, which takes a moment only
-/// if the shell was asked just now.
-pub fn give(command: &mut Command) {
+/// Waits for the variables, which takes a moment only if the shell was asked
+/// just now.
+pub fn wait() {
     while !is_ready() {
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Gives the variables to a program.
+pub fn give(command: &mut Command) {
+    wait();
     command.envs(VARS.get().into_iter().flatten().map(|(k, v)| (k, v)));
 }
 
@@ -57,6 +64,28 @@ pub fn give(command: &mut Command) {
 pub fn var(name: &str) -> String {
     let own = VARS.get().and_then(|v| v.iter().find(|(k, _)| k == name));
     own.map_or_else(|| std::env::var(name).unwrap_or_default(), |(_, v)| v.clone())
+}
+
+/// Where a program is. Never one of the folder it will run in, as relative
+/// folders in `PATH` do not count.
+pub fn find(name: &str) -> Option<PathBuf> {
+    // The one of macOS only asks to install the real one, if that is missing.
+    let is_fake = |d: &PathBuf| cfg!(target_os = "macos") && name == "git" && d == Path::new("/usr/bin");
+    let more = [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/Library/Developer/CommandLineTools/usr/bin",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin",
+    ];
+    let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
+    let runs = |p: &PathBuf| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    (std::env::split_paths(&var("PATH")).filter(|d| d.is_absolute() && !is_fake(d)))
+        .chain(more.map(PathBuf::from))
+        .map(|d| d.join(&name))
+        .find(runs)
 }
 
 fn ask(shell: OsString) -> Option<Vars> {
@@ -119,6 +148,14 @@ mod tests {
         let lines = format!("\n{MARK}\nPATH=/a:/b\nTEXT=one\n two\nPWD=/\n");
         assert_eq!(parse(&lines), [pair("PATH", "/a:/b"), pair("TEXT", "one\n two")]);
         assert_eq!(parse("PATH=/a\n"), []);
+    }
+
+    #[test]
+    fn programs() {
+        assert!(find("sh").is_some_and(|p| p.is_absolute()));
+        for name in ["", "/bin/sh", "../bin/sh", "no-such-program", "etc"] {
+            assert_eq!(find(name), None, "{name}");
+        }
     }
 
     #[test]

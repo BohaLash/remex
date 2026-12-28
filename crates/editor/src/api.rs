@@ -274,6 +274,11 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             app.after(delay, move |app| done(app, vec![]));
             Value::Null
         }
+        "find_program" => {
+            crate::environment::load(app);
+            crate::environment::wait();
+            crate::environment::find(a.str(0)?).as_deref().map(path_value).into()
+        }
         "score_selector" => score(ScopeStack::parse(a.str(0)?), a.str(1)?),
         "find_resources" => {
             let pattern = a.str(0)?.to_lowercase();

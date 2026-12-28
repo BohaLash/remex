@@ -3,6 +3,7 @@
 
 use crate::app::App;
 use crate::cmd_diff;
+use crate::environment;
 use crate::files;
 use crate::view::ViewId;
 use remex_text::source::Stamp;
@@ -123,22 +124,5 @@ fn read(seen: &Seen) -> Option<Vec<u8>> {
 
 fn program() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FOUND.get_or_init(find).as_deref()
-}
-
-fn find() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    // The one of macOS only asks to install the real one, if that is missing.
-    let is_fake = |d: &PathBuf| cfg!(target_os = "macos") && d == Path::new("/usr/bin");
-    let more = [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/Library/Developer/CommandLineTools/usr/bin",
-        "/Applications/Xcode.app/Contents/Developer/usr/bin",
-    ];
-    let name = if cfg!(windows) { "git.exe" } else { "git" };
-    (std::env::split_paths(&path).filter(|d| d.is_absolute() && !is_fake(d)))
-        .chain(more.map(PathBuf::from))
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
+    FOUND.get_or_init(|| environment::find("git")).as_deref()
 }

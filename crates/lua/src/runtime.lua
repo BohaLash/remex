@@ -278,7 +278,7 @@ for _, name in ipairs {
   "version", "platform", "arch", "packages_path", "installed_packages_path", "cache_path", "run_command",
   "status_message", "get_clipboard", "set_clipboard", "open_url", "score_selector", "find_resources",
   "load_resource", "packages", "package_files", "encode_value", "decode_value", "list_syntaxes",
-  "find_syntax_for_file", "expand_variables", "ui_info", "log",
+  "find_syntax_for_file", "find_program", "expand_variables", "ui_info", "log",
 } do
   local full = "app." .. name
   remex[name] = function(...) return call(full, ...) end

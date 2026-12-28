@@ -360,12 +360,15 @@ remex.text_command = command("text")
 remex.window_command = command("window")
 remex.app_command = command("app")
 
--- Options: selector, which the place of the first cursor has to match.
+-- Options: selector, which the place of the first cursor has to match, and
+-- changes, to get them with the event modified.
 function remex.on(event, options, f)
   if type(options) == "function" then options, f = {}, options end
   assert(type(f) == "function", "a listener must be a function")
   listeners[event] = listeners[event] or {}
-  table.insert(listeners[event], { f = f, selector = options.selector, plugin = current })
+  -- Who follows changes comes first, as others may change the text again.
+  if options.changes then call("app.want_changes") end
+  table.insert(listeners[event], options.changes and 1 or #listeners[event] + 1, { f = f, selector = options.selector, plugin = current })
 end
 
 local function applies(selector, view)
@@ -396,11 +399,17 @@ function host.is_enabled(name, view, window, args)
   return guarded(c.plugin, c.is_enabled, target, args or {}) and true or false
 end
 
+local function to_place(p) return { row = p[2], col = p[3], utf16 = p[4], utf8 = p[5] } end
+local function to_change(c)
+  return { region = remex.region(c[1][1], c[2][1]), text = c[5], from = to_place(c[1]), to = to_place(c[2]) }
+end
+
 local window_events = { new_window = true, pre_close_window = true }
 
 function host.event(event, target, a, b)
   local all = listeners[event]
   if not all then return end
+  if event == "modified" then each(to_change)(a) end
   local subject = (window_events[event] and to_window or to_view)(target)
   for _, l in ipairs(all) do
     if window_events[event] or applies(l.selector, subject) then guarded(l.plugin, l.f, subject, a, b) end

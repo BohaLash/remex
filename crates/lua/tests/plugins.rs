@@ -468,3 +468,51 @@ fn tabs_in_the_background() {
     until_said(&mut t, "loaded\tfalse\t9437184");
     assert_eq!(t.app.window(t.w).unwrap().tabs().count(), 3);
 }
+
+#[test]
+fn changes_of_the_text() {
+    let mut t = with(
+        "lua-changes",
+        r#"
+        -- Changes the text again, which must not confuse who follows it.
+        remex.on("modified", function(view)
+          local at = view:find("?", 0, remex.find_flags.literal)
+          if at then view:replace(at, "!!") end
+        end)
+        local copy = "one 𝒳two\nthree"
+        remex.on("modified", { changes = true }, function(view, changes)
+          for _, c in ipairs(changes) do
+            local r = c.region
+            local before, after = utf8.offset(copy, r[1] + 1), utf8.offset(copy, r[2] + 1)
+            copy = copy:sub(1, before - 1) .. c.text .. copy:sub(after)
+            print(r, c.text, c.from.row, c.from.col, c.from.utf16, c.from.utf8, c.to.row, c.to.col)
+          end
+          print(copy == view:text() and "same" or "other: " .. copy .. "|" .. view:text())
+        end)
+        "#,
+    );
+    let v = t.app.new_file(t.w);
+    t.app.edit(v, &[(0..0, "one 𝒳two\nthree".into())]);
+    t.app.buffer_mut(v).take_changes();
+    t.app.select(v, vec![Region::caret(9), Region::caret(17)]);
+    run(&mut t, "insert", r#"{"characters": "é"}"#);
+    let take = |t: &mut Test| std::mem::take(&mut t.app.console);
+    assert_eq!(take(&mut t), ["(14, 14)\té\t1\t5\t5\t5\t1\t5", "(6, 6)\té\t0\t6\t7\t9\t0\t6", "same"]);
+    run(&mut t, "undo", "null");
+    assert_eq!(take(&mut t), ["(6, 16)\two\nthree\t0\t6\t7\t9\t1\t6", "same"]);
+    run(&mut t, "redo", "null");
+    run(&mut t, "insert", r#"{"characters": "?"}"#);
+    run(&mut t, "delete_word", r#"{"forward": false}"#);
+    run(&mut t, "insert", r#"{"characters": "a\nb"}"#);
+    run(&mut t, "select_all", "null");
+    run(&mut t, "upper_case", "null");
+    for _ in 0..6 {
+        run(&mut t, "undo", "null");
+    }
+    for _ in 0..6 {
+        run(&mut t, "redo", "null");
+    }
+    let said = take(&mut t);
+    assert!(said.iter().filter(|l| *l == "same").count() > 12, "{said:?}");
+    assert!(!said.iter().any(|l| l.starts_with("other")), "{said:?}");
+}

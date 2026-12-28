@@ -297,6 +297,7 @@ impl PluginHost for Host {
                 (LuaValue::Integer(at as i64), LuaValue::Integer((*zone).into()))
             }
             Event::PostCommand(_, command, args) => (self.args(&command.as_str().into()), self.args(args)),
+            Event::Modified(_) => (self.args(&Value::Array((*app.plugins.changes).clone())), LuaValue::Nil),
             _ => (LuaValue::Nil, LuaValue::Nil),
         };
         self.run::<()>(app, "event", (name, target, a, b));

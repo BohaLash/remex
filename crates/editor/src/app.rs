@@ -601,15 +601,12 @@ impl App {
             to.push(m);
         }
         let b = self.buffer_mut(view);
-        let len = b.rope.len();
         let before = b.rope.clone();
         let Some((batches, selection)) = (if redo { b.redo() } else { b.undo(selection) }) else {
             return false;
         };
         if self.plugins.wants_changes {
-            let b = self.buffer_mut(view);
-            let text = b.rope.bytes(0..b.rope.len());
-            b.record_in(&before, &[(0..len, text)]);
+            self.buffer_mut(view).record_batches(&before, &batches);
         }
         self.follow(view, &batches);
         self.set_selection(view, selection);

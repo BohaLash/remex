@@ -210,6 +210,10 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             app.log(a.text(0));
             Value::Null
         }
+        "want_changes" => {
+            app.plugins.wants_changes = true;
+            Value::Null
+        }
         // The number of the question, a list or nothing, and options.
         "add_completions" => {
             let (o, items) = (a.get(2), a.get(1));

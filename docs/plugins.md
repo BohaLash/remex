@@ -47,6 +47,11 @@ scope at the first cursor has to match (text commands only).
 
 - With a view: `new`, `load`, `activated`, `deactivated`, `modified`,
   `selection_modified`, `pre_save`, `post_save`, `pre_close`, `close`, `hover`.
+- `modified(view, changes)` gets a list if the options have `changes = true`.
+  Each change has `region`, which was replaced, the new `text`, and where the
+  region began and ended, `from` and `to`, with `row`, `col`, and the column in
+  other units, `utf16` and `utf8`. Each counts in the text that the ones before it
+  left. `load` comes without them, also when a file is read again.
 - With a window: `new_window`, `pre_close_window`.
 - `query_completions(view, prefix, points, answer)` returns a list of
   completions, as in a `.sublime-completions` file, and `true` to hide all

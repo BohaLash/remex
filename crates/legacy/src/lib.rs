@@ -627,7 +627,7 @@ impl Host {
                 *self.events.borrow_mut() = get(2).items().iter().filter_map(Value::to_text).collect();
                 *self.loaded.borrow_mut() = get(3).items().iter().filter_map(Value::to_text).collect();
                 self.ready.set(true);
-                app.plugins.wants_changes = self.events.borrow().contains("on_text_changed");
+                app.plugins.wants_changes |= self.events.borrow().contains("on_text_changed");
             }
             Some("completions") => {
                 let request = get(1).as_i64().unwrap_or(0) as u64;
@@ -739,7 +739,7 @@ impl PluginHost for Host {
             Event::SettingsChanged(_) if self.sets.get() => return,
             Event::SettingsChanged(_) => return self.note(&["settings_changed".into(), view]),
             Event::Modified(v) if app.plugins.wants_changes => {
-                let changes = app.buffer_mut(*v).take_changes();
+                let changes = (*app.plugins.changes).clone();
                 let buffer = app.buffer(*v).id.0 as i64;
                 if !changes.is_empty() && changes.len() <= MAX_CHANGES {
                     self.note(&["text_changed".into(), buffer.into(), changes.into()]);

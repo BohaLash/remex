@@ -114,6 +114,8 @@ pub struct Plugins {
     pub status: Option<String>,
     /// Buffers have to keep what changes, for [`crate::buffer::Buffer::take_changes`].
     pub wants_changes: bool,
+    /// What changed, during [`Event::Modified`].
+    pub changes: Rc<Vec<Value>>,
 }
 
 impl App {
@@ -129,7 +131,14 @@ impl App {
         if event.view().is_some_and(|v| self.is_page(v)) {
             return;
         }
+        let changes = match event {
+            Event::Modified(v) if self.plugins.wants_changes => self.buffer_mut(v).take_changes(),
+            _ => vec![],
+        };
+        let changes = Rc::new(changes);
         for h in self.hosts() {
+            // A plugin may change the text again.
+            self.plugins.changes = changes.clone();
             h.event(self, &event);
         }
     }

@@ -1,0 +1,10 @@
+// They only work in files that have a language server.
+[
+	{ "keys": ["alt+f12"], "command": "lsp_goto", "args": {"what": "definition"}, "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["alt+shift+f12"], "command": "lsp_goto", "args": {"what": "references"}, "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+r"], "command": "lsp_rename", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+i"], "command": "lsp_hover", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["f8"], "command": "lsp_next_problem", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["shift+f8"], "command": "lsp_next_problem", "args": {"forward": false}, "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+e"], "command": "lsp_problems", "context": [{ "key": "lsp.running" }] }
+]

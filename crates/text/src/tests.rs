@@ -81,6 +81,18 @@ fn positions_round_trip() {
     }
     assert_eq!(rope.char_to_byte(usize::MAX), text.len());
     assert_eq!(rope.line_to_byte(usize::MAX), text.len());
+    // Near the last one, far from it, and before it.
+    let places = Places::new(&rope);
+    let chars: Vec<usize> = text.char_indices().map(|c| c.0).chain([text.len()]).collect();
+    for i in (0..chars.len()).step_by(7).chain([3, 29000, 1, 1002, 1002, chars.len() - 1, usize::MAX, 5]) {
+        let byte = *chars.get(i).unwrap_or(&text.len());
+        assert_eq!(places.byte(i), byte);
+        assert_eq!(places.char(byte), i.min(chars.len() - 1));
+        assert_eq!(places.char(chars[i % 5000 + 900]), i % 5000 + 900);
+    }
+    for line in (0..starts.len()).step_by(3).chain([5, 900, 900, 8000, 2]) {
+        assert_eq!(places.line(starts[line]), line);
+    }
 }
 
 #[test]

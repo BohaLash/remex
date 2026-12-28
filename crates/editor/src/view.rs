@@ -669,13 +669,13 @@ impl View {
         if folded || self.rows.lines() == 0 {
             self.rebuild_rows(rope);
         } else {
-            for e in &batch.edits {
-                let counts: Vec<(usize, usize)> = if e.added > 10_000 && !self.wraps() {
-                    vec![(e.added + 1, 1)]
+            for (line, removed, added) in batch.lines() {
+                let counts: Vec<(usize, usize)> = if added > 10_000 && !self.wraps() {
+                    vec![(added + 1, 1)]
                 } else {
-                    (e.line..=e.line + e.added).map(|l| (1, self.count_rows(rope, l))).collect()
+                    (line..=line + added).map(|l| (1, self.count_rows(rope, l))).collect()
                 };
-                self.rows.splice(e.line, e.removed + 1, &counts);
+                self.rows.splice(line, removed + 1, &counts);
             }
             self.arrange(rope);
         }

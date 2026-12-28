@@ -51,7 +51,8 @@ scope at the first cursor has to match (text commands only).
   Each change has `region`, which was replaced, the new `text`, and where the
   region began and ended, `from` and `to`, with `row`, `col`, and the column in
   other units, `utf16` and `utf8`. Each counts in the text that the ones before it
-  left. `load` comes without them, also when a file is read again.
+  left. A small file that another program changed is `modified`, while a large
+  one gets another `load`, which has no changes.
 - With a window: `new_window`, `pre_close_window`.
 - `query_completions(view, prefix, points, answer)` returns a list of
   completions, as in a `.sublime-completions` file, and `true` to hide all

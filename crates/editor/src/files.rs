@@ -814,6 +814,9 @@ impl App {
         buffer.mark_saved();
         let text = buffer.rope.clone();
         buffer.set_reference(|r| r.file = Some(text));
+        if a.len() != len || prefix < len {
+            self.emit(Event::Modified(view));
+        }
         self.redraw = true;
     }
 

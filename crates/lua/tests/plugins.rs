@@ -490,6 +490,7 @@ fn changes_of_the_text() {
           if at then view:replace(at, "!!") end
         end)
         local copy = "one 𝒳two\nthree"
+        remex.on("load", function(view) copy = view:text() end)
         remex.on("modified", { changes = true }, function(view, changes)
           for _, c in ipairs(changes) do
             local r = c.region
@@ -525,4 +526,11 @@ fn changes_of_the_text() {
     let said = take(&mut t);
     assert!(said.iter().filter(|l| *l == "same").count() > 12, "{said:?}");
     assert!(!said.iter().any(|l| l.starts_with("other")), "{said:?}");
+    // Another program changes the file.
+    let file = t.file("a.txt", "one\ntwo\n");
+    t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.file("a.txt", "one\n2\ntwo\n");
+    take(&mut t);
+    t.app.files_changed(&[file]);
+    assert_eq!(take(&mut t), ["(4, 4)\t2\n\t1\t0\t0\t0\t1\t0", "same"]);
 }

@@ -26,11 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo run -p remex-store --example publish -- target/packages
+      # Not in `target`, which comes back from the cache with older files.
+      - run: cargo run -p remex-store --example publish -- "$RUNNER_TEMP/packages"
       - uses: actions/upload-artifact@v7
         with:
           name: packages
-          path: target/packages
+          path: ${{ runner.temp }}/packages
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

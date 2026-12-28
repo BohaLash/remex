@@ -69,6 +69,8 @@ The methods of views and windows have the names of the API of Sublime Text:
 - `view:text()` is the whole text, `view:rowcol(at)` returns two numbers, and
   `view:set_sel(regions)` replaces the selection. There is no `edit`.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
+- `view:changes()` lists the changes that the gutter shows: `region` has the
+  lines, and is empty where some were deleted. `old` is the text from before.
 - `view:show_popup(html, { at, max_width, max_height, on_navigate, on_hide })`
 - `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows
   HTML in the text. `place` is `"inline"`, `"below"` or `"block"`. They replace

@@ -890,6 +890,17 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             app.redraw = true;
             Value::Null
         }
+        // Changed lines, and what was there before.
+        "changes" => {
+            let old = crate::cmd_diff::reference(app, v).cloned().unwrap_or_default();
+            let range = |r: &Rope, l: &Range<usize>| r.line_to_byte(l.start)..r.line_to_byte(l.end);
+            list(crate::cmd_diff::hunks(app, v), |h| {
+                map! {
+                    "region" => both(range(&rope, &h.new)), "old" => old.text(range(&old, &h.old))
+                }
+                .into()
+            })
+        }
         "is_read_only" => app.buffer(v).read_only.into(),
         "set_read_only" => {
             app.buffer_mut(v).read_only = a.bool(0, true);

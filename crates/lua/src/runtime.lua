@@ -176,6 +176,13 @@ function View:symbols()
   return list
 end
 
+-- The changes that the gutter shows.
+function View:changes()
+  local list = call("view.changes", self.id)
+  for _, c in ipairs(list) do to_region(c.region) end
+  return list
+end
+
 -- Options: at, max_width, max_height, on_navigate, on_hide.
 function View:show_popup(html, o)
   o = o or {}

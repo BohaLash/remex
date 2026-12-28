@@ -303,3 +303,20 @@ fn processes_get_bytes_and_variables() {
     let done = |a: &mut remex_editor::App| want.iter().all(|l| a.console.iter().any(|c| c == l));
     assert!(t.until(done), "{:?}", t.app.console);
 }
+
+#[test]
+fn changes() {
+    let mut t = with(
+        "lua-changes",
+        r#"
+        remex.text_command("changes", function(view, args)
+          if args.old then view:set_reference_document(args.old) end
+          for _, c in ipairs(view:changes()) do print(c.region, c.old, c.region:is_empty()) end
+        end)
+        "#,
+    );
+    t.open("", "ż\nTWO\nfour\n|");
+    run(&mut t, "changes", "null");
+    run(&mut t, "changes", r#"{"old": "ż\ntwo\nthree\nfour\nfive\n"}"#);
+    assert_eq!(t.app.console, ["(2, 6)\ttwo\nthree\n\tfalse", "(11, 11)\tfive\n\ttrue"]);
+}

@@ -3,15 +3,17 @@
 //! Lua starts only when there is a plugin or something is typed into the
 //! console, so it costs nothing otherwise.
 
+mod process;
+
 use mlua::{Function, Lua, MultiValue, Table, Value as LuaValue, Variadic};
+use process::Process;
 use remex_config::{Map, Value};
 use remex_editor::api::{self, Callbacks};
 use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
-use remex_editor::{App, ViewId, WindowId, complete, environment};
+use remex_editor::{App, ViewId, WindowId, complete};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -33,6 +35,8 @@ pub struct Host {
     app: Cell<Option<NonNull<App>>>,
     /// When the editor began to wait.
     since: Cell<Option<Instant>>,
+    /// Running programs by the number of their callback.
+    processes: RefCell<HashMap<i64, Process>>,
     me: Weak<Host>,
 }
 
@@ -43,6 +47,7 @@ pub fn install(app: &mut App) {
         own: OnceCell::new(),
         app: Cell::new(None),
         since: Cell::new(None),
+        processes: RefCell::default(),
         me: me.clone(),
     });
     HOST.set(Rc::downgrade(&host));
@@ -136,10 +141,41 @@ impl Host {
         let me = self.me.clone();
         let spawn = lua.create_function(move |_, (command, options, id): (LuaValue, LuaValue, i64)| {
             let (command, options) = (from_lua(&command, 0)?, from_lua(&options, 0)?);
-            host(&me)?.with(|app| spawn(app, &command, &options, id))
+            host(&me)?.with(|app| process::spawn(app, &command, &options, id))
+        })?;
+        let me = self.me.clone();
+        let start = lua.create_function(move |_, (command, options, id): (LuaValue, LuaValue, i64)| {
+            let (command, options, host) = (from_lua(&command, 0)?, from_lua(&options, 0)?, host(&me)?);
+            let process = host.with(|app| Process::start(app, &command, &options, id))?;
+            host.processes.borrow_mut().insert(id, process);
+            Ok(())
+        })?;
+        let me = self.me.clone();
+        // With a text it is written, and otherwise the input ends.
+        let write = lua.create_function(move |_, (id, text): (i64, Option<mlua::LuaString>)| {
+            let host = host(&me)?;
+            let mut all = host.processes.borrow_mut();
+            Ok(all.get_mut(&id).is_some_and(|p| match text {
+                Some(text) => p.write(&text.as_bytes()),
+                None => p.close(),
+            }))
+        })?;
+        let me = self.me.clone();
+        let stop = lua.create_function(move |_, id: i64| {
+            drop(host(&me)?.processes.borrow_mut().remove(&id));
+            Ok(())
+        })?;
+        let me = self.me.clone();
+        let program = lua.create_function(move |_, (name, outside, id): (String, Vec<String>, i64)| {
+            let outside = outside.into_iter().map(Into::into).collect();
+            host(&me)?.with(|app| process::find(app, name, outside, id))
         })?;
         own.set("find_module", find)?;
+        own.set("find_program", program)?;
         own.set("spawn", spawn)?;
+        own.set("start", start)?;
+        own.set("write", write)?;
+        own.set("stop", stop)?;
         own.set(
             "traceback",
             lua.create_function(|lua, e: LuaValue| {
@@ -183,6 +219,20 @@ impl Host {
 
     fn args(&self, args: &Value) -> LuaValue {
         self.lua.get().and_then(|l| to_lua(l, args).ok()).unwrap_or(LuaValue::Nil)
+    }
+
+    /// A program wrote something or ended. Nothing is heard of one that was
+    /// stopped.
+    fn process_event(&self, app: &mut App, id: i64, kind: &str, bytes: &[u8], code: Option<i32>) {
+        if !self.processes.borrow().contains_key(&id) {
+            return;
+        }
+        if kind == "exit" {
+            self.processes.borrow_mut().remove(&id);
+        }
+        if let Ok(text) = self.lua(app).create_string(bytes) {
+            self.run::<()>(app, "callback", (id, kind, text, code));
+        }
     }
 
     fn command(
@@ -250,6 +300,9 @@ impl PluginHost for Host {
             _ => (LuaValue::Nil, LuaValue::Nil),
         };
         self.run::<()>(app, "event", (name, target, a, b));
+        if matches!(event, Event::Exit) {
+            process::stop_all(self.processes.take().into_values());
+        }
     }
 
     fn query_context(&self, app: &mut App, view: ViewId, c: &Condition) -> Option<bool> {
@@ -316,62 +369,6 @@ impl PluginHost for Host {
             }
         }
     }
-}
-
-/// Runs a program on another thread and gives its result to a callback.
-fn spawn(app: &mut App, command: &Value, options: &Value, id: i64) {
-    let words: Vec<String> = match command {
-        Value::Array(a) => a.iter().filter_map(Value::to_text).collect(),
-        c => vec!["/bin/sh".into(), "-c".into(), c.to_text().unwrap_or_default()],
-    };
-    let mut result = Map::new();
-    let handle = app.handle();
-    let mut c = Command::new(words.first().map_or("", |w| w));
-    c.args(words.iter().skip(1)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if let Some(dir) = options.str("cwd") {
-        c.current_dir(dir);
-    }
-    environment::load(app);
-    environment::give(&mut c);
-    for (k, v) in options.get("env").and_then(Value::as_object).iter().flat_map(|m| m.iter()) {
-        c.env(k, v.to_text().unwrap_or_default());
-    }
-    let input = options.str("input").unwrap_or("").to_owned();
-    std::thread::spawn(move || {
-        match c.spawn() {
-            Ok(mut child) => {
-                let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-                // All pipes at once, as a full one would block the program.
-                let (out, err) = std::thread::scope(|s| {
-                    s.spawn(move || stdin.map(|mut p| p.write_all(input.as_bytes())));
-                    let err = s.spawn(move || read(err));
-                    (read(out), err.join().unwrap_or_default())
-                });
-                result.insert("stdout", out);
-                result.insert("stderr", err);
-                let code = child.wait().ok().and_then(|s| s.code());
-                result.insert("code", code.map_or(-1, i64::from));
-            }
-            Err(e) => {
-                result.insert("code", -1i64);
-                result.insert("stdout", "");
-                result.insert("stderr", e.to_string());
-            }
-        }
-        handle.post(move |app| {
-            if let Some(host) = HOST.with_borrow(Weak::upgrade) {
-                Callbacks::call(&*host, app, id, vec![result.into()]);
-            }
-        });
-    });
-}
-
-fn read(pipe: Option<impl Read>) -> String {
-    let mut out = Vec::new();
-    if let Some(mut p) = pipe {
-        let _ = p.read_to_end(&mut out);
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<LuaValue> {

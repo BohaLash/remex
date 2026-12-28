@@ -5,6 +5,8 @@ use crate::App;
 use remex_config::Value;
 use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::channel;
@@ -44,12 +46,17 @@ pub fn is_ready() -> bool {
     VARS.get().is_some() || BEGIN.get().is_none_or(|b| b.elapsed() > LIMIT)
 }
 
-/// Gives the variables to a program. Waits for them, which takes a moment only
-/// if the shell was asked just now.
-pub fn give(command: &mut Command) {
+/// Waits for the answer, which takes a moment only if the shell was asked just
+/// now.
+fn wait() {
     while !is_ready() {
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Gives the variables to a program, once they are there.
+pub fn give(command: &mut Command) {
+    wait();
     command.envs(VARS.get().into_iter().flatten().map(|(k, v)| (k, v)));
 }
 
@@ -57,6 +64,26 @@ pub fn give(command: &mut Command) {
 pub fn var(name: &str) -> String {
     let own = VARS.get().and_then(|v| v.iter().find(|(k, _)| k == name));
     own.map_or_else(|| std::env::var(name).unwrap_or_default(), |(_, v)| v.clone())
+}
+
+/// Where a program is, by its name or its whole path; `~` is the home folder.
+/// It is not looked for in any of the folders of `outside`, nor in places that
+/// depend on the current folder. Waits like [`give`].
+pub fn find_program(name: &str, outside: &[PathBuf]) -> Option<PathBuf> {
+    wait();
+    let is_program =
+        |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.contains('/') {
+        let home = name.strip_prefix("~/").map(|rest| Path::new(&var("HOME")).join(rest));
+        return Some(home.unwrap_or_else(|| name.into())).filter(|p| p.is_absolute() && is_program(p));
+    }
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    let outside: Vec<PathBuf> = outside.iter().map(|p| real(p)).collect();
+    let allowed = |p: &Path| !outside.iter().any(|o| p.starts_with(o));
+    let path = var("PATH");
+    let mut all = std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join(name));
+    // Neither the link nor what it leads to may be there.
+    all.find(|p| is_program(p) && allowed(&real(p)) && p.parent().is_some_and(|d| allowed(&real(d))))
 }
 
 fn ask(shell: OsString) -> Option<Vars> {
@@ -119,6 +146,16 @@ mod tests {
         let lines = format!("\n{MARK}\nPATH=/a:/b\nTEXT=one\n two\nPWD=/\n");
         assert_eq!(parse(&lines), [pair("PATH", "/a:/b"), pair("TEXT", "one\n two")]);
         assert_eq!(parse("PATH=/a\n"), []);
+    }
+
+    #[test]
+    fn programs_are_found() {
+        assert!(find_program("sh", &[]).is_some_and(|p| p.is_absolute()));
+        assert_eq!(find_program("/bin/sh", &[]), Some("/bin/sh".into()));
+        assert_eq!(find_program("bin/sh", &[]), None);
+        assert_eq!(find_program("no-such-program", &[]), None);
+        // Also not through a link such as /bin.
+        assert_eq!(find_program("sh", &["/bin".into(), "/usr".into()]), None);
     }
 
     #[test]

@@ -32,6 +32,19 @@ end
 Region.__eq = function(x, y) return x[1] == y[1] and x[2] == y[2] end
 Region.__tostring = function(r) return "(" .. r[1] .. ", " .. r[2] .. ")" end
 
+-- Whatever a plugin leaves with the editor belongs to it, to go away with it.
+-- This is the one that runs now.
+local current
+
+local function guarded(plugin, f, ...)
+  local before = current
+  current = plugin
+  local result = table.pack(xpcall(f, host.traceback, ...))
+  current = before
+  if result[1] then return table.unpack(result, 2, result.n) end
+  call("app.log", tostring(result[2]))
+end
+
 -- Functions that are called later are known by number to the editor.
 
 local callbacks, next_callback = {}, 0
@@ -41,7 +54,7 @@ local groups = {}
 local function callback(f, group)
   if f == nil then return nil end
   next_callback = next_callback + 1
-  callbacks[next_callback] = f
+  callbacks[next_callback] = { f = f, plugin = current }
   if group then table.insert(group, next_callback) end
   return next_callback
 end
@@ -65,8 +78,8 @@ local function replace_group(name, f)
 end
 
 function host.callback(id, ...)
-  local f = callbacks[id]
-  if f then f(...) end
+  local c = callbacks[id]
+  if c then guarded(c.plugin, c.f, ...) end
 end
 
 -- Lua counts from 1, and the editor from 0.
@@ -284,6 +297,41 @@ function remex.spawn(command, options, f)
   host.spawn(command, options or {}, once(f or function() end))
 end
 
+-- Passes the path of a program, or nil. Options: outside, a list of folders
+-- that it must not be in.
+function remex.find_program(name, options, f)
+  host.find_program(name, options and options.outside or {}, once(f))
+end
+
+-- Starts a program that keeps running. Options: cwd, env, on_output(bytes),
+-- on_error(bytes), on_exit(code, problem).
+local Process = {}
+Process.__index = Process
+function remex.start(command, o)
+  o = o or {}
+  local id
+  id = callback(function(kind, bytes, code)
+    if kind == "exit" then
+      callbacks[id] = nil
+      if o.on_exit then o.on_exit(code, bytes ~= "" and bytes or nil) end
+    elseif o["on_" .. kind] then
+      o["on_" .. kind](bytes)
+    end
+  end)
+  host.start(command, { cwd = o.cwd, env = o.env }, id)
+  return setmetatable({ id = id }, Process)
+end
+function Process:write(bytes)
+  assert(type(bytes) == "string", "a program reads text")
+  return host.write(self.id, bytes)
+end
+function Process:close() return host.write(self.id) end
+function Process:stop()
+  callbacks[self.id] = nil
+  host.stop(self.id)
+end
+function Process:is_running() return callbacks[self.id] ~= nil end
+
 remex.class = {
   word_start = 1, word_end = 2, punctuation_start = 4, punctuation_end = 8, sub_word_start = 16,
   sub_word_end = 32, line_start = 64, line_end = 128, empty_line = 256,
@@ -295,15 +343,14 @@ remex.region_flags = {
   hidden = 128, no_outline = 256, solid_underline = 512, stippled_underline = 1024, squiggly_underline = 2048,
 }
 
--- Commands and events. Each remembers its plugin, to go away with it.
+-- Commands and events
 
 local commands, listeners = {}, {}
-local loading
 
 local function command(kind)
   return function(name, run, options)
     local c = options or {}
-    c.kind, c.run, c.plugin = kind, run, loading
+    c.kind, c.run, c.plugin = kind, run, current
     commands[name] = c
   end
 end
@@ -318,13 +365,7 @@ function remex.on(event, options, f)
   if type(options) == "function" then options, f = {}, options end
   assert(type(f) == "function", "a listener must be a function")
   listeners[event] = listeners[event] or {}
-  table.insert(listeners[event], { f = f, selector = options.selector, plugin = loading })
-end
-
-local function guarded(f, ...)
-  local result = table.pack(xpcall(f, host.traceback, ...))
-  if result[1] then return table.unpack(result, 2, result.n) end
-  call("app.log", tostring(result[2]))
+  table.insert(listeners[event], { f = f, selector = options.selector, plugin = current })
 end
 
 local function applies(selector, view)
@@ -341,7 +382,7 @@ end
 function host.run(name, view, window, args)
   local c = commands[name]
   local target = c.kind == "text" and to_view(view) or c.kind == "window" and to_window(window) or nil
-  if c.kind == "app" then guarded(c.run, args or {}) else guarded(c.run, target, args or {}) end
+  if c.kind == "app" then guarded(c.plugin, c.run, args or {}) else guarded(c.plugin, c.run, target, args or {}) end
 end
 
 function host.is_enabled(name, view, window, args)
@@ -350,9 +391,9 @@ function host.is_enabled(name, view, window, args)
   view = to_view(view)
   if c.kind == "text" and (not view or not applies(c.selector, view)) then return false end
   if not c.is_enabled then return true end
-  if c.kind == "app" then return guarded(c.is_enabled, args or {}) and true or false end
+  if c.kind == "app" then return guarded(c.plugin, c.is_enabled, args or {}) and true or false end
   local target = c.kind == "text" and view or to_window(window)
-  return guarded(c.is_enabled, target, args or {}) and true or false
+  return guarded(c.plugin, c.is_enabled, target, args or {}) and true or false
 end
 
 local window_events = { new_window = true, pre_close_window = true }
@@ -362,20 +403,20 @@ function host.event(event, target, a, b)
   if not all then return end
   local subject = (window_events[event] and to_window or to_view)(target)
   for _, l in ipairs(all) do
-    if window_events[event] or applies(l.selector, subject) then guarded(l.f, subject, a, b) end
+    if window_events[event] or applies(l.selector, subject) then guarded(l.plugin, l.f, subject, a, b) end
   end
 end
 
 function host.context(view, key, op, operand, match_all)
   for _, l in ipairs(listeners.query_context or {}) do
-    local answer = guarded(l.f, to_view(view), key, op, operand, match_all)
+    local answer = guarded(l.plugin, l.f, to_view(view), key, op, operand, match_all)
     if answer ~= nil then return answer and true or false end
   end
 end
 
 function host.rewrite(view, name, args)
   for _, l in ipairs(listeners.text_command or {}) do
-    local new, new_args = guarded(l.f, to_view(view), name, args)
+    local new, new_args = guarded(l.plugin, l.f, to_view(view), name, args)
     if new then return new, new_args or {} end
   end
 end
@@ -385,7 +426,7 @@ function host.completions(view, prefix, points)
   view = to_view(view)
   for _, l in ipairs(listeners.query_completions or {}) do
     if applies(l.selector, view) then
-      local items, only = guarded(l.f, view, prefix, points)
+      local items, only = guarded(l.plugin, l.f, view, prefix, points)
       for _, item in ipairs(items or {}) do table.insert(out, item) end
       exclusive = exclusive or only == true
     end
@@ -393,7 +434,18 @@ function host.completions(view, prefix, points)
   return out, exclusive
 end
 
+-- Without a plugin, all of them.
 local function forget(plugin)
+  for _, l in ipairs(listeners.unload or {}) do
+    if not plugin or l.plugin == plugin then guarded(l.plugin, l.f) end
+  end
+  for id, c in pairs(callbacks) do
+    if not plugin or c.plugin == plugin then
+      callbacks[id] = nil
+      host.stop(id)
+    end
+  end
+  if not plugin then commands, listeners = {}, {} end
   for name, c in pairs(commands) do
     if c.plugin == plugin then commands[name] = nil end
   end
@@ -411,9 +463,7 @@ function host.load(plugin, code)
   local env = setmetatable({}, { __index = _G })
   local f, problem = load(code, "@" .. plugin, "t", env)
   if not f then return call("app.log", problem) end
-  loading = plugin
-  guarded(f)
-  loading = nil
+  guarded(plugin, f)
 end
 
 local console = setmetatable({}, {
@@ -428,7 +478,7 @@ function host.eval(code)
   local f, problem = load("return " .. code, "=console", "t", console)
   if not f then f, problem = load(code, "=console", "t", console) end
   if not f then return call("app.log", problem) end
-  local result = table.pack(guarded(f))
+  local result = table.pack(guarded(nil, f))
   if result.n > 0 and result[1] ~= nil then print(table.unpack(result, 1, result.n)) end
 end
 
@@ -457,7 +507,8 @@ end
 
 function host.forget_all()
   for name in pairs(modules) do package.loaded[name] = nil end
-  modules, commands, listeners = {}, {}, {}
+  forget()
+  modules = {}
 end
 
 -- `require "Package.file"` finds the files of packages.

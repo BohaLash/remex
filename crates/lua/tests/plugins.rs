@@ -220,3 +220,143 @@ fn phantoms() {
     run(&mut t, "no_hint", "null");
     assert!(t.app.view(v).phantoms().is_empty());
 }
+
+fn until_said(t: &mut Test, what: &str) {
+    let said = |t: &Test| t.app.console.iter().any(|l| l.contains(what));
+    let begin = Instant::now();
+    while !said(t) {
+        assert!(begin.elapsed() < Duration::from_secs(10), "no “{what}” in {:?}", t.app.console);
+        t.app.wait(Duration::from_millis(20));
+    }
+}
+
+/// Is there still a process with this number?
+fn runs(pid: &str) -> bool {
+    let out = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+fn until_gone(pid: &str) {
+    let begin = Instant::now();
+    while runs(pid) {
+        assert!(begin.elapsed() < Duration::from_secs(5), "{pid} still runs");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn programs_that_keep_running() {
+    let mut t = with(
+        "lua-start",
+        r#"
+        local p, bytes
+        remex.app_command("cat", function()
+          bytes = {}
+          p = remex.start({ "/bin/cat" }, {
+            on_output = function(b)
+              bytes[#bytes + 1] = b
+              print("got " .. #table.concat(bytes))
+            end,
+            on_exit = function(code, problem)
+              local all = table.concat(bytes)
+              print("ended", code, problem, #all, all:sub(1, 5) == "a\0\xff\xc3b", p:is_running(), p:write("x"))
+            end,
+          })
+          print(p:write("a\0\xff"), p:write("\xc3b"), p:is_running())
+        end)
+        remex.app_command("cat_end", function() p:write(("x"):rep(300000)); p:close(); print(p:write("no")) end)
+        remex.app_command("fail", function()
+          remex.start({ "/no/such/program" }, { on_exit = function(code, problem) print("failed", code, problem) end })
+          remex.start("echo oops >&2; exit 3", {
+            env = { X = "1" }, cwd = "/",
+            on_error = function(b) print("error " .. b) end,
+            on_exit = function(code) print("code " .. code) end,
+          })
+        end)
+        "#,
+    );
+    run(&mut t, "cat", "null");
+    until_said(&mut t, "got 5");
+    assert_eq!(t.app.console[0], "true\ttrue\ttrue");
+    run(&mut t, "cat_end", "null");
+    until_said(&mut t, "ended\t0\tnil\t300005\ttrue\tfalse\tfalse");
+    assert!(t.app.console.iter().any(|l| l == "false"));
+    run(&mut t, "fail", "null");
+    until_said(&mut t, "failed\tnil\tNo such file");
+    until_said(&mut t, "code 3");
+    assert!(t.app.console.iter().any(|l| l == "error oops\n"));
+}
+
+const SLEEPER: &str = r#"
+    -- One that does not end when it is asked to, with a child of its own.
+    remex.app_command("sleeper", function(args)
+      local p = remex.start("trap '' TERM; sleep 100 & echo pid $! $$; while true; do sleep 1; done", {
+        on_output = function(b) print(b:match("pid.*%d")) end,
+        on_exit = function() print("wrong") end,
+      })
+      -- It never reads this.
+      for _ = 1, 100 do
+        if not p:write(("x"):rep(1 << 20)) then return print("full") end
+      end
+    end)
+    remex.on("unload", function() print("unloaded") end)
+    remex.on("exit", function() print("exit") end)
+    remex.set_timeout(function() print("late") end, 1000000)
+"#;
+
+fn sleeper(t: &mut Test) -> Vec<String> {
+    t.app.console.clear();
+    let begin = Instant::now();
+    run(t, "sleeper", "null");
+    until_said(t, "full");
+    // Nobody waits for the program.
+    assert!(begin.elapsed() < Duration::from_secs(2));
+    until_said(t, "pid ");
+    let line = t.app.console.iter().find(|l| l.starts_with("pid ")).unwrap().clone();
+    line.split(' ').skip(1).map(str::to_owned).collect()
+}
+
+#[test]
+fn programs_end_with_their_plugin() {
+    let mut t = with("lua-end", SLEEPER);
+    let pids = sleeper(&mut t);
+    assert!(pids.len() == 2 && pids.iter().all(|p| runs(p)), "{pids:?}");
+    // Loaded again,
+    let file = t.file("Packages/Tool/tool.lua", SLEEPER);
+    t.app.files_changed(&[file]);
+    until_said(&mut t, "unloaded");
+    pids.iter().for_each(|p| until_gone(p));
+    // with all others,
+    let pids = sleeper(&mut t);
+    t.app.emit(remex_editor::plugin::Event::PackagesChanged);
+    until_said(&mut t, "unloaded");
+    pids.iter().for_each(|p| until_gone(p));
+    // and at the end.
+    let pids = sleeper(&mut t);
+    t.app.quit();
+    assert!(t.app.console.iter().any(|l| l == "exit"));
+    pids.iter().for_each(|p| assert!(!runs(p), "{p} still runs"));
+    assert!(!t.app.console.iter().any(|l| l == "wrong"));
+}
+
+#[test]
+fn programs_are_looked_for() {
+    let mut t = with(
+        "lua-find",
+        r#"
+        remex.app_command("find", function(args)
+          remex.find_program(args.name, { outside = args.outside }, function(path) print("found " .. tostring(path)) end)
+        end)
+        "#,
+    );
+    let mut find = |args: &str| {
+        t.app.console.clear();
+        run(&mut t, "find", args);
+        until_said(&mut t, "found");
+        t.app.console.last().unwrap().clone()
+    };
+    assert!(find(r#"{"name": "sh"}"#).starts_with("found /"));
+    assert_eq!(find(r#"{"name": "sh", "outside": ["/"]}"#), "found nil");
+    assert_eq!(find(r#"{"name": "./sh"}"#), "found nil");
+}

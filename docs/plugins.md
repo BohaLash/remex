@@ -54,6 +54,8 @@ scope at the first cursor has to match (text commands only).
   condition of a key binding holds, or `nil` if it is not yours.
 - `text_command(view, name, args)` returns another name and other arguments to
   run instead.
+- `unload()`: the plugin is about to be loaded again, or was removed. `exit()`:
+  the editor quits.
 
 ## Views and windows
 
@@ -87,10 +89,45 @@ The methods of views and windows have the names of the API of Sublime Text:
 | `remex.load_settings("Shout.sublime-settings")` | has `get`, `set` and `save` |
 | `remex.set_timeout(f, ms)` | runs `f` later |
 | `remex.spawn(command, { cwd, input, env }, f)` | runs a program in the background and passes `{code, stdout, stderr}` |
+| `remex.start(command, options)` | starts a program that [keeps running](#programs-that-keep-running) |
+| `remex.find_program(name, { outside }, f)` | passes the whole path of a program, or `nil` |
 | `remex.ask(text, buttons, f)` | passes the number of the button |
 | `remex.file_dialog(options, f)` | |
 | `remex.run_command`, `status_message`, `get_clipboard`, `set_clipboard`, `open_url`, `find_resources`, `load_resource`, `encode_value`, `decode_value`, … | as in `sublime` |
 | `require "Shout.util"` | loads `Packages/Shout/util.lua` |
 
+### Programs that keep running
+
+```lua
+local server = remex.start({ "/usr/bin/some-server" }, {
+  cwd = "/tmp",
+  env = { LANG = "C" },
+  on_output = function(bytes) print(#bytes) end,
+  on_error = function(bytes) print("it says " .. bytes) end,
+  on_exit = function(code, problem) print(code, problem) end,
+})
+server:write("hello\n")
+```
+
+All options may be left out. `on_output` and `on_error` get the bytes as they
+come, so a line or a letter may be split between two calls. `code` is `nil` if
+the program was killed or did not start; then `problem` says why.
+
+`write` never waits. It returns `false` if the program has ended, or if more than
+64 MB are waiting because it does not read. `close` ends its input. `stop` ends
+the program, together with those that it started: none of the functions is called
+after that. `is_running` tells whether it is still there. Programs are also
+stopped when the editor quits and when the plugin is loaded again.
+
+A command is looked for in the `PATH`, which may have folders that depend on
+`cwd`. If a folder of the user is not to be trusted, use `find_program` first. It
+only looks in whole paths, and not in the folders in `outside`.
+
+## How it runs
+
+When a plugin is loaded again, nothing of the old one is called any more: no
+command, event, timer or other function.
+
 A plugin runs on the thread of the editor. One that does not return for 10
-seconds is stopped; use `remex.spawn` for work that takes long.
+seconds is stopped; use `remex.spawn` or
+`remex.start` for work that takes long.

@@ -957,13 +957,19 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                 let text = c.get(1).and_then(Value::as_str).ok_or("a change has a region and a text")?;
                 Ok((region(&places, &c[0])?.range(), text.as_bytes().to_vec()))
             };
-            let mut changes = a.get(0).items().iter().map(one).collect::<Result<Vec<_>, _>>()?;
-            changes.sort_by_key(|c| (c.0.start, c.0.end));
+            let mut changes: Vec<(Range<usize>, Vec<u8>)> = vec![];
+            for c in a.get(0).items() {
+                let c = one(c)?;
+                // They mostly come in order.
+                let at = changes.partition_point(|x| (x.0.start, x.0.end) <= (c.0.start, c.0.end));
+                changes.insert(at, c);
+            }
             if changes.windows(2).any(|w| w[1].0.start < w[0].0.end) {
                 return Err("changes must not overlap".into());
             }
+            let can = !app.buffer(v).read_only;
             change(app, v, changes);
-            Value::Null
+            can.into()
         }
         "sel" => list(&*app.view(v).selection, |r| from_region(&places, r)),
         "sel_at" => app.view(v).selection.get(a.index(0)).map(|r| from_region(&places, r)).into(),
@@ -1428,7 +1434,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "hide_lines" => {
             let lines = regions(&places, a.get(0))?;
-            app.view_mut(v).hide_lines(&rope, lines.iter().map(Region::range));
+            app.view_mut(v).hide_lines(&rope, lines.iter().map(Region::range).collect());
             app.redraw = true;
             Value::Null
         }
@@ -1459,12 +1465,13 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                     c.gap = gap.max(0.0) as f32;
                 }
                 if let Some(plain) = o.get("plain") {
-                    let part = |p: &Value| -> Result<_, String> {
+                    c.plain.clear();
+                    for p in plain.items() {
                         let column = p.items().get(1).and_then(Value::as_i64).unwrap_or(1).max(1);
-                        Ok((region(&places, p.items().first().unwrap_or(p))?.range(), column as usize - 1))
-                    };
-                    c.plain = plain.items().iter().map(part).collect::<Result<Vec<_>, _>>()?;
-                    c.plain.sort_by_key(|p| p.0.start);
+                        let r = region(&places, p.items().first().unwrap_or(p))?.range();
+                        let at = c.plain.partition_point(|p| p.0.start <= r.start);
+                        c.plain.insert(at, (r, column as usize - 1));
+                    }
                 }
             }
             view.set_columns(columns);

@@ -38,7 +38,9 @@ pub struct BatchEdit {
 }
 
 impl Batch {
-    /// Moves a position across all edits.
+    /// Moves a position across all edits. Called in many places, which would all
+    /// get larger.
+    #[inline(never)]
     pub fn map(&self, pos: usize, after: bool) -> usize {
         // Edits before the position; one that starts there is not among them.
         let i = self.edits.partition_point(|e| e.start < pos || (e.start == pos && after));
@@ -52,6 +54,7 @@ impl Batch {
         }
     }
 
+    #[inline(never)]
     pub fn map_region(&self, r: &Region) -> Region {
         if r.is_empty() {
             return Region::caret(self.map(r.b, true));

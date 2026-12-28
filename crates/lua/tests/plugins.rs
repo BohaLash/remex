@@ -227,7 +227,7 @@ fn several_changes_and_tables() {
         "lua-table",
         r#"
         remex.text_command("change", function(view)
-          view:edit { { remex.region(5, 6), "\t" }, { remex.region(0, 1), "ää" }, { remex.region(1), "+" } }
+          print(view:edit { { remex.region(5, 6), "\t" }, { remex.region(0, 1), "ää" }, { remex.region(1), "+" } })
         end)
         remex.text_command("clash", function(view)
           view:edit { { remex.region(0, 3), "" }, { remex.region(2, 4), "" } }
@@ -249,6 +249,11 @@ fn several_changes_and_tables() {
     t.app.view_mut(v).settings.set("translate_tabs_to_spaces", Value::Bool(true));
     run(&mut t, "change", "null");
     t.expect("ää+ó\nab\tcd\nef|");
+    t.app.buffer_mut(v).read_only = true;
+    run(&mut t, "change", "null");
+    t.app.buffer_mut(v).read_only = false;
+    t.expect("ää+ó\nab\tcd\nef|");
+    assert_eq!(t.app.console, ["true", "false"]);
     run(&mut t, "undo", "null");
     run(&mut t, "clash", "null");
     t.expect("żó\nab\ncd\nef|");

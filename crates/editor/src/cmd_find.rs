@@ -184,12 +184,12 @@ fn under_expand(app: &mut App, v: ViewId, skip: bool) {
     }
 }
 
-/// The range searches are limited to, if "in selection" is on.
 /// Where to search: never in hidden lines.
 fn scope_ranges(app: &App, v: ViewId) -> Vec<Range<usize>> {
     whole_scope(app, v).into_iter().flat_map(|r| app.view(v).shown_parts(r)).collect()
 }
 
+/// The range searches are limited to, if "in selection" is on.
 fn whole_scope(app: &App, v: ViewId) -> Vec<Range<usize>> {
     let view = app.view(v);
     if app.find.in_selection {

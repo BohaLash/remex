@@ -713,6 +713,7 @@ impl Places<'_> {
         Places { rope, last: Cell::default(), last_line: Cell::default() }
     }
 
+    #[inline(never)]
     pub fn byte(&self, ch: usize) -> usize {
         let (last_byte, last_char) = self.last.get();
         let mut left = ch.wrapping_sub(last_char);
@@ -731,6 +732,7 @@ impl Places<'_> {
         at
     }
 
+    #[inline(never)]
     pub fn char(&self, at: usize) -> usize {
         let (last_byte, mut ch) = self.last.get();
         if at >= last_byte && at - last_byte < NEAR {
@@ -745,6 +747,7 @@ impl Places<'_> {
         ch
     }
 
+    #[inline(never)]
     pub fn line(&self, at: usize) -> usize {
         let (last_byte, mut line) = self.last_line.get();
         if at >= last_byte && at - last_byte < NEAR {

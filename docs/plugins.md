@@ -72,7 +72,8 @@ The methods of views and windows have the names of the API of Sublime Text:
   `view:set_sel(regions)` replaces the selection. No method takes an `edit`.
 - `view:edit({ { region, text }, ... })` makes several changes at once. The
   regions are those before all of them, and must not overlap. Unlike `insert`
-  and `replace`, it never turns tabs into spaces.
+  and `replace`, it never turns tabs into spaces. It returns `false` if the text is
+  read-only.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:show_popup(html, { at, max_width, max_height, on_navigate, on_hide })`
 - `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows

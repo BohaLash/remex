@@ -422,20 +422,23 @@ impl View {
     }
 
     /// Shows all lines but those that the ranges touch. One always stays.
-    pub fn hide_lines(&mut self, rope: &Rope, ranges: impl IntoIterator<Item = Range<usize>>) {
+    pub fn hide_lines(&mut self, rope: &Rope, ranges: Vec<Range<usize>>) {
         let next = |at: usize| (rope.line_end(at) + 1).min(rope.len());
         let whole = |r: Range<usize>| {
             let start = rope.line_start(r.start);
             // A range that ends behind a line break does not touch the next line.
             start..if r.end > start && rope.line_start(r.end) == r.end { r.end } else { next(r.end) }
         };
-        let mut lines: Vec<_> = ranges.into_iter().map(whole).filter(|r| !r.is_empty()).collect();
-        lines.sort_unstable_by_key(|r| r.start);
-        lines.dedup_by(|b, a| {
-            let joined = b.start <= a.end;
-            a.end = if joined { a.end.max(b.end) } else { a.end };
-            joined
-        });
+        let mut lines: Vec<Range<usize>> = vec![];
+        for mut r in ranges.into_iter().map(whole).filter(|r| !r.is_empty()) {
+            // Joined with those it touches. They mostly come in order.
+            let from = lines.partition_point(|l| l.end < r.start);
+            let to = from + lines[from..].partition_point(|l| l.start <= r.end);
+            if from < to {
+                r = r.start.min(lines[from].start)..r.end.max(lines[to - 1].end);
+            }
+            lines.splice(from..to, [r]);
+        }
         let all = |r: &Range<usize>| *r == (0..rope.len()) && rope.line_start(r.end) < r.end;
         if lines.first().is_some_and(all) {
             lines[0].start = next(0);
@@ -1083,21 +1086,17 @@ impl View {
 
     /// Opens folds that a cursor is strictly inside of, and shows its line.
     pub fn reveal_selection(&mut self, rope: &Rope) {
-        let starts = self.selection.iter().filter(|_| !self.hidden.is_empty()).map(|r| rope.line_start(r.b));
-        let mut starts: Vec<usize> = starts.filter(|l| self.hidden_at(*l).is_some()).collect();
-        starts.dedup();
-        if !starts.is_empty() {
-            let mut shown = starts.into_iter().map(|l| l..(rope.line_end(l) + 1).min(rope.len())).peekable();
-            let mut hidden = Vec::new();
-            for h in &self.hidden {
-                let mut from = h.start;
-                while let Some(l) = shown.next_if(|l| l.start < h.end) {
-                    hidden.push(from..l.start);
-                    from = l.end;
+        if !self.hidden.is_empty() {
+            let mut hidden = self.hidden.clone();
+            for r in self.selection.iter() {
+                let line = rope.line_start(r.b);
+                let i = hidden.partition_point(|h| h.end <= line);
+                if let Some(h) = hidden.get(i).cloned().filter(|h| h.start <= line) {
+                    let next = (rope.line_end(line) + 1).min(rope.len());
+                    let parts = [h.start..line, next..h.end];
+                    hidden.splice(i..=i, parts.into_iter().filter(|p| !p.is_empty()));
                 }
-                hidden.push(from..h.end);
             }
-            hidden.retain(|h| !h.is_empty());
             self.set_hidden(rope, hidden);
         }
         if self.folds.is_empty() {

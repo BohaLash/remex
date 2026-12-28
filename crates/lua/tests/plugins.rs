@@ -680,3 +680,83 @@ fn changes_of_the_text() {
     t.app.files_changed(&[file]);
     assert_eq!(take(&mut t), ["(4, 4)\t2\n\t1\t0\t0\t0\t1\t0", "same"]);
 }
+
+#[test]
+fn several_changes_and_tables() {
+    let mut t = with(
+        "lua-table",
+        r#"
+        remex.text_command("change", function(view)
+          print(view:edit { { remex.region(5, 6), "\t" }, { remex.region(0, 1), "ää" }, { remex.region(1), "+" } })
+        end)
+        remex.text_command("clash", function(view)
+          view:edit { { remex.region(0, 3), "" }, { remex.region(2, 4), "" } }
+        end)
+        remex.text_command("table", function(view)
+          view:set_columns { separator = ",", quote = '"', widths = { 3, 2.5 }, right = { 2 }, gap = 2,
+            plain = { { remex.region(4, 6), 2 } } }
+        end)
+        remex.text_command("wider", function(view) view:set_columns { widths = { 9 } } end)
+        remex.text_command("no_table", function(view) view:set_columns() end)
+        remex.text_command("hide", function(view)
+          view:hide_lines { remex.region(3), remex.region(5, 8) }
+          for _, r in ipairs(view:hidden_lines()) do print(r) end
+        end)
+        remex.text_command("show", function(view) view:hide_lines {} end)
+        "#,
+    );
+    let v = t.open("", "żó\nab\ncd\nef|");
+    t.app.view_mut(v).settings.set("translate_tabs_to_spaces", Value::Bool(true));
+    run(&mut t, "change", "null");
+    t.expect("ää+ó\nab\tcd\nef|");
+    t.app.buffer_mut(v).read_only = true;
+    run(&mut t, "change", "null");
+    t.app.buffer_mut(v).read_only = false;
+    t.expect("ää+ó\nab\tcd\nef|");
+    assert_eq!(t.app.console, ["true", "false"]);
+    run(&mut t, "undo", "null");
+    run(&mut t, "clash", "null");
+    t.expect("żó\nab\ncd\nef|");
+    assert!(t.app.console.iter().any(|l| l.contains("must not overlap")), "{:?}", t.app.console);
+    run(&mut t, "table", "null");
+    let c = t.app.view(v).columns().unwrap();
+    assert_eq!((c.separator, c.quote, c.gap), (b',', Some(b'"'), 2.0));
+    assert_eq!((&c.widths[..], &c.right[..]), (&[3.0, 2.5][..], &[1][..]));
+    assert_eq!(c.plain, [(6..8, 1)]);
+    let wider = remex_editor::layout::Columns { widths: vec![9.0], ..c.clone() };
+    run(&mut t, "wider", "null");
+    assert_eq!(t.app.view(v).columns(), Some(&wider));
+    run(&mut t, "no_table", "null");
+    assert!(t.app.view(v).columns().is_none());
+    t.app.console.clear();
+    run(&mut t, "hide", "null");
+    assert_eq!(t.app.console, ["(3, 9)"]);
+    assert_eq!(t.app.view(v).row_count(), 2);
+    run(&mut t, "show", "null");
+    assert_eq!(t.app.view(v).row_count(), 4);
+}
+
+/// Thousands of changes at once reach plugins as one.
+#[test]
+fn many_changes_of_the_text() {
+    let mut t = with(
+        "lua-many",
+        r#"
+        remex.text_command("columns", function(view)
+          local all = {}
+          for row = 0, view:rowcol(view:size()) - 1 do all[#all + 1] = { remex.region(row * 4 + 1, row * 4 + 2), "é" } end
+          view:edit(all)
+        end)
+        remex.on("modified", { changes = true }, function(_, changes)
+          local c = changes[1]
+          print(#changes, c.region, #c.text, c.from.row, c.to.row, c.to.col)
+        end)
+        "#,
+    );
+    let rows = 5000;
+    let v = t.open("", &"a,b\n".repeat(rows));
+    t.app.buffer_mut(v).take_changes();
+    run(&mut t, "columns", "null");
+    assert_eq!(t.app.text(v), "aéb\n".repeat(rows));
+    assert_eq!(t.app.console, ["1\t(1, 19998)\t24997\t0\t4999\t2"]);
+}

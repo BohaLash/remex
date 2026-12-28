@@ -53,6 +53,8 @@ scope at the first cursor has to match (text commands only).
   other units, `utf16` and `utf8`. Each counts in the text that the ones before it
   left. A small file that another program changed is `modified`, while a large
   one gets another `load`, which has no changes.
+- `post_command(view, name, args)` after a command that the user ran. `view` is
+  `nil` if there was none.
 - With a window: `new_window`, `pre_close_window`.
 - `query_completions(view, prefix, points, answer)` returns a list of
   completions, as in a `.sublime-completions` file, and `true` to hide all
@@ -83,11 +85,12 @@ The methods of views and windows have the names of the API of Sublime Text:
   encoding and line endings of the file, for the `input` of a program. It is `nil`
   if the encoding lacks a character.
 - `view:rowcol(at)` returns two numbers, and
-  `view:set_sel(regions)` replaces the selection. There is no `edit`.
+  `view:set_sel(regions)` replaces the selection. No method takes an `edit`.
 - `view:edit({ { region, text }, ... })` replaces several regions at once. All
   regions are those before the change, and must not overlap. Outside of a command,
-  as when a program has answered, it is still undone in one step. It returns
-  `false` if the text is read-only.
+  as when a program has answered, it is still undone in one step. Unlike `insert`
+  and `replace`, it never turns tabs into spaces. It returns `false` if the text is
+  read-only.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:changes()` lists the changes that the gutter shows: `region` has the
   lines, and is empty where some were deleted. `old` is the text from before.
@@ -95,6 +98,21 @@ The methods of views and windows have the names of the API of Sublime Text:
 - `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows
   HTML in the text. `place` is `"inline"`, `"below"` or `"block"`. They replace
   the earlier ones with this key; `view:erase_phantoms(key)` removes them.
+- `view:set_columns({ separator, quote, widths, right, gap, plain })` shows the
+  text as a table, without changing it: each cell begins where its column does,
+  also while someone types. `widths` has the width of each column in characters;
+  what is wider moves the next cells of its line. `right` lists the columns with
+  cells at the right edge, by number from 1. `gap` is the space between columns.
+  A separator between `quote`s does not count, nor does one in `plain`, a list of
+  `{ region, column }` for cells with line breaks and lines that are no rows. Lines
+  that begin in such a region start at that column. A later call only needs what
+  has changed, and one without arguments ends it. Wrapped lines and those over
+  16 KB have no columns.
+- `view:hide_lines(regions)` hides the lines that the regions touch, and shows all
+  others; `{}` shows all. One line always stays. Cursors, search and copying skip
+  what is hidden, and commands do not change it. Plugins can, and so does undo. If
+  a cursor is set into a hidden line, it is shown. `view:hidden_lines()` returns the
+  regions.
 - `view:add_regions(key, regions, { scope, icon, flags, annotations })`, with
   the numbers in `remex.region_flags`. `annotations` has a text for each region,
   shown at the right end of its line. It is HTML without its tags, so escape `<`

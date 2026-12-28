@@ -5,7 +5,8 @@ use crate::region::{Region, Selection};
 use remex_config::{Map, Value};
 use remex_syntax::{ScopeStack, SyntaxSet};
 use remex_text::source::Stamp;
-use remex_text::{Encoding, FileSource, LineEnding, Metrics, Rope};
+use remex_text::{Encoding, FileSource, LineEnding, Metrics, Places, Rope};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -37,7 +38,9 @@ pub struct BatchEdit {
 }
 
 impl Batch {
-    /// Moves a position across all edits.
+    /// Moves a position across all edits. Called in many places, which would all
+    /// get larger.
+    #[inline(never)]
     pub fn map(&self, pos: usize, after: bool) -> usize {
         // Edits before the position; one that starts there is not among them.
         let i = self.edits.partition_point(|e| e.start < pos || (e.start == pos && after));
@@ -51,6 +54,7 @@ impl Batch {
         }
     }
 
+    #[inline(never)]
     pub fn map_region(&self, r: &Region) -> Region {
         if r.is_empty() {
             return Region::caret(self.map(r.b, true));
@@ -100,7 +104,26 @@ impl Batch {
     pub fn is_empty(&self) -> bool {
         self.edits.is_empty()
     }
+
+    /// Lines with edits: the first one, and how many line breaks were removed
+    /// and added from there on. Those close to each other are one, as following
+    /// each edit takes long if there are many.
+    pub fn lines(&self) -> impl Iterator<Item = (usize, usize, usize)> {
+        let mut edits = self.edits.iter().peekable();
+        std::iter::from_fn(move || {
+            let e = edits.next()?;
+            let (line, mut removed, mut added) = (e.line, e.removed, e.added);
+            while let Some(e) = edits.next_if(|e| e.line <= line + added + 3) {
+                let gap = e.line - line - added;
+                (removed, added) = (removed + gap + e.removed, added + gap + e.added);
+            }
+            Some((line, removed, added))
+        })
+    }
 }
+
+/// More changes at once than this are told to plugins as one.
+const MAX_RECORDED: usize = 1000;
 
 /// One entry of the undo history.
 #[derive(Clone)]
@@ -329,12 +352,13 @@ impl Buffer {
         let mut batch = Batch { edits: Vec::with_capacity(changes.len()) };
         let len = self.rope.len();
         let (mut shift, mut line_shift, mut floor) = (0isize, 0isize, 0);
+        let places = Places::new(&self.rope);
         for (range, text) in changes {
             let start = range.start.clamp(floor, len);
             let old_end = range.end.clamp(start, len);
             floor = old_end;
-            let first = self.rope.byte_to_line(start);
-            let removed = if old_end > start { self.rope.byte_to_line(old_end) - first } else { 0 };
+            let first = places.line(start);
+            let removed = places.line(old_end).saturating_sub(first);
             let added = remex_text::metrics::count_newlines(text);
             let new_start = (start as isize + shift) as usize;
             batch.edits.push(BatchEdit {
@@ -349,11 +373,22 @@ impl Buffer {
             shift += text.len() as isize - (old_end - start) as isize;
             line_shift += added as isize - removed as isize;
         }
-        for (e, (_, text)) in batch.edits.iter().zip(changes) {
+        let old = self.rope.clone();
+        let mut edits = batch.edits.iter().zip(changes).peekable();
+        while let Some((e, (_, text))) = edits.next() {
+            // Edits close to each other are one for the rope, which takes much
+            // less time if there are many.
+            let (mut text, mut end) = (Cow::Borrowed(text), e.old_end);
+            while let Some((next, (_, more))) = edits.next_if(|(n, _)| n.start - end < 1000) {
+                old.read_into(end..next.start, text.to_mut());
+                text.to_mut().extend(more);
+                end = next.old_end;
+            }
             // Going forward, everything before is final already.
-            let old_end = e.new_start + (e.old_end - e.start);
-            self.rope.replace(e.new_start..old_end, text);
-            self.highlighter.edited(e.line, e.removed, e.added);
+            self.rope.replace(e.new_start..e.new_start + (end - e.start), &text);
+        }
+        for (line, removed, added) in batch.lines() {
+            self.highlighter.edited(line, removed, added);
         }
         self.touched(&batch);
         batch
@@ -387,9 +422,20 @@ impl Buffer {
     }
 
     /// Keeps changes that are about to happen, for plugins that follow them.
+    /// Many at once are kept as one, as each takes a moment for each plugin.
     pub(crate) fn record(&mut self, changes: &[(Range<usize>, Vec<u8>)]) {
         let rope = self.rope.clone();
-        self.record_in(&rope, changes);
+        if changes.len() <= MAX_RECORDED {
+            return self.record_in(&rope, changes);
+        }
+        let start = changes[0].0.start;
+        let (mut at, mut text) = (start, vec![]);
+        for (range, new) in changes {
+            rope.read_into(at..range.start.max(at), &mut text);
+            text.extend(new);
+            at = range.end.max(at);
+        }
+        self.record_in(&rope, &[(start..at, text)]);
     }
 
     fn record_in(&mut self, rope: &Rope, changes: &[(Range<usize>, Vec<u8>)]) {
@@ -574,8 +620,8 @@ impl Buffer {
     fn restore(&mut self, rope: Rope, batches: &[Batch], revision: u64) {
         self.rope = rope;
         self.apply_index();
-        for e in batches.iter().flat_map(|b| &b.edits) {
-            self.highlighter.edited(e.line, e.removed, e.added);
+        for (line, removed, added) in batches.iter().flat_map(Batch::lines) {
+            self.highlighter.edited(line, removed, added);
         }
         self.change_count += 1;
         self.revision = revision;

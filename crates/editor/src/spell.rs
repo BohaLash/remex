@@ -138,7 +138,11 @@ fn is_code(text: &str, r: &Range<usize>) -> bool {
 }
 
 /// Misspelled words in some lines, and asks for those that are not known.
-pub fn in_lines(app: &mut App, v: ViewId, lines: Range<usize>) -> Vec<Range<usize>> {
+pub fn in_lines(app: &mut App, v: ViewId, lines: impl IntoIterator<Item = usize>) -> Vec<Range<usize>> {
+    in_these(app, v, lines.into_iter().collect())
+}
+
+fn in_these(app: &mut App, v: ViewId, lines: Vec<usize>) -> Vec<Range<usize>> {
     let (mut out, mut new) = (Vec::new(), Vec::new());
     for n in lines {
         match line(app, v, n) {

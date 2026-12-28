@@ -131,7 +131,7 @@ local view_results = {
   split_by_newlines = to_regions, word = to_region, expand_by_class = to_region, find = to_region,
   visible_region = to_region, extract_scope = to_region, find_by_selector = to_regions,
   indented_region = to_region, get_regions = to_regions, folded_regions = to_regions, unfold = to_regions,
-  clones = to_views,
+  clones = to_views, hidden_lines = to_regions,
 }
 local window_results = {
   active_view = to_view, focused_view = to_view, views = to_views, views_in_group = to_views,

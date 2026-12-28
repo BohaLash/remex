@@ -862,7 +862,13 @@ fn misspellings(
     em: f32,
 ) {
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
-    let words = spell::in_lines(app, v, first.line..last.line + 1);
+    let (view, b) = app.both(v);
+    let parts = view.shown_parts(first.layout.range.start..last.layout.range.end);
+    let lines = |p: Range<usize>| b.rope.byte_to_line(p.start)..=b.rope.byte_to_line(p.end);
+    // The next part does not begin right behind this one.
+    let lines: Vec<_> =
+        parts.into_iter().map(|p| p.start..p.end.max(p.start + 1) - 1).flat_map(lines).collect();
+    let words = spell::in_lines(app, v, lines);
     let m = p.backend.metrics(fonts.variants[0]);
     let y = (h + m.ascent - m.descent) / 2.0 + 1.5;
     let color = s.global("misspelling").unwrap_or(Color::from_rgba8([0xe0, 0x40, 0x40, 255]));
@@ -1106,6 +1112,9 @@ fn draw_gutter(
     let hovered = p.hovered(r);
     p.clipped(r, |p| {
         for row in rows.iter().filter(|r| r.sub == 0) {
+            if app.view(v).is_below_hidden(row.range.start) {
+                p.rect(Rect::new(r.x, row.y - 0.5, r.w, 1.0), plain);
+            }
             if numbers {
                 let n = if relative && row.line != here { row.line.abs_diff(here) } else { row.line + 1 };
                 let text = n.to_string();

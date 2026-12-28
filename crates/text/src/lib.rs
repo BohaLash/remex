@@ -14,7 +14,7 @@ pub mod source;
 
 pub use encoding::{Encoding, LineEnding};
 pub use metrics::Metrics;
-pub use rope::{Edit, Rope};
+pub use rope::{Edit, Places, Rope};
 pub use source::FileSource;
 
 #[cfg(test)]

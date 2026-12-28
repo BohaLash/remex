@@ -799,7 +799,7 @@ impl App {
         let selection = self.view(view).selection.clone();
         self.buffer_mut(view).begin("revert", &Value::Null, &selection);
         let end = a.len() - suffix;
-        self.edit(view, &[(prefix..end, b[prefix..len - suffix].to_vec())]);
+        self.edit_all(view, &[(prefix..end, b[prefix..len - suffix].to_vec())]);
         // Carets in front of the new text stay there.
         let to = |p: usize| match p {
             p if p <= prefix => p,

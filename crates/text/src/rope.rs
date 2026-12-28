@@ -1,8 +1,9 @@
 //! Persistent AVL tree of text leaves.
 
-use crate::metrics::{Metrics, is_char_start, nth_char};
+use crate::metrics::{Metrics, count_chars, count_newlines, is_char_start, nth_char};
 use crate::source::FileSource;
 use memchr::{memchr, memrchr};
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -10,6 +11,8 @@ use std::sync::Arc;
 const LOAD_LEAF: usize = 16 * 1024;
 /// Neighbouring in-memory leaves are merged while they stay below this size.
 const MERGE_LEAF: usize = 1024;
+/// Text up to this size is looked through without the tree.
+const NEAR: usize = 8 * 1024;
 
 /// One replacement, in coordinates of the text just before it was applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -694,6 +697,69 @@ impl Rope {
             }
         }
         go(&self.root);
+    }
+}
+
+/// Turns bytes into characters and back, or into lines. Quick for many
+/// positions if each is just behind the last one.
+pub struct Places<'a> {
+    rope: &'a Rope,
+    last: Cell<(usize, usize)>,
+    last_line: Cell<(usize, usize)>,
+}
+
+impl Places<'_> {
+    pub fn new(rope: &Rope) -> Places<'_> {
+        Places { rope, last: Cell::default(), last_line: Cell::default() }
+    }
+
+    #[inline(never)]
+    pub fn byte(&self, ch: usize) -> usize {
+        let (last_byte, last_char) = self.last.get();
+        let mut left = ch.wrapping_sub(last_char);
+        let mut at = last_byte;
+        if left < NEAR {
+            self.rope.visit(at..self.rope.len(), &mut |b| {
+                let n = nth_char(b, left);
+                at += n;
+                left -= if n < b.len() { left } else { count_chars(b) };
+                n == b.len()
+            });
+        } else {
+            at = self.rope.char_to_byte(ch.min(self.rope.char_len()));
+        }
+        self.last.set((at, ch.min(self.rope.char_len())));
+        at
+    }
+
+    #[inline(never)]
+    pub fn char(&self, at: usize) -> usize {
+        let (last_byte, mut ch) = self.last.get();
+        if at >= last_byte && at - last_byte < NEAR {
+            self.rope.visit(last_byte..at, &mut |b| {
+                ch += count_chars(b);
+                true
+            });
+        } else {
+            ch = self.rope.byte_to_char(at);
+        }
+        self.last.set((at.min(self.rope.len()), ch));
+        ch
+    }
+
+    #[inline(never)]
+    pub fn line(&self, at: usize) -> usize {
+        let (last_byte, mut line) = self.last_line.get();
+        if at >= last_byte && at - last_byte < NEAR {
+            self.rope.visit(last_byte..at, &mut |b| {
+                line += count_newlines(b);
+                true
+            });
+        } else {
+            line = self.rope.byte_to_line(at);
+        }
+        self.last_line.set((at.min(self.rope.len()), line));
+        line
     }
 }
 

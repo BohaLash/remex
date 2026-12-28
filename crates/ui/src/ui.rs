@@ -1440,7 +1440,9 @@ impl Ui {
         }
         changes.sort_by_key(|c| c.0.start);
         app.buffer_mut(v).begin("drag_text", &Value::Null, &selection);
-        app.edit(v, &changes);
+        if app.edit(v, &changes).is_empty() {
+            return app.buffer_mut(v).end(&selection);
+        }
         let removed: usize =
             changes.iter().filter(|c| c.0.end <= to && c.1.is_empty()).map(|c| c.0.len()).sum();
         let start = to - removed;

@@ -15,7 +15,7 @@ use crate::view::{RegionSet, ViewId};
 use crate::window::{Layout, WindowId};
 use remex_config::{Map, Settings, Value, json, map};
 use remex_syntax::{ScopeStack, Selector, scope_names, scope_string};
-use remex_text::{Encoding, LineEnding, Rope};
+use remex_text::{Encoding, LineEnding, Places, Rope};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -59,19 +59,20 @@ impl Args<'_> {
 }
 
 /// Byte offset of a character.
-fn byte(rope: &Rope, at: i64) -> usize {
-    rope.char_to_byte((at.max(0) as usize).min(rope.char_len()))
+fn byte(places: &Places, at: i64) -> usize {
+    places.byte(at.max(0) as usize)
 }
 
-fn region(rope: &Rope, v: &Value) -> Result<Region, String> {
+fn region(places: &Places, v: &Value) -> Result<Region, String> {
     match v {
         Value::Array(r) if r.len() >= 2 => {
-            let at = |i: usize| r[i].as_f64().map(|n| byte(rope, n as i64)).ok_or("a region has two numbers");
+            let at =
+                |i: usize| r[i].as_f64().map(|n| byte(places, n as i64)).ok_or("a region has two numbers");
             Ok(Region::new(at(0)?, at(1)?))
         }
         v => {
             let at = v.as_f64().ok_or("a position or region is missing")?;
-            Ok(Region::caret(byte(rope, at as i64)))
+            Ok(Region::caret(byte(places, at as i64)))
         }
     }
 }
@@ -110,16 +111,16 @@ fn outside(rope: &Rope, asked: &Value, r: Range<usize>) -> Value {
     vec![(chars(r.start) + a.min(b).1).into(), (chars(r.end) + a.max(b).1).into()].into()
 }
 
-fn regions(rope: &Rope, v: &Value) -> Result<Vec<Region>, String> {
-    v.items().iter().map(|r| region(rope, r)).collect()
+fn regions(places: &Places, v: &Value) -> Result<Vec<Region>, String> {
+    v.items().iter().map(|r| region(places, r)).collect()
 }
 
-fn from_region(rope: &Rope, r: &Region) -> Value {
-    from_range(rope, &(r.a..r.b))
+fn from_region(places: &Places, r: &Region) -> Value {
+    from_range(places, &(r.a..r.b))
 }
 
-fn from_range(rope: &Rope, r: &Range<usize>) -> Value {
-    vec![rope.byte_to_char(r.start).into(), rope.byte_to_char(r.end).into()].into()
+fn from_range(places: &Places, r: &Range<usize>) -> Value {
+    vec![places.char(r.start).into(), places.char(r.end).into()].into()
 }
 
 fn list<T>(items: impl IntoIterator<Item = T>, f: impl FnMut(T) -> Value) -> Value {
@@ -857,7 +858,7 @@ fn separators(app: &App, v: ViewId, given: &str) -> String {
 fn change(app: &mut App, v: ViewId, changes: Vec<(Range<usize>, Vec<u8>)>) {
     let f = |app: &mut App| {
         let before = app.view(v).selection.clone();
-        let batch = app.edit(v, &changes);
+        let batch = app.edit_all(v, &changes);
         if !batch.is_empty() {
             app.set_selection(v, before.map(|r| batch.map_replaced(r)));
         }
@@ -884,9 +885,10 @@ fn auto_setting(app: &App, settings: &Settings, key: &str) -> Value {
 
 fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a: &Args) -> Res {
     let rope = app.rope(v);
-    let at = |i: usize| byte(&rope, a.int(i, 0));
+    let places = Places::new(&rope);
+    let at = |i: usize| byte(&places, a.int(i, 0));
     let point = |b: usize| Value::from(rope.byte_to_char(b));
-    let both = |r: Range<usize>| from_range(&rope, &r);
+    let both = |r: Range<usize>| from_range(&places, &r);
     Ok(match method {
         "buffer_id" => (app.buffer(v).id.0 as i64).into(),
         "window" => {
@@ -960,7 +962,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         // Up to a position, or all: in UTF-8 and in UTF-16.
         "code_units" => {
-            let end = a.get(0).as_i64().map_or(rope.len(), |n| byte(&rope, n));
+            let end = a.get(0).as_i64().map_or(rope.len(), |n| byte(&places, n));
             let wide = rope.text(0..end).chars().map(char::len_utf16).sum::<usize>();
             vec![end.into(), wide.into()].into()
         }
@@ -969,7 +971,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }),
         "change_count" => (app.buffer(v).change_count as i64).into(),
         "substr" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             let single = !matches!(a.get(0), Value::Array(_));
             let range = if single { r.a..rope.next_char(r.a) } else { r.range() };
             match a.int(0, 0) {
@@ -987,7 +989,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             text.chars().count().into()
         }
         "replace" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             let ends = a.get(0).items().iter().filter_map(Value::as_i64);
             if ends.min().is_some_and(|from| from > rope.char_len() as i64) {
                 return Ok(Value::Null);
@@ -996,33 +998,35 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             change(app, v, vec![(r.range(), text.into_bytes())]);
             Value::Null
         }
-        // Regions with their new texts, all as they are before any changes.
+        "erase" => {
+            change(app, v, vec![(region(&places, a.get(0))?.range(), vec![])]);
+            Value::Null
+        }
+        // Several changes at once, as `[region, text]`.
         "edit" => {
-            let mut changes = vec![];
-            for e in a.get(0).items() {
-                let [r, text] = e.items() else { return Err("an edit has a region and a text".into()) };
-                let r = region(&rope, r)?.range();
-                let text = text.as_str().ok_or("the new text must be a string")?.as_bytes().to_vec();
+            let one = |c: &Value| -> Result<_, String> {
+                let c = c.items();
+                let text = c.get(1).and_then(Value::as_str).ok_or("a change has a region and a text")?;
+                Ok((region(&places, &c[0])?.range(), text.as_bytes().to_vec()))
+            };
+            let mut changes: Vec<(Range<usize>, Vec<u8>)> = vec![];
+            for c in a.get(0).items() {
+                let c = one(c)?;
                 // They mostly come in order.
-                let at =
-                    changes.partition_point(|(c, _): &(Range<_>, _)| (c.start, c.end) <= (r.start, r.end));
-                changes.insert(at, (r, text));
+                let at = changes.partition_point(|x| (x.0.start, x.0.end) <= (c.0.start, c.0.end));
+                changes.insert(at, c);
             }
-            if changes.windows(2).any(|w| w[0].0.end > w[1].0.start) {
-                return Err("edits must not overlap".into());
+            if changes.windows(2).any(|w| w[1].0.start < w[0].0.end) {
+                return Err("changes must not overlap".into());
             }
             let can = !app.buffer(v).read_only;
             change(app, v, changes);
             can.into()
         }
-        "erase" => {
-            change(app, v, vec![(region(&rope, a.get(0))?.range(), vec![])]);
-            Value::Null
-        }
-        "sel" => list(&*app.view(v).selection, |r| from_region(&rope, r)),
-        "sel_at" => app.view(v).selection.get(a.index(0)).map(|r| from_region(&rope, r)).into(),
+        "sel" => list(&*app.view(v).selection, |r| from_region(&places, r)),
+        "sel_at" => app.view(v).selection.get(a.index(0)).map(|r| from_region(&places, r)).into(),
         "set_sel" => {
-            let new = regions(&rope, a.get(0))?;
+            let new = regions(&places, a.get(0))?;
             if app.buffer(v).is_in_step() {
                 app.select(v, new);
             } else {
@@ -1035,7 +1039,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             Value::Null
         }
         "line" | "full_line" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             let mut end = rope.line_end(r.end());
             if method == "full_line" {
                 end = rope.next_char(end);
@@ -1043,7 +1047,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             outside(&rope, a.get(0), rope.line_start(r.begin())..end)
         }
         "lines" | "split_by_newlines" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             let whole = method == "lines";
             let mut out = Vec::new();
             let (first, last) = (rope.byte_to_line(r.begin()), rope.byte_to_line(r.end()));
@@ -1061,7 +1065,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             out.into()
         }
         "word" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             let s = separators(app, v, "");
             let (l, e) = (word(&rope, r.begin(), &s), word(&rope, r.end(), &s));
             let beyond = a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64);
@@ -1096,7 +1100,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             ))
         }
         "expand_by_class" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             let (classes, s) = (a.int(1, 0), separators(app, v, a.text(2)));
             let outside = a.get(0).as_i64().is_some_and(|at| at < 0 || at > rope.char_len() as i64);
             if outside && is_class(app, v, &rope, r.a, classes, &s) {
@@ -1170,7 +1174,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let f = finder(a.str(0)?, a.int(1, 0))?;
             let within = match a.get(3) {
                 Value::Null => 0..rope.len(),
-                r => region(&rope, r)?.range(),
+                r => region(&places, r)?.range(),
             };
             let found = f.all(&rope, within, 1_000_000);
             let ranges = list(&found, |r| both(r.clone()));
@@ -1183,7 +1187,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "visible_region" => both(app.view(v).visible_range(&rope)),
         "show" | "show_at_center" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             app.view_mut(v).show(&rope, r.b, method == "show_at_center");
             app.redraw = true;
             Value::Null
@@ -1284,7 +1288,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             list(out, both)
         }
         "extract_tokens_with_scopes" => {
-            let r = region(&rope, a.get(0))?;
+            let r = region(&places, a.get(0))?;
             let line = rope.line_start(r.begin());
             let mut from = line;
             let mut out = Vec::new();
@@ -1395,7 +1399,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "settings" => Value::Object(Settings::flatten(&app.view(v).settings)),
         // Key, regions, scope, icon, flags, annotations.
         "add_regions" => {
-            let mut regions = regions(&rope, a.get(1))?;
+            let mut regions = regions(&places, a.get(1))?;
             // Annotations belong to regions by their order.
             let over: Vec<_> = a.get(1).items().iter().map(|r| over(&rope, r)).collect();
             let inside = over.iter().all(|o| *o == (0, 0));
@@ -1455,10 +1459,10 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "fold" | "unfold" => {
             let given = match a.get(0) {
                 Value::Array(r) if r.first().is_some_and(|x| matches!(x, Value::Array(_))) => {
-                    regions(&rope, a.get(0))?
+                    regions(&places, a.get(0))?
                 }
                 Value::Array(r) if r.is_empty() => vec![],
-                r => vec![region(&rope, r)?],
+                r => vec![region(&places, r)?],
             };
             let ranges: Vec<_> = given.iter().map(Region::range).collect();
             app.redraw = true;
@@ -1480,6 +1484,52 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let words = crate::complete::words(app, v, a.str(0)?, at);
             strings(words.iter().map(|c| c.trigger.as_str()))
         }
+        "hide_lines" => {
+            let lines = regions(&places, a.get(0))?;
+            app.view_mut(v).hide_lines(&rope, lines.iter().map(Region::range).collect());
+            app.redraw = true;
+            Value::Null
+        }
+        "hidden_lines" => list(app.view(v).hidden_lines(), |r| both(r.clone())),
+        // What the options leave out stays as it is.
+        "set_columns" => {
+            let o = a.get(0);
+            let view = app.view_mut(v);
+            let mut columns = view.columns().cloned().filter(|_| !matches!(o, Value::Null));
+            if let Some(separator) = o.str("separator").and_then(|s| s.bytes().next()) {
+                columns.get_or_insert_default().separator = separator;
+            }
+            if let Some(c) = &mut columns {
+                if let Some(quote) = o.str("quote") {
+                    c.quote = quote.bytes().next();
+                }
+                if let Some(widths) = o.get("widths") {
+                    c.widths = widths.items().iter().map(|w| w.as_f64().unwrap_or(0.0) as f32).collect();
+                }
+                if let Some(right) = o.get("right") {
+                    c.right = right
+                        .items()
+                        .iter()
+                        .filter_map(|n| usize::try_from(n.as_i64()?).ok()?.checked_sub(1))
+                        .collect();
+                }
+                if let Some(gap) = o.get("gap").and_then(Value::as_f64) {
+                    c.gap = gap.max(0.0) as f32;
+                }
+                if let Some(plain) = o.get("plain") {
+                    c.plain.clear();
+                    for p in plain.items() {
+                        let column = p.items().get(1).and_then(Value::as_i64).unwrap_or(1).max(1);
+                        let r = region(&places, p.items().first().unwrap_or(p))?.range();
+                        let at = c.plain.partition_point(|p| p.0.start <= r.start);
+                        c.plain.insert(at, (r, column as usize - 1));
+                    }
+                }
+            }
+            view.set_columns(columns);
+            app.redraw = true;
+            Value::Null
+        }
         "folded_regions" => list(app.view(v).folds(), |r| both(r.clone())),
         // Key, phantoms as `[id, region, html, place]`, and what gets clicked
         // links together with the id.
@@ -1497,7 +1547,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                 Ok(Phantom {
                     id: get(0).as_i64().ok_or("a phantom has an id")? as u64,
                     key: key.clone(),
-                    region: region(&rope, get(1))?,
+                    region: region(&places, get(1))?,
                     html: get(2).as_str().unwrap_or("").into(),
                     place: Place::new(get(3).as_i64().unwrap_or(0)),
                     on_navigate: navigate.clone(),
@@ -1516,7 +1566,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let find = |id: &Value| all.iter().find(|p| Some(p.id as i64) == id.as_i64());
             let nowhere = || Value::from(vec![(-1).into(), (-1).into()]);
             let ids = a.get(0).items().iter();
-            ids.map(|id| find(id).map_or_else(nowhere, |p| from_region(&rope, &p.region)))
+            ids.map(|id| find(id).map_or_else(nowhere, |p| from_region(&places, &p.region)))
                 .collect::<Vec<_>>()
                 .into()
         }
@@ -1524,7 +1574,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "show_popup" => {
             app.hide_popup();
             let place = a.int(1, -1);
-            let place = if place < 0 { app.view(v).selection.first().b } else { byte(&rope, place) };
+            let place = if place < 0 { app.view(v).selection.first().b } else { byte(&places, place) };
             let size = |i: usize, default: f64| a.get(i).as_f64().unwrap_or(default) as f32;
             let navigate = a.callback(4).map(|id| later(back, id));
             let hide = a.callback(5).map(|id| later(back, id));

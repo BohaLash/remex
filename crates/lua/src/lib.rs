@@ -164,7 +164,7 @@ impl Host {
         )?;
         let me = self.me.clone();
         let triggers = mlua::HookTriggers::new().every_nth_instruction(1_000_000);
-        lua.set_hook(triggers, move |_, _| {
+        lua.set_global_hook(triggers, move |_, _| {
             let since = me.upgrade().and_then(|h| h.since.get());
             if since.is_some_and(|s| s.elapsed() > PATIENCE) {
                 return Err(mlua::Error::runtime("stopped, because it blocked the editor for too long"));

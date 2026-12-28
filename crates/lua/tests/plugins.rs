@@ -347,3 +347,18 @@ fn encoded_text() {
     assert!(t.app.save(v));
     assert_eq!(std::fs::read(&path).unwrap(), "\u{feff}é\r\nx".as_bytes());
 }
+
+/// Also in coroutines, which have their own state.
+#[test]
+fn endless_plugins_are_stopped() {
+    let mut t = with(
+        "lua-endless",
+        r#"
+        remex.app_command("spin", function()
+          print(coroutine.resume(coroutine.create(function() while true do end end)))
+        end)
+        "#,
+    );
+    run(&mut t, "spin", "null");
+    assert!(t.app.console.iter().any(|l| l.contains("blocked the editor for too long")), "{:?}", t.app.console);
+}

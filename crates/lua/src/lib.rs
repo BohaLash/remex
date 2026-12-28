@@ -141,6 +141,15 @@ impl Host {
             let (command, options) = (from_lua(&command, 0)?, from_lua(&options, 0)?);
             host(&me)?.with(|app| spawn(app, &command, &options, input, id))
         })?;
+        let me = self.me.clone();
+        let encoded = lua.create_function(move |lua, view: u64| {
+            let bytes = host(&me)?.with(|app| {
+                let b = app.buffer(app.views.get(&ViewId(view))?.id);
+                remex_text::save::encode(&b.rope, b.encoding, b.line_ending)
+            })?;
+            bytes.map(|b| lua.create_string(b)).transpose()
+        })?;
+        own.set("encoded", encoded)?;
         own.set("find_module", find)?;
         own.set("spawn", spawn)?;
         own.set(

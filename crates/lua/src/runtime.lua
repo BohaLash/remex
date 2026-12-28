@@ -158,6 +158,9 @@ end
 
 function View:text() return call("view.substr", self.id, { 0, call("view.size", self.id) }) end
 
+-- The bytes that saving would write, or nil if the encoding lacks a character.
+function View:encoded() return host.encoded(self.id) end
+
 function View:find_all(pattern, flags, format, within)
   local found = call("view.find_all", self.id, pattern, flags, format, within)
   if format then return to_regions(found[1]), found[2] end

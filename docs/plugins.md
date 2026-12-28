@@ -66,7 +66,10 @@ The methods of views and windows have the names of the API of Sublime Text:
 `view:line`, `view:word`, `view:scope_name`, `view:run_command`,
 `window:open_file`, `window:folders` and so on. These differ:
 
-- `view:text()` is the whole text, `view:rowcol(at)` returns two numbers, and
+- `view:text()` is the whole text, and `view:encoded()` the same as bytes with the
+  encoding and line endings of the file, for the `input` of a program. It is `nil`
+  if the encoding lacks a character.
+- `view:rowcol(at)` returns two numbers, and
   `view:set_sel(regions)` replaces the selection. There is no `edit`.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:changes()` lists the changes that the gutter shows: `region` has the

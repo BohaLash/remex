@@ -320,3 +320,30 @@ fn changes() {
     run(&mut t, "changes", r#"{"old": "ż\ntwo\nthree\nfour\nfive\n"}"#);
     assert_eq!(t.app.console, ["(2, 6)\ttwo\nthree\n\tfalse", "(11, 11)\tfive\n\ttrue"]);
 }
+
+#[test]
+fn encoded_text() {
+    let mut t = with(
+        "lua-encoded",
+        r#"
+        remex.text_command("encode", function(view)
+          print(view:encoded() == "\xe9\r\nx")
+          view:set_encoding("UTF-8 with BOM")
+          print(view:encoded() == "\xef\xbb\xbf\u{e9}\r\nx")
+          view:set_encoding("Western (Windows 1252)")
+          view:insert(0, "ł")
+          print(view:encoded() == nil)
+        end)
+        "#,
+    );
+    let path = t.home.join("old.txt");
+    std::fs::write(&path, b"\xe9\r\nx").unwrap();
+    let v = t.app.open_file(t.w, &path, Default::default()).unwrap();
+    run(&mut t, "encode", "null");
+    assert_eq!(t.app.console, ["true"; 3]);
+    // Saving writes the same.
+    run(&mut t, "undo", "null");
+    t.app.buffer_mut(v).encoding = remex_text::Encoding::from_name("UTF-8 with BOM").unwrap();
+    assert!(t.app.save(v));
+    assert_eq!(std::fs::read(&path).unwrap(), "\u{feff}é\r\nx".as_bytes());
+}

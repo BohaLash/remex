@@ -407,6 +407,7 @@ dependencies = [
  "mlua",
  "remex-config",
  "remex-editor",
+ "remex-text",
 ]
 
 [[package]]

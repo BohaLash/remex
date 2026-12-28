@@ -37,22 +37,26 @@ fn finish(file: File, temp: Temp, target: &Path) -> io::Result<()> {
     std::fs::rename(&temp.0, target)
 }
 
-/// Encodes and saves a normal, in-memory buffer.
-pub fn save(rope: &Rope, path: &Path, encoding: Encoding, ending: LineEnding) -> io::Result<()> {
+/// The text as it is in a file, if the encoding has all characters.
+pub fn encode(rope: &Rope, encoding: Encoding, ending: LineEnding) -> Option<Vec<u8>> {
     let mut text = rope.text(0..rope.len());
     if ending != LineEnding::Unix {
         text = text.replace('\n', ending.as_str());
     }
-    let bytes = encoding.encode(&text).ok_or_else(|| {
+    let mut bytes = encoding.encode(&text)?;
+    bytes.splice(0..0, encoding.bom().iter().copied());
+    Some(bytes)
+}
+
+/// Encodes and saves a normal, in-memory buffer.
+pub fn save(rope: &Rope, path: &Path, encoding: Encoding, ending: LineEnding) -> io::Result<()> {
+    let bytes = encode(rope, encoding, ending).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("the text contains characters that {} cannot represent", encoding.name()),
         )
     })?;
-    let write = |mut f: &File| {
-        f.write_all(encoding.bom())?;
-        f.write_all(&bytes)
-    };
+    let write = |mut f: &File| f.write_all(&bytes);
     let target = real_path(path);
     let temp = Temp(temp_path(&target));
     match OpenOptions::new().write(true).create_new(true).open(&temp.0) {

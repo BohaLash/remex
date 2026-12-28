@@ -20,7 +20,7 @@ installed as a [package](docs/packages.md).
 - [ ] **Format on save** with the usual tools, such as `rustfmt` and Prettier
 - [ ] **EditorConfig**: indentation and line endings from `.editorconfig`
 - [ ] **Git**: blame, and staging single changes
-- [ ] **Markdown preview**
+- [x] **[Markdown preview](docs/markdown.md)**
 - [ ] **CSV**: aligned columns, and work as with a table: sort, filter, move, add
       and delete columns. Colors for the columns are built in already.
 

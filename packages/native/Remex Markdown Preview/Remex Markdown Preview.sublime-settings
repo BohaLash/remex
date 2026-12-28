@@ -1,0 +1,6 @@
+{
+	// Shows the part of the preview that belongs to the line of the cursor.
+	"follow_cursor": true,
+	// More CSS for the preview, such as "body { font-size: 1.2em }".
+	"style": ""
+}

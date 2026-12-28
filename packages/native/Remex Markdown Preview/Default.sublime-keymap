@@ -1,0 +1,7 @@
+[
+	{
+		"keys": ["primary+k", "v"],
+		"command": "markdown_preview",
+		"context": [{ "key": "selector", "operand": "text.html.markdown" }]
+	}
+]

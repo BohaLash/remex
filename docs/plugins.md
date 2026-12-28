@@ -75,9 +75,32 @@ The methods of views and windows have the names of the API of Sublime Text:
   the earlier ones with this key; `view:erase_phantoms(key)` removes them.
 - `view:add_regions(key, regions, { scope, icon, flags, annotations })`, with
   the numbers in `remex.region_flags`.
+- `window:new_html_sheet(name, html, { group, transient, on_navigate, on_close })`
+  opens a tab with [HTML](#html) and returns a sheet. `sheet:set_contents(html)`
+  replaces what it shows and keeps its place, and `sheet:show(id, top)` scrolls to
+  an element: only as far as needed, or until it is at the `top`. Otherwise it has
+  `set_name`, `close`, `is_valid` and `window`, like a view.
 - `window:show_quick_panel(items, on_select, { selected, placeholder,
   on_highlight })` counts items from 1, and passes `nil` if nothing was chosen.
 - `window:show_input_panel(caption, text, on_done, on_change, on_cancel)`
+
+## HTML
+
+Popups, phantoms and sheets show the tags and styles of
+[minihtml](https://www.sublimetext.com/docs/minihtml.html). Remex adds:
+
+- `<table>` with `<tr>`, `<th>` and `<td>`, which can have borders, padding and a
+  background. Columns are as wide as they need to be, and share the room if there
+  is not enough.
+- `<ol>` with numbers, `start`, and `list-style-type`, which is also a character in
+  quotes
+- `<del>` and `text-decoration: line-through`
+- `max-width: 100%` for pictures, and `alt` for those that cannot be shown
+- `href="#id"`, which scrolls a sheet to an element
+
+Links open in the browser, and those with `subl:` run a command. If the HTML has
+text from others, set `on_navigate`: it gets all links instead. Pictures come
+from packages (`res://`), the disk (`file://`) and `data:`, never from the web.
 
 ## Everything else
 

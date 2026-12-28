@@ -47,6 +47,18 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, v: ViewId, r: Rect) {
     };
     page.size = (doc.width, doc.height);
     view.size = (r.w, r.h);
+    if let Some((id, top)) = page.show.take()
+        && let Some((_, from, to)) = doc.anchors.iter().find(|a| a.0 == id)
+    {
+        let (from, to, seen) = (f64::from(*from), f64::from(*to), view.scroll.1);
+        let end = seen + f64::from(r.h);
+        if top {
+            view.scroll.1 = from - 8.0;
+        } else if (from < seen || to > end) && (from > seen || to < end) {
+            // With some of what is before it.
+            view.scroll.1 = from - (f64::from(r.h) - (to - from)).max(0.0) / 3.0;
+        }
+    }
     view.clamp_scroll();
     ui.moving |= view.animate(p.animations.seconds);
     ui.placed(v, (view.scroll.0, view.shown_y));
@@ -55,7 +67,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, v: ViewId, r: Rect) {
     p.clipped(r, |p| {
         p.rect(r, doc.background.unwrap_or(scheme.background()));
         for (area, link) in html::draw(p, &doc, x, y) {
-            ui.hit(area.intersect(&r), Target::Link(Source::Page, link));
+            ui.hit(area.intersect(&r), Target::Link(Source::Page(v), link));
         }
     });
     text::scroll_bars(ui, p, app, v, &scheme, r, 0.0);

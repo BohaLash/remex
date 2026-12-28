@@ -1076,6 +1076,121 @@ fn page_boxes() {
 }
 
 #[test]
+fn page_tables() {
+    let html = "<style>td, th { padding: 5px; border: 1px solid #f00 } .r { text-align: right }
+        tr.x { background-color: #00f }</style><body style='margin: 0'>
+        <p style='margin: 0'>before</p>
+        <table><thead><tr><th>n</th><th>name</th></tr></thead>
+        <tr class=x><td class=r>1</td><td>some<br>thing</td></tr><tr><td>123</td></tr></table>after</body>";
+    let (mut s, _) = page("ui-table", html);
+    // Borders of neighbors are in the same place.
+    let (n, name, one, some) = (s.find("n"), s.find("name"), s.find("1"), s.find("some"));
+    assert_eq!((n.0, name.0), (6.0 + 10.0 + 3.0, 41.0 + 6.0 + 5.0 + 3.0));
+    assert_eq!((one.0, one.1), (6.0 + 20.0 + 3.0, some.1));
+    assert_eq!(s.find("thing").1 - some.1, 20.0);
+    assert_eq!((name.1 - n.1, s.find("123").1 - one.1), (0.0, 20.0 + 20.0 + 11.0));
+    assert!(s.find("after").1 > s.find("123").1 && s.find("before").1 < n.1);
+    let blue = boxes(&s, BLUE);
+    assert_eq!((blue.len(), blue[0][3], blue[1][2]), (2, 52.0, 62.0), "{blue:?}");
+
+    // Long text shares the room, and long words get what they need.
+    let word = "w".repeat(60);
+    let html = format!(
+        "<style>td {{ padding: 0 }}</style><body style='margin: 0'><table><td>ab</td><td>{word}</td>\
+         <td>{}</td></table></body>",
+        "long ".repeat(30)
+    );
+    let (mut s, _) = page("ui-table-wide", &html);
+    assert!(s.sees(&word));
+    let long = s.lines().iter().filter(|l| l.2.starts_with("long")).cloned().collect::<Vec<_>>();
+    assert!(long.len() > 3 && long.iter().all(|l| l.0 == 620.0), "{long:?}");
+    // Nothing breaks if tags are missing or there are too many.
+    let html = "<table><tr><td>a</div></td></table></p><table></table><table><td><table><td><table><td>\
+        <table><td>deep";
+    let (mut s, _) = page("ui-table-bad", html);
+    assert!(s.sees("a") && s.sees("deep"));
+}
+
+#[test]
+fn page_lists_and_marks() {
+    let html = "<style>.t { list-style-type: '☑' } img { max-width: 100% }</style><body style='margin: 0'>
+        <ol start=9><li>nine</li><li>ten<ul><li>dot</li></ul><ol><li>in</li></ol></li><li class=t>done</li></ol>
+        <div>x <del>old</del></div><img src='nothing' alt='a &amp; b'>
+        <div style='padding-left: 980px'><img src='data:x'></div></body>";
+    let (mut s, _) = page("ui-lists", html);
+    for text in ["9. nine", "10. ten", "• dot", "1. in", "☑ done", "a & b"] {
+        assert!(s.sees(text), "{text}: {:#?}", s.lines());
+    }
+    let old = s.find("old");
+    let line = |i: &&remex_ui::scene::Instance| i.rect[2] == 30.0 && i.rect[3] == 1.0;
+    let line = s.ui.scene.instances.iter().find(line).expect("goes through the text").rect;
+    // Through the middle of small letters; `old` is just above the baseline.
+    assert_eq!((line[0], line[1]), (20.0, old.1 - 1.0));
+    let picture = s.ui.scene.instances.iter().find(|i| i.shape[2] == kind::IMAGE).unwrap();
+    assert_eq!((picture.rect[2], picture.rect[3]), (20.0, 15.0));
+}
+
+#[test]
+fn pages_show_elements() {
+    let rows: String = (0..100).map(|i| format!("<div id=r{i}>row{i:02}</div>")).collect();
+    let (mut s, v) = page("ui-anchors", &format!("<a href='#r50'>go</a>{rows}"));
+    let place = |s: &mut Screen| {
+        for _ in 0..200 {
+            s.draw();
+            let v = s.t.app.view(v);
+            if v.shown_y == v.scroll.1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.t.app.view(v).scroll.1
+    };
+    s.click_on("go");
+    assert_eq!(place(&mut s), 10.0 + 51.0 * 20.0 - 8.0);
+    // It stays where it is as long as the element can be seen.
+    let at = place(&mut s);
+    s.t.app.show_in_page(v, "r55", false);
+    assert_eq!(place(&mut s), at);
+    s.t.app.show_in_page(v, "r10", false);
+    assert!(place(&mut s) < 11.0 * 20.0 && s.sees("row10"));
+    s.t.app.show_in_page(v, "r9999", false);
+    s.t.app.set_page(v, "<b>short</b>");
+    assert_eq!(place(&mut s), 0.0);
+    // The end of the last line is not a line of its own.
+    let height = |s: &mut Screen, html: &str| {
+        s.t.app.set_page(v, html);
+        s.draw();
+        s.t.app.view(v).page.as_ref().unwrap().size.1
+    };
+    let code = "<style>code { background-color: transparent }</style><pre><code>a\nb";
+    assert_eq!(
+        height(&mut s, &format!("{code}\n</code></pre>")),
+        height(&mut s, &format!("{code}</code></pre>"))
+    );
+    // Plugins may want all links.
+    let page = s.t.app.view_mut(v).page.as_mut().unwrap();
+    page.on_navigate = Some(std::rc::Rc::new(|app, href| app.log(format!("to {href}"))));
+    page.on_close = Some(std::rc::Rc::new(|app| app.log("closed".to_owned())));
+    s.t.app.set_page(v, "<a href='subl:new_file'>go</a>");
+    s.click_on("go");
+    s.t.app.close_view(v);
+    assert_eq!(s.t.app.console, ["to subl:new_file", "closed"]);
+}
+
+/// Sizes are a part of those around, not of what the tag has without a style.
+#[test]
+fn page_sizes() {
+    let html = "<style>h1 { font-size: 1.5em; margin: 0 } .a { font-size: 2em } .b { font-size: 3em }</style>
+        <body style='margin: 0'><h1>one</h1><div class='a b'>two</div>three";
+    let (mut s, _) = page("ui-sizes", html);
+    let y: Vec<f32> = ["one", "two", "three"].iter().map(|t| s.find(t).1).collect();
+    // Lines are 20 points high at the size of the text.
+    let line = |size: f32| 20.0 * size;
+    assert!((y[1] - y[0] - (line(1.5) + line(3.0)) / 2.0).abs() <= 1.0, "{y:?}");
+    assert!((y[2] - y[1] - (line(3.0) + line(1.0)) / 2.0).abs() <= 1.0, "{y:?}");
+}
+
+#[test]
 fn wrapped_backgrounds() {
     let words = "word ".repeat(30);
     let html =

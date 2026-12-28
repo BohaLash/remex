@@ -77,8 +77,8 @@ end
 
 -- Views and windows
 
-local View, Window = {}, {}
-local views, windows = setmetatable({}, { __mode = "v" }), setmetatable({}, { __mode = "v" })
+local View, Window, Sheet = {}, {}, {}
+local function cache() return setmetatable({}, { __mode = "v" }) end
 
 local function object(cache, class)
   return function(id)
@@ -92,7 +92,7 @@ local function object(cache, class)
   end
 end
 
-local to_view, to_window = object(views, View), object(windows, Window)
+local to_view, to_window, to_sheet = object(cache(), View), object(cache(), Window), object(cache(), Sheet)
 remex.view, remex.window = to_view, to_window
 
 local function to_region(r) return r and setmetatable(r, Region) end
@@ -119,7 +119,8 @@ local window_results = {
 }
 
 local function id_of(x)
-  if getmetatable(x) == View or getmetatable(x) == Window then return x.id end
+  local class = getmetatable(x)
+  if class == View or class == Window or class == Sheet then return x.id end
   return x
 end
 
@@ -143,6 +144,7 @@ end
 
 methods(View, "view", view_results)
 methods(Window, "window", window_results)
+methods(Sheet, "view", { window = to_window })
 
 function View:rowcol(at)
   local r = call("view.rowcol", self.id, at)
@@ -218,6 +220,21 @@ function ViewSettings:all() return call("view.settings", self.id) end
 function View:settings() return setmetatable({ id = self.id }, ViewSettings) end
 
 function Window:open_file(path, flags) return to_view(call("window.open_file", self.id, path, flags)) end
+
+-- A tab that shows HTML. Options: group, transient, on_navigate, on_close.
+function Window:new_html_sheet(name, html, o)
+  o = o or {}
+  local navigate = callback(o.on_navigate)
+  local close = once(function()
+    if navigate then callbacks[navigate] = nil end
+    if o.on_close then o.on_close() end
+  end)
+  local made = call("window.new_html_sheet", self.id, name, html, o.transient, o.group, navigate, close)
+  return to_sheet(made[1])
+end
+function Sheet:set_contents(html) call("view.set_page", self.id, html) end
+-- Scrolls to the element with an id: as far as needed, or to the top.
+function Sheet:show(id, top) call("view.show_in_page", self.id, id, top) end
 
 function Window:show_quick_panel(items, on_select, o)
   o = o or {}

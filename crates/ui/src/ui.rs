@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 pub enum Source {
     Popup,
     Phantom(ViewId, u64),
-    Page,
+    Page(ViewId),
 }
 
 /// What is at a place of the window.
@@ -862,7 +862,14 @@ impl Ui {
             None => app.effects.push(remex_editor::Effect::OpenUrl(href.to_owned())),
         };
         match from {
-            Source::Page => open(app),
+            Source::Page(v) => {
+                let page = app.views.get(&v).and_then(|v| v.page.as_ref());
+                match (page.and_then(|p| p.on_navigate.clone()), href.strip_prefix('#')) {
+                    (Some(f), _) => f(app, href),
+                    (None, Some(id)) => app.show_in_page(v, id, true),
+                    (None, None) => open(app),
+                }
+            }
             Source::Popup => match app.popup.as_ref().and_then(|p| p.on_navigate.clone()) {
                 Some(f) => f(app, href),
                 None => open(app),

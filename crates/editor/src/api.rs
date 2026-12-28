@@ -426,12 +426,22 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
         "sheets_in_group" => {
             list(win.groups.get(a.index(0)).map_or(&[][..], |g| &g.tabs), |v| sheet(app, Some(*v)))
         }
-        // Name, contents, whether it is a preview, and the group.
+        // Name, contents, whether it is a preview, the group, and what gets
+        // links and the end.
         "new_html_sheet" => {
             if let Some(g) = usize::try_from(a.int(3, -1)).ok().filter(|g| *g < win.groups.len()) {
                 app.window_mut(w).expect("known").active_group = g;
             }
             let v = app.new_page(w, a.text(0), a.text(1), a.bool(2, false));
+            let page = app.view_mut(v).page.as_mut().expect("is one");
+            page.on_navigate = a.callback(4).map(|id| {
+                let f = later(back, id);
+                Rc::new(move |app: &mut App, href: &str| f(app, vec![href.into()])) as _
+            });
+            page.on_close = a.callback(5).map(|id| {
+                let f = later(back, id);
+                Rc::new(move |app: &mut App| f(app, vec![])) as _
+            });
             sheet(app, Some(v))
         }
         "num_groups" => win.groups.len().into(),
@@ -904,6 +914,10 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         "is_page" => app.is_page(v).into(),
         "set_page" => {
             app.set_page(v, a.text(0));
+            Value::Null
+        }
+        "show_in_page" => {
+            app.show_in_page(v, a.str(0)?, a.bool(1, false));
             Value::Null
         }
         // Up to a position, or all: in UTF-8 and in UTF-16.

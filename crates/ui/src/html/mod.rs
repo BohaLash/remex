@@ -1,9 +1,11 @@
 //! The part of HTML and CSS that Sublime Text calls minihtml: plugins use it
-//! in popups, in phantoms, and in tabs.
+//! in popups, in phantoms, and in tabs. Tables, numbers in lists and lines
+//! through text are more than it has.
 
 mod css;
 mod draw;
 mod markup;
+mod table;
 
 pub use css::Link;
 pub use draw::draw;
@@ -12,7 +14,7 @@ use crate::paint::Painter;
 use crate::scene::{FontId, FontSpec, Rect};
 use css::{Align, Display, Family, Look, Name, Rule, Sides, Space, apply, declarations, defaults, length};
 use markup::{Token, tokens};
-use remex_theme::{Color, ColorScheme};
+use remex_theme::{Color, ColorScheme, Vars};
 use std::rc::Rc;
 
 /// What the text around a document looks like.
@@ -52,6 +54,7 @@ struct Piece {
     font: FontId,
     color: Color,
     underline: bool,
+    strike: bool,
     link: Option<Rc<Link>>,
 }
 
@@ -77,6 +80,8 @@ pub struct Doc {
     pieces: Vec<Piece>,
     pictures: Vec<Picture>,
     boxes: Vec<Boxed>,
+    /// The ids of elements, with their top and bottom.
+    pub anchors: Vec<(String, f32, f32)>,
 }
 
 /// How many pieces, pictures, boxes and shapes there were at some time.
@@ -117,6 +122,17 @@ struct Element {
     /// Is it a document of its own?
     boxed: bool,
     from: Marks,
+    /// The number of its last item.
+    count: i64,
+    anchor: Option<usize>,
+}
+
+impl Element {
+    fn new(name: Name, look: Look, sides: Sides) -> Element {
+        let (left, right, from) = (0.0, 0.0, Marks::default());
+        let (shape, span, boxed, count, anchor) = (None, false, false, 0, None);
+        Element { name, look, sides, left, right, shape, span, boxed, from, count, anchor }
+    }
 }
 
 /// An element within lines that has a background or border.
@@ -145,8 +161,10 @@ struct Flow<'a, 'b> {
     base: &'a Base,
     doc: Doc,
     width: f32,
-    /// Is it a document within a line?
+    /// Is it a document within a line or a table?
     inner: bool,
+    /// Is it as wide as it can be?
+    fill: bool,
     x: f32,
     y: f32,
     /// A margin that may still become part of a larger one.
@@ -161,8 +179,8 @@ struct Flow<'a, 'b> {
     from: Marks,
     align: f32,
     inset: f32,
-    /// Is a space due before the next word?
-    space: bool,
+    /// Width of the space that is due before the next word.
+    space: f32,
     /// Elements that are still open.
     spans: Vec<Span>,
     /// Those that end in the line.
@@ -182,6 +200,7 @@ impl<'a, 'b> Flow<'a, 'b> {
             doc: Doc::default(),
             width,
             inner,
+            fill: base.fill && !inner,
             x: 0.0,
             y: 0.0,
             margin: 0.0,
@@ -192,7 +211,7 @@ impl<'a, 'b> Flow<'a, 'b> {
             from: Marks::default(),
             align: 0.0,
             inset: 0.0,
-            space: false,
+            space: 0.0,
             spans: vec![],
             ended: vec![],
             marker: None,
@@ -293,14 +312,14 @@ impl<'a, 'b> Flow<'a, 'b> {
         self.from = to;
         self.y += h;
         (self.end, self.baseline) = (self.y, Some(baseline));
-        (self.x, self.begun, self.space) = (left, false, false);
+        (self.x, self.begun, self.space) = (left, false, 0.0);
     }
 
     fn finish_if_begun(&mut self, left: f32) {
         if self.begun {
             self.finish(left);
         }
-        (self.x, self.space) = (left, false);
+        (self.x, self.space) = (left, 0.0);
     }
 
     fn widen(&mut self, e: &Element) {
@@ -309,14 +328,15 @@ impl<'a, 'b> Flow<'a, 'b> {
 
     /// The space that is due before something that is not text.
     fn leave_space(&mut self, e: &Element) {
-        if std::mem::take(&mut self.space) && self.x > e.left {
-            self.x += self.p.backend.advance(self.font(&e.look), " ");
+        let space = std::mem::take(&mut self.space);
+        if self.x > e.left {
+            self.x += space;
         }
     }
 
     fn open(&mut self, name: Name, look: Look, sides: Sides, (left, right): (f32, f32)) -> Element {
         let from = self.doc.marks();
-        let mut e = Element { name, look, sides, left, right, shape: None, span: false, boxed: false, from };
+        let mut e = Element { from, left, right, ..Element::new(name, look, sides) };
         let s = &e.sides;
         let shape = |sides: &Sides| Shape { r: Rect::default(), right: None, sides: sides.clone() };
         if s.display == Display::Block {
@@ -390,6 +410,7 @@ impl<'a, 'b> Flow<'a, 'b> {
             font: self.font(l),
             color: l.color,
             underline: l.underline,
+            strike: l.strike,
             link: l.link.clone(),
         }
     }
@@ -400,11 +421,11 @@ impl<'a, 'b> Flow<'a, 'b> {
         self.doc.pieces.push(piece);
     }
 
-    /// Puts a bullet left of the first line of an element.
-    fn mark(&mut self, e: &Element, bullet: char) {
-        let w = self.p.text_width(self.font(&e.look), bullet.encode_utf8(&mut [0; 4]));
-        let piece = self.piece(e, e.left - w - 8.0, w, bullet.into());
-        self.marker = Some(Piece { underline: false, link: None, ..piece });
+    /// Puts a bullet or number left of the first line of an element.
+    fn mark(&mut self, e: &Element, text: String) {
+        let w = self.p.text_width(self.font(&e.look), &text);
+        let piece = self.piece(e, e.left - w - 8.0, w, text);
+        self.marker = Some(Piece { underline: false, strike: false, link: None, ..piece });
     }
 
     fn text(&mut self, e: &Element, text: &str) {
@@ -462,10 +483,7 @@ impl<'a, 'b> Flow<'a, 'b> {
             let bare = word.trim_end_matches(blank);
             if !bare.is_empty() {
                 let w = self.p.text_width(font, bare);
-                let gap = match self.space && self.x > e.left {
-                    true => gap_width,
-                    false => 0.0,
-                };
+                let gap = if self.x > e.left { self.space } else { 0.0 };
                 if wrap && self.x + gap + w > e.right && self.x > e.left {
                     if !run.is_empty() {
                         self.put(e, start, self.x - start, std::mem::take(&mut run));
@@ -482,13 +500,16 @@ impl<'a, 'b> Flow<'a, 'b> {
                 }
                 run.push_str(bare);
                 self.x += w;
-                self.space = false;
+                self.space = 0.0;
                 if !std::mem::replace(&mut has_room, true) {
                     self.room_for_text(e);
                 }
                 self.widen(e);
             }
-            self.space |= bare.len() < word.len();
+            // It is as wide as in the text that it follows.
+            if bare.len() < word.len() && self.space == 0.0 {
+                self.space = gap_width;
+            }
         }
         if !run.is_empty() {
             self.put(e, start, self.x - start, run);
@@ -508,27 +529,33 @@ impl<'a, 'b> Flow<'a, 'b> {
         x
     }
 
-    /// `width` and `height` are attributes, which a style goes before.
-    fn picture(&mut self, e: &Element, source: &str, width: &str, height: &str) {
+    /// `width` and `height` are attributes, which a style goes before. Returns
+    /// whether there is something to show.
+    fn picture(&mut self, e: &Element, source: &str, width: &str, height: &str) -> bool {
         let natural = draw::picture_size(self.p, source);
         let given = |i: usize, v: &str| {
             let own = || length(v, e.look.size, self.base.size);
             e.sides.size[i].or_else(own).filter(|n| *n > 0.0)
         };
-        let (w, h) = match (given(0, width), given(1, height), natural) {
+        let (mut w, mut h) = match (given(0, width), given(1, height), natural) {
             (Some(w), Some(h), _) => (w, h),
             (Some(w), None, Some(n)) => (w, w * n.1 / n.0.max(1.0)),
             (None, Some(h), Some(n)) => (h * n.0 / n.1.max(1.0), h),
             (_, _, Some(n)) => n,
-            _ => return,
+            _ => return false,
         };
         let [top, right, bottom, left] = e.sides.margin;
+        let room = e.right - e.left - left - right;
+        if e.sides.fit && w > room && room > 0.0 {
+            (w, h) = (room, h * room / w);
+        }
         let x = self.next(e, left + w + right) + left;
         self.room(e, h + bottom + top, 0.0);
         let from = self.doc.marks();
         let r = Rect::new(x, -h - bottom, w, h);
         self.doc.pictures.push(Picture { r, source: source.into(), link: e.look.link.clone() });
         self.moved.push((from, self.doc.marks(), e.sides.shift()));
+        true
     }
 
     /// `baseline` is that of the last line in the document.
@@ -545,7 +572,7 @@ impl<'a, 'b> Flow<'a, 'b> {
         let mut doc = self.doc;
         doc.height = height;
         let mut edge = doc.width;
-        if self.base.fill && !self.inner {
+        if self.fill {
             // What is too long does not make other things wider.
             edge = self.width;
             doc.width = doc.width.max(edge);
@@ -573,8 +600,20 @@ impl<'a, 'b> Flow<'a, 'b> {
 
 /// Elements that are open, and the documents that they are in.
 struct Layout<'a, 'b> {
+    p: &'a Painter<'b>,
+    base: &'a Base,
+    rules: &'a [Rule],
+    vars: &'a Vars,
+    /// Text without any style.
+    plain: Look,
+    /// A class of the root: `dark` or `light`.
+    mode: &'static str,
+    has_body: bool,
+    background: Option<Color>,
     flows: Vec<Flow<'a, 'b>>,
     stack: Vec<Element>,
+    /// An end of a tag closes only elements after this one.
+    floor: usize,
 }
 
 impl<'a, 'b> Layout<'a, 'b> {
@@ -584,7 +623,48 @@ impl<'a, 'b> Layout<'a, 'b> {
         (flow, self.stack.last().expect("has the root"))
     }
 
-    fn open(&mut self, name: Name, look: Look, mut sides: Sides) {
+    /// Finds out what an element looks like.
+    fn element(&mut self, tag: &str, attrs: &[(&str, &str)]) -> Element {
+        let get = |k: &str| attribute(attrs, k);
+        let mut name = Name {
+            tag: tag.to_owned(),
+            classes: get("class").split_ascii_whitespace().map(str::to_owned).collect(),
+            id: get("id").to_owned(),
+        };
+        if tag == "html" {
+            name.classes.push(self.mode.to_owned());
+        }
+        let mut l = self.stack.last().map_or_else(|| self.plain.clone(), |e| e.look.clone());
+        l.around = l.size;
+        let mut s = Sides::default();
+        defaults(&mut l, &mut s, tag);
+        if tag == if self.has_body { "body" } else { "html" } {
+            s.margin = self.base.body;
+        }
+        if tag == "a" {
+            let text = |k: &str| remex_config::xml::unescape(get(k));
+            l.link = Some(Rc::new(Link { href: text("href"), title: text("title") }));
+            l.underline = true;
+            l.color = Color::eval("var(--bluish)", self.vars).unwrap_or(l.color);
+        }
+        let fits = |r: &&Rule| r.matches(self.stack.iter().map(|e| &e.name), &name);
+        for r in self.rules.iter().filter(fits) {
+            apply(&mut l, &mut s, &r.props, self.vars, self.base.size);
+        }
+        apply(&mut l, &mut s, &declarations(get("style")), self.vars, self.base.size);
+        if matches!(tag, "body" | "html") {
+            self.background = s.background.take().or(self.background);
+        }
+        s.colors.iter_mut().for_each(|c| *c = c.or(Some(l.color)));
+        if l.hidden {
+            s = Sides::default();
+        }
+        let count = get("start").parse().map_or(0, |n: i64| n.saturating_sub(1));
+        Element { count, ..Element::new(name, l, s) }
+    }
+
+    fn open(&mut self, e: Element) {
+        let Element { name, look, mut sides, count, .. } = e;
         let flow = self.flows.last_mut().expect("has the document");
         let mut edges = self.stack.last().map_or((0.0, flow.width), |e| (e.left, e.right));
         let boxed = sides.display == Display::Boxed;
@@ -594,26 +674,103 @@ impl<'a, 'b> Layout<'a, 'b> {
             let inner = Flow::new(flow.p, flow.base, edges.1, true);
             self.flows.push(inner);
         }
-        let flow = self.flows.last_mut().expect("has the document");
-        let marker = look.marker.filter(|_| name.tag == "li" && !look.hidden);
-        let e = flow.open(name, look, sides, edges);
-        if let Some(bullet) = marker {
-            flow.mark(&e, bullet);
+        let mut marker = None;
+        if name.tag == "li" && !look.hidden {
+            let number = self.stack.last_mut().map_or(1, |list| {
+                list.count = list.count.saturating_add(1);
+                list.count
+            });
+            marker = look.marker.map(|c| if c == '1' { format!("{number}.") } else { c.into() });
         }
-        self.stack.push(Element { boxed, ..e });
+        let outer = self.flows.len() == 1;
+        let flow = self.flows.last_mut().expect("has the document");
+        let mut e = Element { boxed, count, ..flow.open(name, look, sides, edges) };
+        if let Some(text) = marker {
+            flow.mark(&e, text);
+        }
+        if outer && !e.name.id.is_empty() {
+            e.anchor = Some(flow.doc.anchors.len());
+            flow.doc.anchors.push((e.name.id.clone(), flow.y, flow.y));
+        }
+        self.stack.push(e);
     }
 
     fn close(&mut self) {
         let Some(e) = self.stack.pop() else { return };
         let flow = self.flows.last_mut().expect("has the document");
         if !e.boxed {
-            return flow.close(&e, self.stack.last().map_or(0.0, |e| e.left));
+            flow.close(&e, self.stack.last().map_or(0.0, |e| e.left));
+            if let Some(i) = e.anchor {
+                flow.doc.anchors[i].2 = flow.y;
+            }
+            return;
         }
         flow.close(&e, 0.0);
         let (doc, baseline) = self.flows.pop().expect("was just there").done();
         let (flow, parent) = self.now();
         flow.boxed(parent, doc, baseline);
     }
+
+    fn run(&mut self, tokens: &[Token]) {
+        let mut in_style = false;
+        let mut i = 0;
+        while let Some(t) = tokens.get(i) {
+            i += 1;
+            match t {
+                Token::Open("style", ..) => in_style = true,
+                Token::Close("style") => in_style = false,
+                Token::Text(_) if in_style => {}
+                Token::Open("br", ..) => {
+                    let (flow, e) = self.now();
+                    if !e.look.hidden {
+                        flow.room_for_text(e);
+                        flow.finish(e.left);
+                    }
+                }
+                Token::Open("html", ..) if !self.stack.is_empty() => {}
+                Token::Open("img", attrs, _) => {
+                    let e = self.element("img", attrs);
+                    if e.look.hidden {
+                        continue;
+                    }
+                    let (flow, parent) = self.now();
+                    let e = Element { left: parent.left, right: parent.right, from: parent.from, ..e };
+                    let get = |k: &str| attribute(attrs, k);
+                    if !flow.picture(&e, get("src"), get("width"), get("height")) {
+                        flow.text(&e, &remex_config::xml::unescape(get("alt")));
+                    }
+                }
+                Token::Open(tag, attrs, alone) => {
+                    let e = self.element(tag, attrs);
+                    self.open(e);
+                    if *alone || ALONE.contains(tag) {
+                        self.close();
+                    } else if *tag == "table" && self.flows.len() <= table::DEPTH {
+                        i += self.table(&tokens[i..]);
+                    }
+                }
+                Token::Close(tag) => {
+                    // The root stays until the end.
+                    let at = self.stack.iter().rposition(|e| e.name.tag == *tag);
+                    if let Some(i) = at.filter(|i| *i > self.floor) {
+                        while self.stack.len() > i {
+                            self.close();
+                        }
+                    }
+                }
+                Token::Text(text) => {
+                    let (flow, e) = self.now();
+                    if !e.look.hidden {
+                        flow.text(e, &remex_config::xml::unescape(text));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn attribute<'t>(attrs: &[(&str, &'t str)], name: &str) -> &'t str {
+    attrs.iter().find(|a| a.0 == name).map_or("", |a| a.1)
 }
 
 pub fn layout(p: &Painter, source: &str, scheme: &ColorScheme, base: &Base) -> Doc {
@@ -637,10 +794,12 @@ pub fn layout(p: &Painter, source: &str, scheme: &ColorScheme, base: &Base) -> D
     let plain = Look {
         color: scheme.foreground(),
         size: base.size,
+        around: base.size,
         line: None,
         bold: false,
         italic: false,
         underline: false,
+        strike: false,
         family: if base.code { Family::Code } else { Family::System },
         link: None,
         space: Space::Normal,
@@ -648,99 +807,29 @@ pub fn layout(p: &Painter, source: &str, scheme: &ColorScheme, base: &Base) -> D
         marker: Some('•'),
         hidden: false,
     };
-    let mut all = Layout { flows: vec![Flow::new(p, base, base.width, false)], stack: vec![] };
-    let mut background = None;
-    let mode = if scheme.is_dark() { "dark" } else { "light" };
-    let has_body = tokens.iter().any(|t| matches!(t, Token::Open("body", ..)));
+    let mut all = Layout {
+        p,
+        base,
+        rules: &rules,
+        vars,
+        plain,
+        mode: if scheme.is_dark() { "dark" } else { "light" },
+        has_body: tokens.iter().any(|t| matches!(t, Token::Open("body", ..))),
+        background: None,
+        flows: vec![Flow::new(p, base, base.width, false)],
+        stack: vec![],
+        floor: 0,
+    };
     let explicit = tokens.iter().find_map(|t| match t {
         Token::Open("html", attrs, _) => Some(attrs.clone()),
         _ => None,
     });
-    let root = Token::Open("html", explicit.unwrap_or_default(), false);
-    let mut in_style = false;
-    for t in std::iter::once(&root).chain(&tokens) {
-        match t {
-            Token::Open("style", ..) => in_style = true,
-            Token::Close("style") => in_style = false,
-            Token::Text(_) if in_style => {}
-            Token::Open("br", ..) => {
-                let (flow, e) = all.now();
-                if !e.look.hidden {
-                    flow.room_for_text(e);
-                    flow.finish(e.left);
-                }
-            }
-            Token::Open("html", ..) if !all.stack.is_empty() => {}
-            Token::Open(tag, attrs, alone) => {
-                let get = |k: &str| attrs.iter().find(|a| a.0 == k).map_or("", |a| a.1);
-                let mut name = Name {
-                    tag: (*tag).to_owned(),
-                    classes: get("class").split_ascii_whitespace().map(str::to_owned).collect(),
-                    id: get("id").to_owned(),
-                };
-                if *tag == "html" {
-                    name.classes.push(mode.to_owned());
-                }
-                let mut l = all.stack.last().map_or_else(|| plain.clone(), |e| e.look.clone());
-                let mut s = Sides::default();
-                defaults(&mut l, &mut s, tag);
-                if *tag == if has_body { "body" } else { "html" } {
-                    s.margin = base.body;
-                }
-                if *tag == "a" {
-                    let text = |k: &str| remex_config::xml::unescape(get(k));
-                    l.link = Some(Rc::new(Link { href: text("href"), title: text("title") }));
-                    l.underline = true;
-                    l.color = Color::eval("var(--bluish)", vars).unwrap_or(l.color);
-                }
-                let fits = |r: &&Rule| r.matches(all.stack.iter().map(|e| &e.name), &name);
-                for r in rules.iter().filter(fits) {
-                    apply(&mut l, &mut s, &r.props, vars, base.size);
-                }
-                apply(&mut l, &mut s, &declarations(get("style")), vars, base.size);
-                if matches!(*tag, "body" | "html") {
-                    background = s.background.take().or(background);
-                }
-                s.colors.iter_mut().for_each(|c| *c = c.or(Some(l.color)));
-                if l.hidden {
-                    s = Sides::default();
-                }
-                if *tag == "img" {
-                    if !l.hidden {
-                        let (flow, parent) = all.now();
-                        let (left, right, from) = (parent.left, parent.right, parent.from);
-                        let (shape, span, boxed) = (None, false, false);
-                        let e = Element { name, look: l, sides: s, left, right, shape, span, boxed, from };
-                        flow.picture(&e, get("src"), get("width"), get("height"));
-                    }
-                    continue;
-                }
-                all.open(name, l, s);
-                if *alone || ALONE.contains(tag) {
-                    all.close();
-                }
-            }
-            Token::Close(tag) => {
-                // The root stays until the end.
-                let at = all.stack.iter().rposition(|e| e.name.tag == *tag);
-                if let Some(i) = at.filter(|i| *i > 0) {
-                    while all.stack.len() > i {
-                        all.close();
-                    }
-                }
-            }
-            Token::Text(text) => {
-                let (flow, e) = all.now();
-                if !e.look.hidden {
-                    flow.text(e, &remex_config::xml::unescape(text));
-                }
-            }
-        }
-    }
+    all.run(&[Token::Open("html", explicit.unwrap_or_default(), false)]);
+    all.run(&tokens);
     while !all.stack.is_empty() {
         all.close();
     }
     let (mut doc, _) = all.flows.pop().expect("has the document").done();
-    doc.background = background;
+    doc.background = all.background;
     doc
 }

@@ -7,11 +7,16 @@ use crate::window::WindowId;
 use remex_config::Value;
 use std::rc::Rc;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Default)]
 pub struct Page {
     pub html: Rc<str>,
     /// Width and height, once it was laid out.
     pub size: (f32, f32),
+    /// Id of an element to scroll to, and whether it has to be at the top.
+    pub show: Option<(String, bool)>,
+    /// Gets the links that are clicked, which are opened without it.
+    pub on_navigate: Option<Rc<dyn Fn(&mut App, &str)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut App)>>,
 }
 
 impl App {
@@ -31,10 +36,16 @@ impl App {
     }
 
     pub fn set_page(&mut self, view: ViewId, html: &str) {
-        let v = self.view_mut(view);
-        let size = v.page.as_ref().map_or((0.0, 0.0), |p| p.size);
-        v.page = Some(Page { html: html.into(), size });
+        self.view_mut(view).page.get_or_insert_default().html = html.into();
         self.redraw = true;
+    }
+
+    /// Scrolls to an element: to the top, or only as far as needed.
+    pub fn show_in_page(&mut self, view: ViewId, id: &str, top: bool) {
+        if let Some(page) = &mut self.view_mut(view).page {
+            page.show = Some((id.to_owned(), top));
+            self.redraw = true;
+        }
     }
 }
 

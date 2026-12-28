@@ -877,16 +877,23 @@ impl App {
         let to_right = !self.view(view).settings.bool("select_previous_tab_on_close", false);
         let file = self.buffer(view).file.clone();
         let at = self.view(view).selection.first().b;
+        let mut shown = None;
         if let Some(w) = self.window_of(view).and_then(|w| self.window_mut(w)) {
+            let was_active = w.active_view() == Some(view);
             w.closed.extend(file.map(|f| (f, at)));
             w.remove_view(view, to_right);
             if let Some(next) = w.active_view() {
                 let focus = w.focus;
                 w.focus_view(next);
                 w.focus = focus;
+                shown = was_active.then_some(next);
             }
         }
         self.drop_view(view);
+        // A plugin may have closed that one, too.
+        if let Some(next) = shown.filter(|v| self.views.contains_key(v)) {
+            self.emit(Event::Activated(next));
+        }
         self.redraw = true;
     }
 
@@ -895,6 +902,9 @@ impl App {
         let Some(v) = self.views.remove(&view) else { return };
         if !self.views.values().any(|o| o.buffer == v.buffer) {
             self.buffers.remove(&v.buffer);
+        }
+        if let Some(f) = v.page.and_then(|p| p.on_close) {
+            f(self);
         }
         self.check_waiting();
     }

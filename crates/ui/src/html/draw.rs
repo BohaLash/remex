@@ -27,7 +27,12 @@ fn resource(source: &str) -> &str {
 
 fn load(p: &Painter, source: &str) -> Option<Image> {
     let bytes = match source.strip_prefix("file://") {
-        Some(path) => std::fs::read(remex_config::percent_decode(path)).ok()?,
+        Some(path) => {
+            let path = remex_config::percent_decode(path);
+            // Others, such as devices, may never end.
+            std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+            std::fs::read(path).ok()?
+        }
         None => base64(source.split_once("base64,")?.1),
     };
     p.backend.decode(&bytes)
@@ -98,6 +103,10 @@ fn draw_into(p: &mut Painter, doc: &Doc, x: f32, y: f32, links: &mut Vec<(Rect, 
         }
         if d.underline {
             p.rect(Rect::new(r.x, baseline + 2.0, r.w, 1.0), d.color.fade(0.6));
+        }
+        if d.strike {
+            let up = p.backend.metrics(d.font).ascent * 0.35;
+            p.rect(Rect::new(r.x, (baseline - up).round(), r.w, 1.0), d.color);
         }
         links.extend(d.link.clone().map(|l| (r, l)));
     }

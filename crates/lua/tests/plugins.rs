@@ -220,3 +220,47 @@ fn phantoms() {
     run(&mut t, "no_hint", "null");
     assert!(t.app.view(v).phantoms().is_empty());
 }
+
+#[test]
+fn sheets() {
+    let mut t = with(
+        "lua-sheets",
+        r#"
+        remex.window_command("page", function(window)
+          sheet = window:new_html_sheet("Doc", "<a href='x'>go</a>", {
+            on_navigate = function(href) print("to", href) end,
+            on_close = function() print("closed", sheet:is_valid()) end,
+          })
+          sheet:set_contents("<b id=b>new</b>")
+          sheet:show("b", true)
+          sheet:set_name("Other")
+          print(sheet:window() == window, #window:views())
+        end)
+        remex.window_command("close_page", function() print(sheet:close()) end)
+        "#,
+    );
+    t.open("", "text");
+    run(&mut t, "page", "null");
+    let v = t.app.focused_view().unwrap();
+    let page = t.app.view(v).page.clone().unwrap();
+    assert_eq!((&*page.html, page.show), ("<b id=b>new</b>", Some(("b".to_owned(), true))));
+    assert_eq!(t.app.buffer(v).name, "Other");
+    page.on_navigate.unwrap()(&mut t.app, "there");
+    run(&mut t, "close_page", "null");
+    assert_eq!(t.app.console, ["true\t1", "to\tthere", "closed\tfalse", "true"]);
+}
+
+#[test]
+fn closing_a_tab_activates_the_next() {
+    let code = r#"remex.on("activated", function(view) print("now", view:substr({0, 3})) end)"#;
+    let mut t = with("lua-activated", code);
+    let one = t.open("", "one");
+    let two = t.open("", "two");
+    let three = t.open("", "three");
+    t.app.console.clear();
+    t.app.close_view(three);
+    assert_eq!(t.app.console, ["now\ttwo"]);
+    // Not if it was not the active one.
+    t.app.close_view(one);
+    assert_eq!((t.app.console.len(), t.app.focused_view()), (1, Some(two)));
+}

@@ -8,15 +8,18 @@ use std::rc::Rc;
 pub struct Look {
     pub color: Color,
     pub size: f32,
+    /// The size around the element, which its own is a part of.
+    pub around: f32,
     pub line: Option<f32>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strike: bool,
     pub family: Family,
     pub link: Option<Rc<Link>>,
     pub space: Space,
     pub align: Align,
-    /// In front of the items of a list.
+    /// In front of the items of a list; `1` stands for their numbers.
     pub marker: Option<char>,
     pub hidden: bool,
 }
@@ -71,6 +74,8 @@ pub struct Sides {
     pub radius: [f32; 4],
     /// Width and height of a picture.
     pub size: [Option<f32>; 2],
+    /// Is a picture made smaller if there is no room for it?
+    pub fit: bool,
     relative: bool,
     place: [Option<f32>; 4],
 }
@@ -86,7 +91,7 @@ impl Sides {
     }
 
     pub fn is_visible(&self) -> bool {
-        self.background.is_some() || (0..4).any(|i| self.has_border(i))
+        self.background.is_some_and(|c| c.a > 0.0) || (0..4).any(|i| self.has_border(i))
     }
 
     /// How far it is moved from its place, which stays empty.
@@ -223,7 +228,7 @@ pub fn apply(l: &mut Look, s: &mut Sides, props: &[(String, String)], vars: &Var
         match k.as_str() {
             "color" => l.color = color(v).unwrap_or(l.color),
             "background-color" | "background" => s.background = color(v).or(s.background),
-            "font-size" => l.size = length(v, l.size, root).unwrap_or(l.size),
+            "font-size" => l.size = length(v, l.around, root).unwrap_or(l.size),
             "font-weight" => l.bold = v == "bold" || v.parse().is_ok_and(|n: i32| n >= 600),
             "font-style" => l.italic = v == "italic",
             "font-family" => {
@@ -234,7 +239,9 @@ pub fn apply(l: &mut Look, s: &mut Sides, props: &[(String, String)], vars: &Var
                 let plain = v.parse::<f32>().ok().map(|n| n * l.size);
                 l.line = plain.or_else(|| length(v, l.size, root)).or(l.line);
             }
-            "text-decoration" => l.underline = v.contains("underline"),
+            "text-decoration" => {
+                (l.underline, l.strike) = (v.contains("underline"), v.contains("line-through"));
+            }
             "text-align" => {
                 l.align = Align(match v.as_str() {
                     "center" => 0.5,
@@ -255,6 +262,8 @@ pub fn apply(l: &mut Look, s: &mut Sides, props: &[(String, String)], vars: &Var
                     "none" => None,
                     "circle" => Some('◦'),
                     "square" => Some('▪'),
+                    "decimal" => Some('1'),
+                    v if v.starts_with(['"', '\'']) => v[1..].chars().next(),
                     _ => Some('•'),
                 };
             }
@@ -269,6 +278,7 @@ pub fn apply(l: &mut Look, s: &mut Sides, props: &[(String, String)], vars: &Var
             }
             "width" if !v.ends_with('%') => s.size[0] = length(v, l.size, root),
             "height" if !v.ends_with('%') => s.size[1] = length(v, l.size, root),
+            "max-width" => s.fit = v == "100%",
             "position" => s.relative = v == "relative",
             "margin" => s.margin = four(v, l.size, root).unwrap_or_default(),
             "padding" => s.padding = four(v, l.size, root).unwrap_or_default(),
@@ -356,6 +366,7 @@ const BLOCKS: &[&str] = &[
     "html",
     "blockquote",
     "hr",
+    "table",
 ];
 
 /// How elements look without any style, the same as in browsers.
@@ -364,6 +375,10 @@ pub fn defaults(l: &mut Look, s: &mut Sides, name: &str) {
         "b" | "strong" => l.bold = true,
         "i" | "em" | "var" => l.italic = true,
         "u" => l.underline = true,
+        "del" | "s" | "strike" => l.strike = true,
+        "ol" => l.marker = Some('1'),
+        "ul" if l.marker == Some('1') => l.marker = Some('•'),
+        "th" => (l.bold, l.align) = (true, Align(0.5)),
         "code" | "tt" | "kbd" => l.family = Family::Code,
         "pre" => (l.family, l.space) = (Family::Code, Space::Pre),
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -388,6 +403,7 @@ pub fn defaults(l: &mut Look, s: &mut Sides, name: &str) {
     (s.margin[0], s.margin[2]) = (around * l.size, around * l.size);
     match name {
         "ul" | "ol" => s.padding[3] = 40.0,
+        "td" | "th" => s.padding = [1.0; 4],
         "blockquote" => (s.margin[1], s.margin[3]) = (40.0, 40.0),
         "hr" => (s.border[0], s.solid[0], s.colors[0]) = (1.0, true, Some(l.color.fade(0.4))),
         _ => {}

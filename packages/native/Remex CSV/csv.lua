@@ -278,12 +278,15 @@ end, { is_enabled = function() return pending ~= nil end })
 -- Runs `f(t, pause)`, which reads the whole table and returns a function that
 -- changes the text. That happens at once at the end, or not at all.
 local function change(view, label, f)
-  if view:is_read_only() then return say("this file cannot be changed") end
+  local function is_fixed()
+    if view:is_read_only() then return true, say("this file cannot be changed") end
+  end
+  if is_fixed() then return end
   local t = read(view)
   if not t then return end
   jobs.run(view, "command", label, function(pause)
     local apply = f(t, pause)
-    if not apply then return end
+    if not apply or is_fixed() then return end
     pending = apply
     view:run_command("csv_apply")
     pending = nil

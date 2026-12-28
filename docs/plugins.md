@@ -115,6 +115,11 @@ The methods of views and windows have the names of the API of Sublime Text:
 | `remex.run_command`, `status_message`, `get_clipboard`, `set_clipboard`, `open_url`, `find_resources`, `load_resource`, `encode_value`, `decode_value`, … | as in `sublime` |
 | `require "Shout.util"` | loads `Packages/Shout/util.lua` |
 
+In JSON, and wherever the editor gets a table, an empty one is an object. Use
+`remex.list()` for an empty list, and `remex.null` for `null` inside of a table.
+Empty lists that come from the editor or from JSON stay lists, while `null` in
+objects is left out.
+
 ### Programs that keep running
 
 ```lua

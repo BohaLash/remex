@@ -21,6 +21,10 @@ use std::time::{Duration, Instant};
 /// A plugin that blocks the editor longer than this is stopped.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// The name of the metatable that lists have, as an empty one looks like any
+/// other table.
+const LIST: &str = "remex.list";
+
 /// Settings with the key of this name switch plugins off.
 const IGNORED: &str = "ignored_packages";
 
@@ -170,6 +174,10 @@ impl Host {
             let outside = outside.into_iter().map(Into::into).collect();
             host(&me)?.with(|app| process::find(app, name, outside, id))
         })?;
+        let list = lua.create_table()?;
+        lua.set_named_registry_value(LIST, &list)?;
+        own.set("list", list)?;
+        own.set("null", LuaValue::NULL)?;
         own.set("find_module", find)?;
         own.set("find_program", program)?;
         own.set("spawn", spawn)?;
@@ -379,6 +387,9 @@ fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<LuaValue> {
             for (i, x) in a.iter().enumerate() {
                 t.raw_set(i + 1, to_lua(lua, x)?)?;
             }
+            if a.is_empty() {
+                t.set_metatable(Some(lua.named_registry_value(LIST)?))?;
+            }
             LuaValue::Table(t)
         }
         Value::Object(m) => {
@@ -397,6 +408,7 @@ fn from_lua(v: &LuaValue, depth: usize) -> mlua::Result<Value> {
     }
     Ok(match v {
         LuaValue::Nil => Value::Null,
+        LuaValue::LightUserData(p) if p.0.is_null() => Value::Null,
         LuaValue::Boolean(b) => Value::Bool(*b),
         LuaValue::Integer(i) => Value::Int(*i),
         LuaValue::Number(f) => Value::Float(*f),
@@ -407,6 +419,9 @@ fn from_lua(v: &LuaValue, depth: usize) -> mlua::Result<Value> {
             if n > 0 {
                 let items = (1..=n).map(|i| from_lua(&t.raw_get(i)?, depth + 1));
                 return Ok(Value::Array(items.collect::<mlua::Result<_>>()?));
+            }
+            if t.metatable().is_some_and(|m| m.raw_get("is_list").unwrap_or(false)) {
+                return Ok(Value::Array(vec![]));
             }
             let mut m = Map::new();
             for pair in t.pairs::<LuaValue, LuaValue>() {

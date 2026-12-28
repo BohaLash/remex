@@ -4,6 +4,14 @@ local call, host = ...
 
 local remex = {}
 
+-- An empty table is an object for the editor and in JSON, unless it is one of
+-- these. Null is there for tables, which cannot contain nil.
+
+local List = host.list
+List.is_list = true
+function remex.list(t) return setmetatable(t or {}, List) end
+remex.null = host.null
+
 -- Regions
 
 local Region = {}
@@ -494,7 +502,7 @@ function _G.print(...)
   local out = table.pack(...)
   for i = 1, out.n do
     local x = out[i]
-    local plain = type(x) == "table" and not getmetatable(x)
+    local plain = type(x) == "table" and (getmetatable(x) or List) == List
     out[i] = plain and call("app.encode_value", x) or tostring(x)
   end
   call("app.log", table.concat(out, "\t"))

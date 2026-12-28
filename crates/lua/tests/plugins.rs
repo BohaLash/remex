@@ -68,6 +68,16 @@ fn positions_and_regions() {
     assert_eq!(eval("view:classify(9)"), "528");
     assert_eq!(eval("x = {1, 2}"), "");
     assert_eq!(eval("x"), "[1,2]");
+    assert_eq!(eval("({ a = {}, b = remex.list() }).b"), "[]");
+    assert_eq!(
+        eval("remex.encode_value({ remex.list(), {}, remex.null, remex.list({ 1 }) })"),
+        "[[],{},null,[1]]"
+    );
+    assert_eq!(
+        eval("remex.encode_value(remex.decode_value('[[], {}, [[]], {\"a\": []}]'))"),
+        r#"[[],{},[[]],{"a":[]}]"#
+    );
+    assert_eq!(eval("#remex.decode_value('[]')"), "0");
     assert_eq!(eval("view == window:active_view()"), "true");
     assert!(eval("view:nothing()").contains("there is no such function"));
     assert!(eval("1 +").contains("console:1"));

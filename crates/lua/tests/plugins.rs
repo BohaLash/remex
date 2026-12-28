@@ -264,3 +264,19 @@ fn closing_a_tab_activates_the_next() {
     t.app.close_view(one);
     assert_eq!((t.app.console.len(), t.app.focused_view()), (1, Some(two)));
 }
+
+#[test]
+fn annotations() {
+    let mut t = with(
+        "lua-annotations",
+        r#"
+        remex.text_command("note", function(view)
+          local flags = remex.region_flags.hidden
+          view:add_regions("k", { remex.region(3) }, { flags = flags, annotations = { "a &lt;b&gt; <i>c</i>" } })
+        end)
+        "#,
+    );
+    let v = t.open("", "one|");
+    run(&mut t, "note", "null");
+    assert_eq!(t.app.view(v).regions["k"].annotations, ["a <b> c"]);
+}

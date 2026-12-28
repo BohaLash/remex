@@ -23,6 +23,7 @@ pub struct RegionSet {
     pub scope: String,
     pub icon: String,
     pub flags: u32,
+    /// Plain text at the end of the lines, one for each region.
     pub annotations: Vec<String>,
     /// How far the ends lay outside the text, if any did. Only plugins that
     /// ask for their regions see that.

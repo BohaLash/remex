@@ -74,7 +74,9 @@ The methods of views and windows have the names of the API of Sublime Text:
   HTML in the text. `place` is `"inline"`, `"below"` or `"block"`. They replace
   the earlier ones with this key; `view:erase_phantoms(key)` removes them.
 - `view:add_regions(key, regions, { scope, icon, flags, annotations })`, with
-  the numbers in `remex.region_flags`.
+  the numbers in `remex.region_flags`. `annotations` has a text for each region,
+  shown at the right end of its line. It is HTML without its tags, so escape `<`
+  and `&`.
 - `window:new_html_sheet(name, html, { group, transient, on_navigate, on_close })`
   opens a tab with [HTML](#html) and returns a sheet. `sheet:set_contents(html)`
   replaces what it shows and keeps its place, and `sheet:show(id, top)` scrolls to

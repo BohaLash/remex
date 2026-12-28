@@ -1061,12 +1061,11 @@ fn annotations(p: &mut Painter, app: &App, v: ViewId, s: &ColorScheme, rows: &[R
             else {
                 continue;
             };
-            let note = remex_editor::complete::strip_tags(note);
-            let w = p.text_width(font, &note) + 14.0;
+            let w = p.text_width(font, note) + 14.0;
             let left = (text.right() - w - 8.0).max(text.x + row.end_x + 12.0);
             let r = Rect::new(left, row.y + 1.0, w, h - 2.0);
             p.rounded(r, color.with_alpha(0.18), 3.0);
-            p.label(font, &note, r.inset([7.0, 0.0, 0.0, 0.0]), color);
+            p.label(font, note, r.inset([7.0, 0.0, 0.0, 0.0]), color);
         }
     }
 }

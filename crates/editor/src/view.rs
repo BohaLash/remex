@@ -9,7 +9,7 @@ use crate::page::Page;
 use crate::phantom::{Gaps, Phantom, Place};
 use crate::region::{Region, Selection};
 use remex_config::{Settings, Value};
-use remex_text::Rope;
+use remex_text::{Places, Rope};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -136,6 +136,9 @@ pub struct View {
     /// What is shown instead of the text.
     pub page: Option<Page>,
     folds: Vec<Range<usize>>,
+    /// Whole lines that are not shown, with their line breaks. A line belongs
+    /// to them if its start does. No fold begins in them.
+    hidden: Vec<Range<usize>>,
     columns: Option<Columns>,
     /// Sorted by where they begin.
     phantoms: Vec<Phantom>,
@@ -186,6 +189,7 @@ impl View {
             prose: false,
             page: None,
             folds: vec![],
+            hidden: vec![],
             columns: None,
             phantoms: vec![],
             gaps: Gaps::default(),
@@ -299,6 +303,17 @@ impl View {
     }
 
     fn count_all_rows(&mut self, rope: &Rope) {
+        self.count_shown_rows(rope);
+        if !self.hidden.is_empty() {
+            let places = Places::new(rope);
+            let line = |at: usize| places.line(at);
+            // The last line may have no line break.
+            let end = |at: usize| line(at) + usize::from(at == rope.len() && rope.line_start(at) < at);
+            self.rows = self.rows.without(self.hidden.iter().map(|h| line(h.start)..end(h.end)));
+        }
+    }
+
+    fn count_shown_rows(&mut self, rope: &Rope) {
         let lines = rope.line_count();
         if rope.len() > MAX_WRAPPED {
             // Giant lines are found when they come into view.
@@ -359,7 +374,7 @@ impl View {
     /// Rows of a buffer line in the current layout.
     fn count_rows(&self, rope: &Rope, line: usize) -> usize {
         let range = rope.line_range(line);
-        if self.fold_before(range.start).is_some() {
+        if self.fold_before(range.start).is_some() || self.hidden_at(range.start).is_some() {
             return 0;
         }
         let folded = self.folds.iter().any(|f| f.start <= range.end && f.end >= range.start);
@@ -380,10 +395,105 @@ impl View {
 
     /// The line on whose row a line is shown; differs for folded lines.
     pub fn display_line(&self, rope: &Rope, mut line: usize) -> usize {
-        while let Some(f) = self.fold_before(rope.line_to_byte(line)) {
-            line = rope.byte_to_line(f.start);
+        loop {
+            let start = rope.line_to_byte(line);
+            line = rope.byte_to_line(match (self.fold_before(start), self.hidden_at(start)) {
+                (Some(f), _) => f.start,
+                (_, Some(h)) => h.start.checked_sub(1).unwrap_or(h.end),
+                _ => return line,
+            });
         }
-        line
+    }
+
+    /// The hidden lines that the line starting here is one of.
+    fn hidden_at(&self, line_start: usize) -> Option<&Range<usize>> {
+        self.hidden[..self.hidden.partition_point(|h| h.start <= line_start)]
+            .last()
+            .filter(|h| line_start < h.end)
+    }
+
+    /// Does a line begin right below hidden ones?
+    pub fn is_below_hidden(&self, line_start: usize) -> bool {
+        self.hidden.binary_search_by_key(&line_start, |h| h.end).is_ok()
+    }
+
+    pub fn hidden_lines(&self) -> &[Range<usize>] {
+        &self.hidden
+    }
+
+    /// Shows all lines but those that the ranges touch. One always stays.
+    pub fn hide_lines(&mut self, rope: &Rope, ranges: impl IntoIterator<Item = Range<usize>>) {
+        let next = |at: usize| (rope.line_end(at) + 1).min(rope.len());
+        let whole = |r: Range<usize>| {
+            let start = rope.line_start(r.start);
+            // A range that ends behind a line break does not touch the next line.
+            start..if r.end > start && rope.line_start(r.end) == r.end { r.end } else { next(r.end) }
+        };
+        let mut lines: Vec<_> = ranges.into_iter().map(whole).filter(|r| !r.is_empty()).collect();
+        lines.sort_unstable_by_key(|r| r.start);
+        lines.dedup_by(|b, a| {
+            let joined = b.start <= a.end;
+            a.end = if joined { a.end.max(b.end) } else { a.end };
+            joined
+        });
+        let all = |r: &Range<usize>| *r == (0..rope.len()) && rope.line_start(r.end) < r.end;
+        if lines.first().is_some_and(all) {
+            lines[0].start = next(0);
+            lines.retain(|r| !r.is_empty());
+        }
+        self.set_hidden(rope, lines);
+    }
+
+    fn set_hidden(&mut self, rope: &Rope, lines: Vec<Range<usize>>) {
+        if self.hidden == lines {
+            return;
+        }
+        let top = self.top_position(rope);
+        self.hidden = lines;
+        let mut folds = std::mem::take(&mut self.folds);
+        folds.retain(|f| self.hidden_at(rope.line_start(f.start)).is_none());
+        self.folds = folds;
+        self.forget_layouts();
+        self.rebuild_rows(rope);
+        self.restore_top(rope, top);
+        self.clamp_scroll();
+    }
+
+    /// The nearest position that is not in a hidden line.
+    pub fn skip_hidden(&self, rope: &Rope, at: usize, forward: bool) -> usize {
+        let Some(h) = self.hidden_at(rope.line_start(at)) else { return at };
+        let after = (rope.line_start(h.end) == h.end).then_some(h.end);
+        let before = h.start.checked_sub(1);
+        if forward { after.or(before) } else { before.or(after) }.unwrap_or(at)
+    }
+
+    /// The parts of a range that are not in hidden lines.
+    pub fn shown_parts(&self, r: Range<usize>) -> Vec<Range<usize>> {
+        let mut parts = Vec::new();
+        let mut from = r.start;
+        for h in &self.hidden[self.hidden.partition_point(|h| h.end <= r.start)..] {
+            if h.start >= r.end {
+                break;
+            }
+            if h.start > from {
+                parts.push(from..h.start);
+            }
+            from = h.end;
+        }
+        if from < r.end || parts.is_empty() && from == r.start {
+            parts.push(from..r.end);
+        }
+        parts
+    }
+
+    /// Would replacing a range change hidden lines, or join one with another
+    /// line?
+    pub fn changes_hidden(&self, rope: &Rope, r: &Range<usize>, text: &[u8]) -> bool {
+        let Some(h) = self.hidden.get(self.hidden.partition_point(|h| h.end <= r.start)) else {
+            return false;
+        };
+        let whole = text.ends_with(b"\n") || text.is_empty() && rope.line_start(r.start) == r.start;
+        r.end > h.start || r.end == h.start && !whole
     }
 
     pub fn columns(&self) -> Option<&Columns> {
@@ -541,7 +651,7 @@ impl View {
         }
         let row = self.row_at(y) as usize;
         if row >= self.rows.rows() {
-            return rope.len();
+            return self.skip_hidden(rope, rope.len(), false);
         }
         self.hit_row(rope, row, x + self.scroll.0, false)
     }
@@ -681,16 +791,28 @@ impl View {
             .map(|f| batch.map(f.start, true)..batch.map(f.end, false))
             .filter(|f| f.end > f.start)
             .collect();
+        let map = |r: &mut Range<usize>| {
+            *r = batch.map(r.start, true)..batch.map(r.end, false);
+            r.start < r.end
+        };
         if let Some(c) = &mut self.columns {
-            c.plain.retain_mut(|(r, _)| {
-                *r = batch.map(r.start, true)..batch.map(r.end, false);
-                r.start < r.end
-            });
+            c.plain.retain_mut(|p| map(&mut p.0));
         }
-        if folded || self.phantoms.iter().any(|p| p.place == Place::Inline) {
+        let hides = !self.hidden.is_empty();
+        self.hidden.retain_mut(map);
+        for e in batch.edits.iter().filter(|_| hides) {
+            // A line that lost its line break is as visible as what follows.
+            let i = self.hidden.partition_point(|h| h.end < e.new_start);
+            for h in self.hidden[i..].iter_mut().take_while(|h| h.end <= e.new_end && h.end < rope.len()) {
+                h.end = rope.line_start(h.end).max(h.start);
+            }
+        }
+        self.hidden.retain(|h| !h.is_empty());
+        if folded || hides || self.phantoms.iter().any(|p| p.place == Place::Inline) {
             self.look += 1;
         }
-        if folded || self.rows.lines() == 0 {
+        let many = batch.edits.len() > 1000 || batch.edits.iter().any(|e| e.added > 10_000);
+        if folded || self.rows.lines() == 0 || hides && many {
             self.rebuild_rows(rope);
         } else {
             for (line, removed, added) in batch.lines() {
@@ -702,6 +824,9 @@ impl View {
                 self.rows.splice(line, removed + 1, &counts);
             }
             self.arrange(rope);
+        }
+        if self.rows.rows() == 0 {
+            self.set_hidden(rope, vec![]);
         }
         if let Some((line, offset)) = top {
             let y = self.row_top(self.rows.row_of(line)) + offset;
@@ -856,6 +981,9 @@ impl View {
 
     fn is_hidden(&self, at: usize) -> bool {
         self.folds.iter().any(|f| f.start < at && at < f.end)
+            || self.hidden[..self.hidden.partition_point(|h| h.start <= at)]
+                .last()
+                .is_some_and(|h| at < h.end)
     }
 
     /// The row that the old lines of a change go below.
@@ -916,7 +1044,9 @@ impl View {
 
     pub fn fold(&mut self, rope: &Rope, ranges: impl IntoIterator<Item = Range<usize>>) -> bool {
         let before = self.folds.clone();
-        self.folds.extend(ranges.into_iter().filter(|r| r.end > r.start));
+        let shown = |r: &Range<usize>| self.hidden_at(rope.line_start(r.start)).is_none();
+        let new: Vec<_> = ranges.into_iter().filter(|r| r.end > r.start && shown(r)).collect();
+        self.folds.extend(new);
         self.folds.sort_by_key(|f| (f.start, std::cmp::Reverse(f.end)));
         let mut merged: Vec<Range<usize>> = Vec::new();
         for f in self.folds.drain(..) {
@@ -951,8 +1081,25 @@ impl View {
         true
     }
 
-    /// Opens folds that a cursor is strictly inside of.
+    /// Opens folds that a cursor is strictly inside of, and shows its line.
     pub fn reveal_selection(&mut self, rope: &Rope) {
+        let starts = self.selection.iter().filter(|_| !self.hidden.is_empty()).map(|r| rope.line_start(r.b));
+        let mut starts: Vec<usize> = starts.filter(|l| self.hidden_at(*l).is_some()).collect();
+        starts.dedup();
+        if !starts.is_empty() {
+            let mut shown = starts.into_iter().map(|l| l..(rope.line_end(l) + 1).min(rope.len())).peekable();
+            let mut hidden = Vec::new();
+            for h in &self.hidden {
+                let mut from = h.start;
+                while let Some(l) = shown.next_if(|l| l.start < h.end) {
+                    hidden.push(from..l.start);
+                    from = l.end;
+                }
+                hidden.push(from..h.end);
+            }
+            hidden.retain(|h| !h.is_empty());
+            self.set_hidden(rope, hidden);
+        }
         if self.folds.is_empty() {
             return;
         }

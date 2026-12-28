@@ -88,6 +88,11 @@ The methods of views and windows have the names of the API of Sublime Text:
   that begin in such a region start at that column. A later call only needs what
   has changed, and one without arguments ends it. Wrapped lines and those over
   16 KB have no columns.
+- `view:hide_lines(regions)` hides the lines that the regions touch, and shows all
+  others; `{}` shows all. One line always stays. Cursors, search and copying skip
+  what is hidden, and commands do not change it. Plugins can, and so does undo. If
+  a cursor is set into a hidden line, it is shown. `view:hidden_lines()` returns the
+  regions.
 - `view:add_regions(key, regions, { scope, icon, flags, annotations })`, with
   the numbers in `remex.region_flags`.
 - `window:show_quick_panel(items, on_select, { selected, placeholder,

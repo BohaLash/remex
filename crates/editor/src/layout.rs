@@ -458,6 +458,25 @@ impl RowIndex {
         index
     }
 
+    /// The same without the rows of some lines, which are in order.
+    pub fn without(&self, lines: impl IntoIterator<Item = Range<usize>>) -> RowIndex {
+        let mut lines = lines.into_iter().peekable();
+        let (mut at, mut out) = (0, Vec::new());
+        for &(mut n, rows) in self.blocks.iter().flat_map(|b| &b.runs) {
+            while n > 0 {
+                while lines.next_if(|l| l.end <= at).is_some() {}
+                let (to, rows) = match lines.peek() {
+                    Some(l) if l.start <= at => (l.end, 0),
+                    l => (l.map_or(usize::MAX, |l| l.start), rows),
+                };
+                let same = n.min(to - at);
+                out.push((same, rows));
+                (at, n) = (at + same, n - same);
+            }
+        }
+        RowIndex::new(out)
+    }
+
     pub fn lines(&self) -> usize {
         self.blocks.iter().map(|b| b.lines).sum()
     }

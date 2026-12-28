@@ -37,8 +37,9 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
             view.show(&b.rope, view.selection.first().b, true);
         }
         "select_all" => {
-            let len = app.buffer(v).rope.len();
-            app.select(v, vec![Region::new(0, len)]);
+            let (view, b) = app.both(v);
+            let end = view.skip_hidden(&b.rope, b.rope.len(), false);
+            app.select(v, vec![Region::new(0, end)]);
         }
         "single_selection" => {
             let first = app.view(v).selection.first();
@@ -424,8 +425,10 @@ fn delete(app: &mut App, v: ViewId, reach: impl Fn(&Rope, usize, &Options) -> Ra
 
 /// Moves all cursors with `f`, keeping the anchor when extending.
 fn each_cursor(app: &mut App, v: ViewId, extend: bool, f: impl Fn(&Region) -> Region) {
-    let s = app.view(v).selection.map(|r| {
+    let (view, b) = app.both(v);
+    let s = view.selection.map(|r| {
         let to = f(r);
+        let to = Region { b: view.skip_hidden(&b.rope, to.b, to.b > r.b), ..to };
         Region { a: if extend { r.a } else { to.b }, ..to }
     });
     app.set_selection(v, s);
@@ -511,6 +514,7 @@ fn vertical(app: &mut App, v: ViewId, rows: i64, extend: bool) {
         } else {
             view.hit_row(&rope, to as usize, x, false)
         };
+        let at = view.skip_hidden(&rope, at, rows < 0);
         Region { a: if extend { r.a } else { at }, b: at, x: Some(x) }
     });
     app.set_selection(v, s);
@@ -560,7 +564,8 @@ fn split_into_lines(app: &mut App, v: ViewId) {
     let s = app.view(v).selection.clone();
     let mut out = Vec::new();
     if s.iter().any(|r| rope.line_end(r.begin()) < r.end()) {
-        for r in s.iter() {
+        let view = app.view(v);
+        for r in s.iter().flat_map(|r| view.shown_parts(r.range())).map(|r| Region::new(r.start, r.end)) {
             let mut at = r.begin();
             while rope.line_end(at) < r.end() {
                 out.push(Region::new(at, rope.line_end(at)));
@@ -611,9 +616,9 @@ fn select_lines(app: &mut App, v: ViewId, forward: bool) {
 }
 
 pub fn selected_text(app: &App, v: ViewId, separator: &str) -> String {
-    let rope = &app.buffer(v).rope;
-    let parts = app.view(v).selection.iter().filter(|r| !r.is_empty()).map(|r| rope.text(r.range()));
-    parts.collect::<Vec<_>>().join(separator)
+    let (rope, view) = (&app.buffer(v).rope, app.view(v));
+    let text = |r: &Region| view.shown_parts(r.range()).into_iter().map(|p| rope.text(p)).collect::<String>();
+    view.selection.iter().filter(|r| !r.is_empty()).map(text).collect::<Vec<_>>().join(separator)
 }
 
 /// More than this is not given to other applications.

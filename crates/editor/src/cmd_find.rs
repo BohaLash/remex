@@ -185,7 +185,12 @@ fn under_expand(app: &mut App, v: ViewId, skip: bool) {
 }
 
 /// The range searches are limited to, if "in selection" is on.
+/// Where to search: never in hidden lines.
 fn scope_ranges(app: &App, v: ViewId) -> Vec<Range<usize>> {
+    whole_scope(app, v).into_iter().flat_map(|r| app.view(v).shown_parts(r)).collect()
+}
+
+fn whole_scope(app: &App, v: ViewId) -> Vec<Range<usize>> {
     let view = app.view(v);
     if app.find.in_selection {
         if let Some(s) = view.regions.get("find_scope") {
@@ -328,7 +333,8 @@ pub fn visible_matches(app: &App, w: WindowId, v: ViewId) -> Vec<Range<usize>> {
     let visible = app.view(v).visible_range(&b.rope);
     // Matches may begin above the first visible line.
     let start = b.rope.line_start(visible.start.saturating_sub(1000));
-    f.all(&b.rope, start..visible.end.min(start + (4 << 20)), 5000)
+    let parts = app.view(v).shown_parts(start..visible.end);
+    parts.into_iter().flat_map(|p| f.all(&b.rope, p.start..p.end.min(p.start + (4 << 20)), 5000)).collect()
 }
 
 /// Follows typing in the inputs of the find panels.

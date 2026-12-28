@@ -1127,17 +1127,21 @@ fn closed_tabs_are_forgotten() {
 }
 
 #[test]
-fn columns_of_a_table() {
+fn hidden_lines_and_columns() {
     use remex_editor::layout::Columns;
     let mut s = Screen::new("ui-table");
     let v = s.t.open("CSV", "|id,name\n1,zzx\n2,y\n3,zzw\n");
     s.t.app.buffer_mut(v).name = "tab".into();
+    s.t.app.view_mut(v).settings.set("spell_check", Value::Bool(true));
     let table = Columns { separator: b',', widths: vec![4.0; 2], ..Columns::default() };
     s.t.app.view_mut(v).set_columns(Some(table));
-    // The name is below the name.
+    let rope = s.t.app.rope(v);
+    s.t.app.view_mut(v).hide_lines(&rope, [8..14, 14..18]);
+    // The name is below the name, and what is hidden takes no space.
     let (name, w) = (s.find("name"), s.find("zzw"));
-    assert_eq!((w.0, w.1), (name.0, name.1 + 60.0));
-    // A click on a cell.
+    assert_eq!((w.0, w.1), (name.0, name.1 + 20.0));
+    assert!(!s.sees("zzx") && !s.sees("y"));
+    // A click below the text and one on a cell.
     s.click(w, 1, 0);
     assert_eq!(s.t.app.view(v).selection.first().b, 20);
 }

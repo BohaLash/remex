@@ -238,6 +238,11 @@ fn several_changes_and_tables() {
         end)
         remex.text_command("wider", function(view) view:set_columns { widths = { 9 } } end)
         remex.text_command("no_table", function(view) view:set_columns() end)
+        remex.text_command("hide", function(view)
+          view:hide_lines { remex.region(3), remex.region(5, 8) }
+          for _, r in ipairs(view:hidden_lines()) do print(r) end
+        end)
+        remex.text_command("show", function(view) view:hide_lines {} end)
         "#,
     );
     let v = t.open("", "żó\nab\ncd\nef|");
@@ -258,4 +263,10 @@ fn several_changes_and_tables() {
     assert_eq!(t.app.view(v).columns(), Some(&wider));
     run(&mut t, "no_table", "null");
     assert!(t.app.view(v).columns().is_none());
+    t.app.console.clear();
+    run(&mut t, "hide", "null");
+    assert_eq!(t.app.console, ["(3, 9)"]);
+    assert_eq!(t.app.view(v).row_count(), 2);
+    run(&mut t, "show", "null");
+    assert_eq!(t.app.view(v).row_count(), 4);
 }

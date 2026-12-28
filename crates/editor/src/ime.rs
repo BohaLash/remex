@@ -22,7 +22,9 @@ impl App {
         };
         let changes: Vec<_> = old.iter().map(|r| (r.clone(), text.as_bytes().to_vec())).collect();
         self.buffer_mut(v).begin("compose", &Value::Null, &selection);
-        self.edit(v, &changes);
+        if self.edit(v, &changes).is_empty() {
+            return self.buffer_mut(v).end(&selection);
+        }
         let (mut shift, mut marked, mut carets) = (0isize, vec![], vec![]);
         for r in &old {
             let start = (r.start as isize + shift) as usize;

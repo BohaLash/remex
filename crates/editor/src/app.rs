@@ -544,8 +544,19 @@ impl App {
     // Text
 
     /// Replaces ranges, given in ascending order, in the buffer of a view.
-    /// All views of the buffer follow.
+    /// All views of the buffer follow. Nothing happens if that would change
+    /// lines that the view hides.
     pub fn edit(&mut self, view: ViewId, changes: &[(Range<usize>, Vec<u8>)]) -> Batch {
+        let (v, b) = self.both(view);
+        if changes.iter().any(|(r, text)| v.changes_hidden(&b.rope, r, text)) {
+            self.status(None, "Some of this is in hidden lines, so nothing was changed");
+            return Batch::default();
+        }
+        self.edit_all(view, changes)
+    }
+
+    /// The same, also in hidden lines.
+    pub fn edit_all(&mut self, view: ViewId, changes: &[(Range<usize>, Vec<u8>)]) -> Batch {
         let b = self.buffer_mut(view);
         if b.read_only || changes.is_empty() {
             return Batch::default();
@@ -671,7 +682,7 @@ impl App {
     pub fn set_text(&mut self, view: ViewId, text: &str) {
         let b = self.buffer_mut(view);
         let (len, read_only) = (b.rope.len(), std::mem::take(&mut b.read_only));
-        self.edit(view, &[(0..len, text.as_bytes().to_vec())]);
+        self.edit_all(view, &[(0..len, text.as_bytes().to_vec())]);
         self.buffer_mut(view).read_only = read_only;
         self.set_selection(view, Selection::single(Region::caret(text.len())));
     }

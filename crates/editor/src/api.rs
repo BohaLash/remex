@@ -821,7 +821,7 @@ fn separators(app: &App, v: ViewId, given: &str) -> String {
 fn change(app: &mut App, v: ViewId, changes: Vec<(Range<usize>, Vec<u8>)>) {
     let f = |app: &mut App| {
         let before = app.view(v).selection.clone();
-        let batch = app.edit(v, &changes);
+        let batch = app.edit_all(v, &changes);
         if !batch.is_empty() {
             app.set_selection(v, before.map(|r| batch.map_replaced(r)));
         }
@@ -1426,6 +1426,13 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let words = crate::complete::words(app, v, a.str(0)?, at);
             strings(words.iter().map(|c| c.trigger.as_str()))
         }
+        "hide_lines" => {
+            let lines = regions(&places, a.get(0))?;
+            app.view_mut(v).hide_lines(&rope, lines.iter().map(Region::range));
+            app.redraw = true;
+            Value::Null
+        }
+        "hidden_lines" => list(app.view(v).hidden_lines(), |r| both(r.clone())),
         // What the options leave out stays as it is.
         "set_columns" => {
             let o = a.get(0);

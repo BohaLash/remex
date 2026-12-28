@@ -30,6 +30,15 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
+# These run seldom or only hand things over, so they rather are small. Lua itself
+# stays fast.
+[profile.release.package.remex-store]
+opt-level = "s"
+[profile.release.package.remex-lua]
+opt-level = "s"
+[profile.release.package.mlua]
+opt-level = "s"
+
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

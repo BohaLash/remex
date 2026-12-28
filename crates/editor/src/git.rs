@@ -112,8 +112,15 @@ fn read(seen: &Seen) -> Option<Vec<u8>> {
         // Nothing that a repository brings along may run.
         .args(["-c", "core.fsmonitor=false", "cat-file", "blob", &object])
         .current_dir(seen.file.parent()?)
+        // Git sets these if it starts the editor for a message.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // Missing objects would come from a server, with a program that the
+        // repository names. Older versions only know the second one.
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

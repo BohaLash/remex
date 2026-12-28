@@ -102,6 +102,33 @@ fn git(folder: &std::path::Path, args: &[&str]) {
     assert!(command.unwrap().status.success(), "{args:?}");
 }
 
+/// Missing objects would come from a server, with a program that the
+/// repository names.
+#[test]
+fn opening_a_file_does_not_ask_a_server() {
+    let mut t = Test::new("diff-lazy");
+    let path = t.file("work/a.txt", "a\n");
+    let root = path.parent().unwrap().to_owned();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "."]);
+    let marker = t.home.join("marker");
+    for (key, value) in [
+        ("core.repositoryFormatVersion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.url", "ssh://localhost/x"),
+        ("remote.origin.promisor", "true"),
+        ("protocol.ssh.allow", "always"),
+        ("core.sshCommand", &format!("touch '{}'; false", marker.display())),
+    ] {
+        git(&root, &["config", key, value]);
+    }
+    std::fs::remove_dir_all(root.join(".git/objects")).unwrap();
+    std::fs::create_dir(root.join(".git/objects")).unwrap();
+    let v = t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    assert!(t.until(|app| app.buffer(v).git.dir().is_some()), "Git was asked");
+    assert!(!marker.exists());
+}
+
 #[test]
 fn changes_since_git_got_a_file() {
     let mut t = Test::new("diff-git");

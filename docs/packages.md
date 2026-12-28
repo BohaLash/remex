@@ -10,7 +10,7 @@ Everything is in **Tools › Packages**, and in the command palette under
 
 | Command | |
 |---|---|
-| **Install** | Shows the [list](#the-list) of packages |
+| **Install** | Shows the packages of the [list](#the-list), or of [several](#other-lists) |
 | **Install from Link** | Takes a link to a Git repository |
 | **Install from Folder or Zip File** | Copies a package from the disk |
 | **Update** | Looks for newer versions and lets you choose |
@@ -49,6 +49,43 @@ Packages for Sublime Text with plugins in Python are not installed here, as they
 often need libraries, too. Use Package Control for them, see
 [Sublime Text packages](sublime.md#legacy-plugins). Those without plugins, such as
 color schemes, work.
+
+### Other lists
+
+The setting `package_lists` has the addresses of the lists that **Install** and
+**Update** use. Add one of your company or a community, or take that of Remex out:
+
+```json
+"package_lists": [
+	"https://github.com/BohaLash/remex/releases/download/packages/",
+	"https://example.org/tools/"
+]
+```
+
+Packages from other lists are only installed after a question. Each package gets
+its updates from the list that it came from, also if another one has a package
+with the same name. If its list is taken out of the setting, it stays as it is.
+
+A list is a folder on any server that everyone can read over `https`. It has the
+archives, and a file `index.json`:
+
+```json
+{
+	"packages": [
+		{
+			"name": "Shout",
+			"version": "1.0.0",
+			"description": "Makes the selected text loud",
+			"file": "Shout-1.0.0.zip",
+			"sha256": "…"
+		}
+	]
+}
+```
+
+`name` has to be that in the `remex.json` of the archive. An update is whatever
+has another checksum than the installed archive. A copy of the repository of Remex
+on GitHub makes [its own list](#how-it-gets-to-the-editor) in the same way.
 
 ## Make a package
 
@@ -114,6 +151,6 @@ guarantee.
 makes their archives and an index with checksums. It never runs their code. The
 workflow [`packages.yml`](../.github/workflows/packages.yml) does this for every
 pull request. On `main` it also puts the files into the release
-[`packages`](https://github.com/BohaLash/remex/releases/tag/packages), the only
-place where the editor looks for the list. So a package can still be installed if
+[`packages`](https://github.com/BohaLash/remex/releases/tag/packages), where the
+editor looks for the list and the archives. So a package can still be installed if
 its repository is gone.

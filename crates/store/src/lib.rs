@@ -1,5 +1,5 @@
-//! Installs packages: from the list that comes with the source code of the
-//! editor, from Git repositories, and from the disk. Each becomes an archive in
+//! Installs packages: from lists, of which one comes with the source code of
+//! the editor, from Git repositories, and from the disk. Each becomes an archive in
 //! the folder `Native Packages`, which knows itself where it came from.
 //!
 //! Nothing here uses the network before the user asks for it.
@@ -20,9 +20,13 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Where `.github/workflows/packages.yml` puts the list and its archives.
+/// Where `.github/workflows/packages.yml` puts the list and its archives. Only
+/// packages from here were reviewed, so others need the consent of the user.
 pub const LIST: &str = "https://github.com/BohaLash/remex/releases/download/packages/";
 pub const INDEX: &str = "index.json";
+
+/// The addresses of all lists.
+const SETTING: &str = "package_lists";
 
 /// Downloads something, or tells why not.
 pub type Get = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
@@ -59,9 +63,35 @@ pub fn download(address: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// A package in the list.
+/// The address of a list without what is the same for all.
+pub(crate) fn plain(list: &str) -> &str {
+    list.trim_start_matches("https://").trim_end_matches('/')
+}
+
+/// The lists that the user wants, and which of them cannot be used.
+fn wanted_lists(app: &App) -> (Vec<String>, Vec<String>) {
+    let (mut lists, mut problems) = (vec![], vec![]);
+    for text in app.prefs.global().strings(SETTING) {
+        let address = text.trim();
+        let address = address.strip_suffix(INDEX).unwrap_or(address).trim_end_matches('/');
+        let bad = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '@' | '?' | '#');
+        if plain(address).is_empty() || !address.starts_with("https://") || address.contains(bad) {
+            problems.push(format!("“{text}” in the setting {SETTING} is not a plain address with https://."));
+            continue;
+        }
+        let list = format!("{address}/");
+        if !lists.contains(&list) {
+            lists.push(list);
+        }
+    }
+    (lists, problems)
+}
+
+/// A package in a list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
+    /// The address of the list.
+    pub list: String,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -73,15 +103,32 @@ pub struct Entry {
     pub repo: Option<String>,
 }
 
-fn read_list(get: &Get) -> Result<Vec<Entry>, String> {
-    let problem = |e: String| format!("The list of packages cannot be read. {e}");
-    let bytes = get(&format!("{LIST}{INDEX}")).map_err(problem)?;
-    let list = json::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| problem(e.to_string()))?;
-    let list =
-        list.get("packages").and_then(Value::as_array).ok_or_else(|| problem("It is empty.".into()))?;
+/// Reads several lists at once, and tells which of them cannot be read.
+fn read_lists(get: &Get, lists: &[String]) -> (Vec<Entry>, Vec<String>) {
+    let results: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = lists.iter().map(|l| s.spawn(|| read_list(get, l))).collect();
+        threads.into_iter().filter_map(|t| t.join().ok()).collect()
+    });
+    let (mut entries, mut problems) = (vec![], vec![]);
+    for r in results {
+        match r {
+            Ok(e) => entries.extend(e),
+            Err(e) => problems.push(e),
+        }
+    }
+    (entries, problems)
+}
+
+fn read_list(get: &Get, list: &str) -> Result<Vec<Entry>, String> {
+    let problem = |e: String| format!("The list of packages {} cannot be read. {e}", plain(list));
+    let bytes = get(&format!("{list}{INDEX}")).map_err(problem)?;
+    let all = json::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| problem(e.to_string()))?;
+    let all = all.get("packages").and_then(Value::as_array);
+    let all = all.ok_or_else(|| problem("It has no “packages”.".into()))?;
     let entry = |v: &Value| {
         let text = |k: &str| v.str(k).map(str::to_owned);
         Some(Entry {
+            list: list.to_owned(),
             name: text("name")?,
             version: text("version")?,
             description: text("description").unwrap_or_default(),
@@ -91,12 +138,12 @@ fn read_list(get: &Get) -> Result<Vec<Entry>, String> {
             repo: text("repo"),
         })
     };
-    Ok(list.iter().filter_map(entry).collect())
+    Ok(all.iter().filter_map(entry).collect())
 }
 
 fn get_listed(get: &Get, e: &Entry) -> Result<Origin, String> {
     package::check_version(&e.name, e.needs.as_deref())?;
-    let archive = get(&format!("{LIST}{}", e.file))?;
+    let archive = get(&format!("{}{}", e.list, e.file))?;
     if sha256::hex(&archive[..]).map_err(|e| e.to_string())? != e.sum {
         return Err(format!("The download of “{}” is damaged, or not what it should be.", title(&e.name)));
     }
@@ -104,7 +151,7 @@ fn get_listed(get: &Get, e: &Entry) -> Result<Origin, String> {
     if package.name != e.name {
         return Err(format!("“{}” has another name in the list.", package.name));
     }
-    Ok((package, Source::List { sum: e.sum.clone() }))
+    Ok((package, Source::List { list: e.list.clone(), sum: e.sum.clone() }))
 }
 
 fn read_refs(get: &Get, repo: &str) -> Result<Refs, String> {
@@ -176,6 +223,14 @@ impl Update {
     }
 }
 
+/// The address of the list that a package came from.
+fn list_of(p: &Installed) -> Option<&str> {
+    match &p.source {
+        Some(Source::List { list, .. }) => Some(list),
+        _ => None,
+    }
+}
+
 fn arrow(old: &str, new: &str) -> String {
     let named = |v: &str| if v.is_empty() { "?".to_owned() } else { v.to_owned() };
     if old == new { format!("{} changed", named(old)) } else { format!("{} → {}", named(old), named(new)) }
@@ -183,13 +238,15 @@ fn arrow(old: &str, new: &str) -> String {
 
 /// Finds newer versions, and what went wrong.
 fn find_updates(get: &Get, all: Vec<Installed>) -> (Vec<Update>, Vec<String>) {
-    let listed = all.iter().any(|p| matches!(p.source, Some(Source::List { .. })));
-    let list = if listed { read_list(get) } else { Ok(vec![]) };
+    let mut lists: Vec<String> = all.iter().filter_map(|p| list_of(p).map(str::to_owned)).collect();
+    lists.sort();
+    lists.dedup();
+    let (entries, mut problems) = read_lists(get, &lists);
     let find = |old: Installed| -> Result<Option<Update>, String> {
         let (change, new) = match &old.source {
-            Some(Source::List { sum }) => {
-                let list = list.as_ref().map(Vec::as_slice).unwrap_or_default();
-                let new = list.iter().find(|e| e.name == old.name && e.sum != *sum);
+            // Another list may have a package with the same name.
+            Some(Source::List { list, sum }) => {
+                let new = entries.iter().find(|e| e.list == *list && e.name == old.name && e.sum != *sum);
                 let fits = |e: &&Entry| package::check_version(&e.name, e.needs.as_deref()).is_ok();
                 let Some(e) = new.filter(fits) else { return Ok(None) };
                 (arrow(&old.version, &e.version), Newer::Listed(e.clone()))
@@ -215,8 +272,7 @@ fn find_updates(get: &Get, all: Vec<Installed>) -> (Vec<Update>, Vec<String>) {
         let threads: Vec<_> = all.into_iter().map(|p| s.spawn(|| find(p))).collect();
         threads.into_iter().map(|t| t.join().unwrap_or(Ok(None))).collect()
     });
-    let (mut updates, mut problems) = (vec![], vec![]);
-    problems.extend(list.err());
+    let mut updates = vec![];
     for r in results {
         match r {
             Ok(u) => updates.extend(u),
@@ -277,14 +333,25 @@ fn tell(app: &mut App, text: String) {
 }
 
 fn install_listed(app: &mut App, w: WindowId, get: &Get, _: &Value) {
+    let (lists, mut problems) = wanted_lists(app);
+    if lists.is_empty() && problems.is_empty() {
+        return app.status(Some(w), &format!("The setting {SETTING} names no lists"));
+    }
     app.status(Some(w), "Looking for packages…");
     let (work, get) = (get.clone(), get.clone());
     background(
         app,
-        move || read_list(&work),
-        move |app, list| match list {
-            Ok(list) => choose(app, w, get, list),
-            Err(e) => tell(app, e),
+        move || read_lists(&work, &lists),
+        move |app, (list, more)| {
+            problems.extend(more);
+            if problems.is_empty() || !list.is_empty() {
+                choose(app, w, get, list);
+            } else {
+                app.status(Some(w), "");
+            }
+            if !problems.is_empty() {
+                tell(app, problems.join("\n\n"));
+            }
         },
     );
 }
@@ -294,14 +361,14 @@ fn choose(app: &mut App, w: WindowId, get: Get, mut list: Vec<Entry>) {
     let all = list.len();
     list.retain(|e| !there.iter().any(|p| p.name.eq_ignore_ascii_case(&e.name)));
     if list.is_empty() {
-        let text =
-            if all == 0 { "The list has no packages yet" } else { "All packages of the list are installed" };
+        let text = if all == 0 { "There are no packages yet" } else { "All packages are installed" };
         return app.status(Some(w), text);
     }
     let item = |e: &Entry| Item {
-        details: match &e.repo {
-            Some(r) => format!("{}  –  {r}", e.description),
-            None => e.description.clone(),
+        details: {
+            let list = (e.list != LIST).then(|| plain(&e.list));
+            let about = [Some(&*e.description).filter(|d| !d.is_empty()), e.repo.as_deref(), list];
+            about.into_iter().flatten().collect::<Vec<_>>().join("  –  ")
         },
         annotation: match package::check_version(&e.name, e.needs.as_deref()) {
             Ok(()) => e.version.clone(),
@@ -314,7 +381,8 @@ fn choose(app: &mut App, w: WindowId, get: Get, mut list: Vec<Entry>) {
     let pick = move |app: &mut App, i: usize| {
         let entry = list.swap_remove(i);
         app.status(Some(w), &format!("Installing {}…", title(&entry.name)));
-        background(app, move || get_listed(&get, &entry), move |app, new| offer(app, w, new, false));
+        let ask = entry.list != LIST;
+        background(app, move || get_listed(&get, &entry), move |app, new| offer(app, w, new, ask));
     };
     quick::show(app, w, "Install a package", items, Box::new(pick));
 }
@@ -438,6 +506,15 @@ fn update(app: &mut App, w: WindowId, get: &Get, _: &Value) {
     if all.is_empty() {
         return app.status(Some(w), "No packages are installed");
     }
+    // Lists that the user does not want any more are not asked.
+    let (lists, _) = wanted_lists(app);
+    let (all, left): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|p| list_of(p).is_none_or(|l| lists.iter().any(|x| x == l)));
+    let left: Vec<_> = left.iter().map(|p| title(&p.name)).collect();
+    let nothing = match left.is_empty() {
+        true => "All packages are up to date".to_owned(),
+        false => format!("No updates. The lists of these are not in {SETTING}: {}", left.join(", ")),
+    };
     app.status(Some(w), "Looking for newer versions…");
     let (work, get) = (get.clone(), get.clone());
     background(
@@ -448,7 +525,7 @@ fn update(app: &mut App, w: WindowId, get: &Get, _: &Value) {
                 tell(app, problems.join("\n\n"));
             }
             match updates.is_empty() {
-                true if problems.is_empty() => app.status(Some(w), "All packages are up to date"),
+                true if problems.is_empty() => app.status(Some(w), &nothing),
                 true => app.status(Some(w), ""),
                 false => choose_updates(app, w, get, updates),
             }

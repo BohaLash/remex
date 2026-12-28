@@ -35,6 +35,7 @@ These are, for example:
 - A package without plugins, such as a theme or a syntax, runs code.
 - A file or package corrupts the memory of Remex.
 - Remex writes to files that it was not asked to change.
-- The optional Python, or a package from the list, is installed although its
+- The optional Python, or a package from a list, is installed although its
   checksum is wrong.
-- A package is installed without a question to the user, other than from the list.
+- A package is installed without a question to the user, other than from
+  the list of Remex.

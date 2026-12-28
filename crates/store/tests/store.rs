@@ -23,16 +23,20 @@ impl Web {
     }
 
     fn list(&self, packages: &[(&str, &str, &str)]) {
+        self.list_at(LIST, packages);
+    }
+
+    fn list_at(&self, list: &str, packages: &[(&str, &str, &str)]) {
         let mut all = vec![];
         for (name, version, code) in packages {
             let archive = zip::write(&files(&[("remex.json", &about(name, version)), ("main.lua", code)]));
             let file = format!("{name}-{version}.zip");
             let sum = sha256::hex(&archive[..]).unwrap();
-            self.put(&format!("{LIST}{file}"), archive);
+            self.put(&format!("{list}{file}"), archive);
             let entry = map! { "name" => *name, "version" => *version, "file" => file, "sha256" => sum };
             all.push(Value::from(entry));
         }
-        self.put(&format!("{LIST}{INDEX}"), json::to_string(&map! { "packages" => all }.into()));
+        self.put(&format!("{list}{INDEX}"), json::to_string(&map! { "packages" => all }.into()));
     }
 
     /// Puts a commit at the end of a branch.
@@ -171,6 +175,65 @@ fn downloads_are_checked() {
     pick(&mut t, "Tool");
     assert!(answer(&mut t, 0).contains("damaged"));
     assert!(package::installed(&t.app.prefs.paths.native()).is_empty());
+}
+
+fn use_lists(t: &mut Test, lists: &str) {
+    let text = format!(r#"{{"package_lists": [{lists}]}}"#);
+    t.file("Packages/User/Preferences.sublime-settings", &text);
+    t.app.reload_packages();
+}
+
+#[test]
+fn from_other_lists() {
+    let (mut t, web) = start("store-lists");
+    let other = "https://example.org/tools/";
+    web.list(&[("Tool", "1", &says("ours"))]);
+    web.list_at(other, &[("Tool", "2", &says("theirs")), ("Extra", "1", "")]);
+
+    // Written in different ways, and one that is not there.
+    use_lists(
+        &mut t,
+        &format!(r#""{LIST}", "https://example.org/tools/index.json", "{other}", "https://none.org/x""#),
+    );
+    t.run("packages_install", "");
+    let items = pick(&mut t, "Extra");
+    let names: Vec<_> = items.iter().map(|i| i.0.as_str()).collect();
+    assert_eq!(names, ["Tool", "Tool", "Extra"]);
+    let text = answer(&mut t, 0);
+    assert!(text.contains("none.org/x cannot be read"), "{text}");
+    // Only the list of Remex needs no question.
+    let text = answer(&mut t, 0);
+    assert!(text.contains("“Extra” 1") && text.contains("the list example.org/tools"), "{text}");
+    wait_for(&mut t, "Extra");
+
+    // Updates come from the same list only.
+    use_lists(&mut t, &format!(r#""{LIST}""#));
+    t.run("packages_install", "");
+    pick(&mut t, "Tool");
+    wait_for(&mut t, "Tool");
+    assert_eq!(say(&mut t), "ours");
+    use_lists(&mut t, &format!(r#""{other}", "{LIST}""#));
+    t.run("packages_update", "");
+    t.settle();
+    assert!(t.app.window(t.w).unwrap().overlay.is_none());
+    web.list_at(other, &[("Tool", "3", ""), ("Extra", "2", "y = 1")]);
+    t.run("packages_update", "");
+    assert_eq!(pick(&mut t, "Extra"), [("Extra".into(), "1 → 2".into())]);
+    assert!(t.until(|a| a.prefs.packages.read_text("Packages/Extra/main.lua").unwrap() == "y = 1"));
+
+    // A list that was taken out is not asked any more.
+    use_lists(&mut t, "");
+    web.0.lock().unwrap().clear();
+    t.run("packages_update", "");
+    t.settle();
+    assert!(question(&t.app).is_none());
+    t.run("packages_install", "");
+    t.settle();
+    assert!(question(&t.app).is_none());
+    use_lists(&mut t, r#""http://example.org/", "https://me:secret@example.org/""#);
+    t.run("packages_install", "");
+    let text = answer(&mut t, 0);
+    assert_eq!(text.matches("not a plain address").count(), 2, "{text}");
 }
 
 #[test]

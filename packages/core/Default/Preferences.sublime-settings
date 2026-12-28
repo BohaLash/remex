@@ -163,6 +163,10 @@
 	// restart.
 	"shell_environment": true,
 
+	// Where “Packages: Install” looks: folders on the web with a file index.json.
+	// Packages from other lists than that of Remex are only installed after a
+	// question. Without any list, packages can be installed from links and files.
+	"package_lists": ["https://github.com/BohaLash/remex/releases/download/packages/"],
 	// Packages listed here are not loaded.
 	"ignored_packages": [],
 	// Runs legacy plugins in this Python instead of the one that Remex installs.

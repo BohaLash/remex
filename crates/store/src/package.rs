@@ -30,8 +30,8 @@ pub struct Package {
 /// Where a package came from, to find newer versions there.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
-    /// The list of the editor, with the checksum there.
-    List { sum: String },
+    /// The address of a list, and the checksum there.
+    List { list: String, sum: String },
     /// A repository, and the name of the branch or tag that it follows.
     Repo { repo: String, follows: Option<String>, folder: String, commit: String },
     /// A folder or an archive.
@@ -41,7 +41,7 @@ pub enum Source {
 impl Source {
     fn to_value(&self) -> Value {
         match self {
-            Source::List { sum } => map! { "sha256" => sum.as_str() },
+            Source::List { list, sum } => map! { "list" => list.as_str(), "sha256" => sum.as_str() },
             Source::Repo { repo, follows, folder, commit } => map! {
                 "repo" => repo.as_str(),
                 "follows" => follows.as_deref().map(str::to_owned),
@@ -55,8 +55,8 @@ impl Source {
 
     fn from_value(v: &Value) -> Option<Source> {
         let text = |k: &str| v.str(k).map(str::to_owned);
-        if let Some(sum) = text("sha256") {
-            return Some(Source::List { sum });
+        if let (Some(list), Some(sum)) = (text("list"), text("sha256")) {
+            return Some(Source::List { list, sum });
         }
         if let (Some(repo), Some(commit)) = (text("repo"), text("commit")) {
             let folder = text("folder").unwrap_or_default();
@@ -68,7 +68,8 @@ impl Source {
     /// For people.
     pub fn describe(&self) -> String {
         match self {
-            Source::List { .. } => "the list of Remex".to_owned(),
+            Source::List { list, .. } if list == crate::LIST => "the list of Remex".to_owned(),
+            Source::List { list, .. } => format!("the list {}", crate::plain(list)),
             Source::Repo { repo, follows, folder, commit } => {
                 let folder = if folder.is_empty() { String::new() } else { format!("/{folder}") };
                 let name = follows.as_deref().unwrap_or("HEAD");
@@ -363,8 +364,12 @@ mod tests {
             folder: "x".into(),
             commit: "0123456789".into(),
         };
-        let all =
-            [Source::List { sum: "ab".into() }, repo(None), repo(Some("HEAD")), Source::Disk("/x y".into())];
+        let all = [
+            Source::List { list: "https://a.org/b/".into(), sum: "ab".into() },
+            repo(None),
+            repo(Some("HEAD")),
+            Source::Disk("/x y".into()),
+        ];
         for s in all {
             assert_eq!(Source::from_value(&s.to_value()), Some(s));
         }

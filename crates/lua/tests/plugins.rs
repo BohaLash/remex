@@ -222,7 +222,7 @@ fn phantoms() {
 }
 
 #[test]
-fn several_changes() {
+fn several_changes_and_tables() {
     let mut t = with(
         "lua-table",
         r#"
@@ -232,6 +232,12 @@ fn several_changes() {
         remex.text_command("clash", function(view)
           view:edit { { remex.region(0, 3), "" }, { remex.region(2, 4), "" } }
         end)
+        remex.text_command("table", function(view)
+          view:set_columns { separator = ",", quote = '"', widths = { 3, 2.5 }, right = { 2 }, gap = 2,
+            plain = { { remex.region(4, 6), 2 } } }
+        end)
+        remex.text_command("wider", function(view) view:set_columns { widths = { 9 } } end)
+        remex.text_command("no_table", function(view) view:set_columns() end)
         "#,
     );
     let v = t.open("", "żó\nab\ncd\nef|");
@@ -242,4 +248,14 @@ fn several_changes() {
     run(&mut t, "clash", "null");
     t.expect("żó\nab\ncd\nef|");
     assert!(t.app.console.iter().any(|l| l.contains("must not overlap")), "{:?}", t.app.console);
+    run(&mut t, "table", "null");
+    let c = t.app.view(v).columns().unwrap();
+    assert_eq!((c.separator, c.quote, c.gap), (b',', Some(b'"'), 2.0));
+    assert_eq!((&c.widths[..], &c.right[..]), (&[3.0, 2.5][..], &[1][..]));
+    assert_eq!(c.plain, [(6..8, 1)]);
+    let wider = remex_editor::layout::Columns { widths: vec![9.0], ..c.clone() };
+    run(&mut t, "wider", "null");
+    assert_eq!(t.app.view(v).columns(), Some(&wider));
+    run(&mut t, "no_table", "null");
+    assert!(t.app.view(v).columns().is_none());
 }

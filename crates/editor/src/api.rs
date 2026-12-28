@@ -1426,6 +1426,44 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let words = crate::complete::words(app, v, a.str(0)?, at);
             strings(words.iter().map(|c| c.trigger.as_str()))
         }
+        // What the options leave out stays as it is.
+        "set_columns" => {
+            let o = a.get(0);
+            let view = app.view_mut(v);
+            let mut columns = view.columns().cloned().filter(|_| !matches!(o, Value::Null));
+            if let Some(separator) = o.str("separator").and_then(|s| s.bytes().next()) {
+                columns.get_or_insert_default().separator = separator;
+            }
+            if let Some(c) = &mut columns {
+                if let Some(quote) = o.str("quote") {
+                    c.quote = quote.bytes().next();
+                }
+                if let Some(widths) = o.get("widths") {
+                    c.widths = widths.items().iter().map(|w| w.as_f64().unwrap_or(0.0) as f32).collect();
+                }
+                if let Some(right) = o.get("right") {
+                    c.right = right
+                        .items()
+                        .iter()
+                        .filter_map(|n| usize::try_from(n.as_i64()?).ok()?.checked_sub(1))
+                        .collect();
+                }
+                if let Some(gap) = o.get("gap").and_then(Value::as_f64) {
+                    c.gap = gap.max(0.0) as f32;
+                }
+                if let Some(plain) = o.get("plain") {
+                    let part = |p: &Value| -> Result<_, String> {
+                        let column = p.items().get(1).and_then(Value::as_i64).unwrap_or(1).max(1);
+                        Ok((region(&places, p.items().first().unwrap_or(p))?.range(), column as usize - 1))
+                    };
+                    c.plain = plain.items().iter().map(part).collect::<Result<Vec<_>, _>>()?;
+                    c.plain.sort_by_key(|p| p.0.start);
+                }
+            }
+            view.set_columns(columns);
+            app.redraw = true;
+            Value::Null
+        }
         "folded_regions" => list(app.view(v).folds(), |r| both(r.clone())),
         // Key, phantoms as `[id, region, html, place]`, and what gets clicked
         // links together with the id.

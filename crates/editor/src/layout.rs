@@ -96,6 +96,109 @@ pub struct Inline {
     pub id: u64,
 }
 
+/// Columns of a table: the cells of each begin below each other, whatever the
+/// text has in between. All widths are in widths of a space.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Columns {
+    pub separator: u8,
+    pub quote: Option<u8>,
+    pub widths: Vec<f32>,
+    /// Columns with their cells at the right edge.
+    pub right: Vec<usize>,
+    /// Space between a separator and the next column.
+    pub gap: f32,
+    /// Text in which nothing is a separator, in order, such as cells with line
+    /// breaks. Lines that begin in it start at the column with this number.
+    pub plain: Vec<(Range<usize>, usize)>,
+}
+
+#[derive(PartialEq)]
+enum Quotes {
+    /// Only blanks since the start of the cell.
+    Before,
+    Inside,
+    /// The next quote either begins another cell or belongs to the last one.
+    After,
+    No,
+}
+
+/// Puts the cells of a line into columns while it is laid out.
+struct Cells<'a> {
+    columns: &'a Columns,
+    plain: &'a [(Range<usize>, usize)],
+    em: f32,
+    column: usize,
+    /// Where the column begins.
+    left: f32,
+    /// The first glyph of the cell.
+    first: usize,
+    quotes: Quotes,
+}
+
+impl<'a> Cells<'a> {
+    fn new(columns: &'a Columns, start: usize, em: f32) -> Cells<'a> {
+        let plain = &columns.plain[columns.plain.partition_point(|p| p.0.end <= start)..];
+        let column = plain.first().filter(|p| p.0.start <= start).map_or(0, |p| p.1);
+        let before = columns.widths.iter().take(column).map(|w| w + 1.0 + columns.gap);
+        let left = before.sum::<f32>() * em;
+        Cells { columns, plain, em, column, left, first: 0, quotes: Quotes::Before }
+    }
+
+    /// Follows the last glyph, which has the byte `b`.
+    fn next(&mut self, glyphs: &mut [Glyph], x: &mut f32, b: u8) {
+        let n = glyphs.len();
+        let at = glyphs[n - 1].at;
+        while self.plain.first().is_some_and(|p| p.0.end <= at) {
+            self.plain = &self.plain[1..];
+        }
+        let is_plain = self.plain.first().is_some_and(|p| p.0.start <= at);
+        let quote = Some(b) == self.columns.quote;
+        self.quotes = match self.quotes {
+            _ if is_plain => Quotes::No,
+            Quotes::Inside if quote => Quotes::After,
+            Quotes::Inside => return,
+            Quotes::Before | Quotes::After if quote => Quotes::Inside,
+            Quotes::Before if b == b' ' => Quotes::Before,
+            _ => Quotes::No,
+        };
+        if is_plain || b != self.columns.separator {
+            return;
+        }
+        let last = &mut glyphs[n - 1];
+        if last.kind == GlyphKind::Tab {
+            *x += self.em - last.width;
+            last.width = self.em;
+        }
+        self.align(glyphs, x, 1.0);
+        let gap = self.columns.gap * self.em;
+        if let Some(width) = self.columns.widths.get(self.column) {
+            self.left += (width + 1.0) * self.em + gap;
+            let to = self.left.max(*x + gap);
+            glyphs[n - 1].width += to - *x;
+            *x = to;
+        }
+        self.column += 1;
+        self.first = n;
+        self.quotes = Quotes::Before;
+    }
+
+    /// Moves the cell to the right edge if it belongs there. `more` is the
+    /// width of what follows it.
+    fn align(&self, glyphs: &mut [Glyph], x: &mut f32, more: f32) {
+        let width =
+            self.columns.widths.get(self.column).filter(|_| self.columns.right.contains(&self.column));
+        let Some(width) = width else { return };
+        let room = self.left + (width + more) * self.em - *x;
+        if room > 0.0 && self.first < glyphs.len() {
+            glyphs[self.first..].iter_mut().for_each(|g| g.x += room);
+            if let Some(before) = self.first.checked_sub(1) {
+                glyphs[before].width += room;
+            }
+            *x += room;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RowStart {
     pub glyph: usize,
@@ -133,13 +236,15 @@ pub struct LayoutOptions {
 
 impl LineLayout {
     /// Lays out the visible parts of a line; `segments` alternate between
-    /// text and the folded ranges after them.
+    /// text and the folded ranges after them. Wrapped lines have no columns.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         rope: &Rope,
         line: usize,
         range: Range<usize>,
         folds: &[Range<usize>],
         inline: &[Inline],
+        columns: Option<&Columns>,
         m: &dyn Measure,
         o: LayoutOptions,
     ) -> LineLayout {
@@ -155,7 +260,8 @@ impl LineLayout {
         let em = m.em();
         let tab = em * o.tab_size.max(1) as f32;
         let mut ascii = [f32::NAN; 128];
-        let mut x = 0.0;
+        let mut cells = columns.filter(|_| o.wrap.is_infinite()).map(|c| Cells::new(c, range.start, em));
+        let mut x = cells.as_ref().map_or(0.0, |c| c.left);
         // Where the row could be broken: glyph index after a break character.
         let mut breaks = 0;
         let mut indent: Option<f32> = None;
@@ -196,6 +302,9 @@ impl LineLayout {
                     Glyph { at: at + i, len, x: 0.0, width, kind },
                     b,
                 );
+                if let Some(c) = &mut cells {
+                    c.next(&mut l.glyphs, &mut x, b);
+                }
                 i += len;
             }
             let hidden = fold.map_or(range.end, |f| f.end);
@@ -209,6 +318,9 @@ impl LineLayout {
                 l.push(&mut x, &mut breaks, &mut indent, o, g, b'x');
                 at = f.end;
             }
+        }
+        if let Some(c) = cells {
+            c.align(&mut l.glyphs, &mut x, 0.0);
         }
         l.width = l.width.max(x);
         l
@@ -259,7 +371,7 @@ impl LineLayout {
     ) -> LineLayout {
         let part = giant_row_range(rope, &range, row, giant_stride(m, o.wrap));
         let mut l =
-            LineLayout::new(rope, line, part, &[], &[], m, LayoutOptions { wrap: f32::INFINITY, ..o });
+            LineLayout::new(rope, line, part, &[], &[], None, m, LayoutOptions { wrap: f32::INFINITY, ..o });
         l.giant = Some(row);
         l
     }

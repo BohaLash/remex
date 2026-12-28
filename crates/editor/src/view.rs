@@ -2,7 +2,9 @@
 
 use crate::buffer::{Batch, BufferId};
 use crate::cmd_diff::Shown;
-use crate::layout::{GIANT, Inline, LayoutOptions, LineLayout, Measure, RowIndex, giant_rows, giant_stride};
+use crate::layout::{
+    Columns, GIANT, Inline, LayoutOptions, LineLayout, Measure, RowIndex, giant_rows, giant_stride,
+};
 use crate::page::Page;
 use crate::phantom::{Gaps, Phantom, Place};
 use crate::region::{Region, Selection};
@@ -134,6 +136,7 @@ pub struct View {
     /// What is shown instead of the text.
     pub page: Option<Page>,
     folds: Vec<Range<usize>>,
+    columns: Option<Columns>,
     /// Sorted by where they begin.
     phantoms: Vec<Phantom>,
     gaps: Gaps,
@@ -183,6 +186,7 @@ impl View {
             prose: false,
             page: None,
             folds: vec![],
+            columns: None,
             phantoms: vec![],
             gaps: Gaps::default(),
             changes: vec![],
@@ -382,6 +386,19 @@ impl View {
         line
     }
 
+    pub fn columns(&self) -> Option<&Columns> {
+        self.columns.as_ref()
+    }
+
+    /// Shows the text as a table.
+    pub fn set_columns(&mut self, columns: Option<Columns>) {
+        if self.columns != columns {
+            self.columns = columns;
+            self.widest.set(0.0);
+            self.forget_layouts();
+        }
+    }
+
     /// End of the last buffer line shown together with `line`.
     fn display_end(&self, rope: &Rope, line: usize) -> (usize, Vec<Range<usize>>) {
         let start = rope.line_to_byte(line);
@@ -406,6 +423,7 @@ impl View {
             start..end,
             &folds,
             &self.inline(&(start..end)),
+            self.columns.as_ref(),
             &*self.measure,
             self.laid_out,
         )
@@ -663,6 +681,12 @@ impl View {
             .map(|f| batch.map(f.start, true)..batch.map(f.end, false))
             .filter(|f| f.end > f.start)
             .collect();
+        if let Some(c) = &mut self.columns {
+            c.plain.retain_mut(|(r, _)| {
+                *r = batch.map(r.start, true)..batch.map(r.end, false);
+                r.start < r.end
+            });
+        }
         if folded || self.phantoms.iter().any(|p| p.place == Place::Inline) {
             self.look += 1;
         }
@@ -850,12 +874,13 @@ impl View {
 
     /// Shows other changes. `of` tells later whether they are still right.
     pub(crate) fn set_changes(&mut self, rope: &Rope, of: (u64, u64, u64), mut new: Vec<Shown>) {
+        let columns = self.columns.clone().map(|c| Columns { plain: vec![], ..c });
         for c in &mut new {
             let (start, end) = (c.hunk.old.start, c.hunk.old.end.min(c.hunk.old.start + MAX_OLD));
             let line = |l: usize| {
                 let mut range = c.old.line_range(l);
                 range.end = c.old.floor_char(range.end.min(range.start + MAX_OLD_LINE));
-                LineLayout::new(&c.old, l, range, &[], &[], &*self.measure, self.laid_out)
+                LineLayout::new(&c.old, l, range, &[], &[], columns.as_ref(), &*self.measure, self.laid_out)
             };
             c.lines = (start..end).map(line).collect::<Vec<_>>().into_iter().map(Rc::new).collect();
             let widest = c.lines.iter().map(|l| l.width).fold(self.widest.get(), f32::max);

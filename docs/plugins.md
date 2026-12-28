@@ -78,6 +78,16 @@ The methods of views and windows have the names of the API of Sublime Text:
 - `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows
   HTML in the text. `place` is `"inline"`, `"below"` or `"block"`. They replace
   the earlier ones with this key; `view:erase_phantoms(key)` removes them.
+- `view:set_columns({ separator, quote, widths, right, gap, plain })` shows the
+  text as a table, without changing it: each cell begins where its column does,
+  also while someone types. `widths` has the width of each column in characters;
+  what is wider moves the next cells of its line. `right` lists the columns with
+  cells at the right edge, by number from 1. `gap` is the space between columns.
+  A separator between `quote`s does not count, nor does one in `plain`, a list of
+  `{ region, column }` for cells with line breaks and lines that are no rows. Lines
+  that begin in such a region start at that column. A later call only needs what
+  has changed, and one without arguments ends it. Wrapped lines and those over
+  16 KB have no columns.
 - `view:add_regions(key, regions, { scope, icon, flags, annotations })`, with
   the numbers in `remex.region_flags`.
 - `window:show_quick_panel(items, on_select, { selected, placeholder,

@@ -135,8 +135,11 @@ impl Host {
         })?;
         let me = self.me.clone();
         let spawn = lua.create_function(move |_, (command, options, id): (LuaValue, LuaValue, i64)| {
+            // As it is, while text for the editor has to be valid.
+            let input = options.as_table().and_then(|t| t.get::<Option<mlua::LuaString>>("input").ok()?);
+            let input = input.map_or(vec![], |s| s.as_bytes().to_vec());
             let (command, options) = (from_lua(&command, 0)?, from_lua(&options, 0)?);
-            host(&me)?.with(|app| spawn(app, &command, &options, id))
+            host(&me)?.with(|app| spawn(app, &command, &options, input, id))
         })?;
         own.set("find_module", find)?;
         own.set("spawn", spawn)?;
@@ -319,12 +322,11 @@ impl PluginHost for Host {
 }
 
 /// Runs a program on another thread and gives its result to a callback.
-fn spawn(app: &mut App, command: &Value, options: &Value, id: i64) {
+fn spawn(app: &mut App, command: &Value, options: &Value, input: Vec<u8>, id: i64) {
     let words: Vec<String> = match command {
         Value::Array(a) => a.iter().filter_map(Value::to_text).collect(),
         c => vec!["/bin/sh".into(), "-c".into(), c.to_text().unwrap_or_default()],
     };
-    let mut result = Map::new();
     let handle = app.handle();
     let mut c = Command::new(words.first().map_or("", |w| w));
     c.args(words.iter().skip(1)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -334,44 +336,45 @@ fn spawn(app: &mut App, command: &Value, options: &Value, id: i64) {
     environment::load(app);
     environment::give(&mut c);
     for (k, v) in options.get("env").and_then(Value::as_object).iter().flat_map(|m| m.iter()) {
-        c.env(k, v.to_text().unwrap_or_default());
+        match v {
+            Value::Bool(false) => c.env_remove(k),
+            v => c.env(k, v.to_text().unwrap_or_default()),
+        };
     }
-    let input = options.str("input").unwrap_or("").to_owned();
     std::thread::spawn(move || {
-        match c.spawn() {
+        let (code, out, err) = match c.spawn() {
             Ok(mut child) => {
                 let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
                 // All pipes at once, as a full one would block the program.
                 let (out, err) = std::thread::scope(|s| {
-                    s.spawn(move || stdin.map(|mut p| p.write_all(input.as_bytes())));
+                    s.spawn(move || stdin.map(|mut p| p.write_all(&input)));
                     let err = s.spawn(move || read(err));
                     (read(out), err.join().unwrap_or_default())
                 });
-                result.insert("stdout", out);
-                result.insert("stderr", err);
-                let code = child.wait().ok().and_then(|s| s.code());
-                result.insert("code", code.map_or(-1, i64::from));
+                (child.wait().ok().and_then(|s| s.code()).unwrap_or(-1), out, err)
             }
-            Err(e) => {
-                result.insert("code", -1i64);
-                result.insert("stdout", "");
-                result.insert("stderr", e.to_string());
-            }
-        }
+            Err(e) => (-1, vec![], e.to_string().into_bytes()),
+        };
         handle.post(move |app| {
-            if let Some(host) = HOST.with_borrow(Weak::upgrade) {
-                Callbacks::call(&*host, app, id, vec![result.into()]);
-            }
+            let Some(host) = HOST.with_borrow(Weak::upgrade) else { return };
+            let result = host.lua.get().and_then(|lua| {
+                let t = lua.create_table().ok()?;
+                t.set("code", code).ok()?;
+                t.set("stdout", lua.create_string(out).ok()?).ok()?;
+                t.set("stderr", lua.create_string(err).ok()?).ok()?;
+                Some(t)
+            });
+            host.run::<()>(app, "callback", (id, result));
         });
     });
 }
 
-fn read(pipe: Option<impl Read>) -> String {
+fn read(pipe: Option<impl Read>) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(mut p) = pipe {
         let _ = p.read_to_end(&mut out);
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<LuaValue> {

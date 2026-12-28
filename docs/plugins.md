@@ -111,7 +111,7 @@ from packages (`res://`), the disk (`file://`) and `data:`, never from the web.
 | `remex.active_window()`, `active_view()`, `windows()`, `new_window()` | |
 | `remex.load_settings("Shout.sublime-settings")` | has `get`, `set` and `save` |
 | `remex.set_timeout(f, ms)` | runs `f` later |
-| `remex.spawn(command, { cwd, input, env }, f)` | runs a program in the background and passes `{code, stdout, stderr}` |
+| `remex.spawn(command, { cwd, input, env }, f)` | runs a program in the background and passes `{code, stdout, stderr}`. Input and output are bytes that nothing changes. In `env`, `false` removes a variable |
 | `remex.ask(text, buttons, f)` | passes the number of the button |
 | `remex.file_dialog(options, f)` | |
 | `remex.run_command`, `status_message`, `get_clipboard`, `set_clipboard`, `open_url`, `find_resources`, `load_resource`, `encode_value`, `decode_value`, … | as in `sublime` |

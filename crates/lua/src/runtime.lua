@@ -295,7 +295,8 @@ function remex.set_timeout(f, ms) call("app.set_timeout", once(f), ms or 0) end
 function remex.ask(text, buttons, f) call("app.ask", text, buttons, f and once(f, from_index)) end
 function remex.file_dialog(options, f) call("app.file_dialog", options, once(f)) end
 
--- Runs a program without blocking the editor. Options: cwd, input, env.
+-- Runs a program without blocking the editor. Options: cwd, input, env. What it
+-- reads and writes are bytes in any encoding.
 function remex.spawn(command, options, f)
   if type(options) == "function" then options, f = {}, options end
   host.spawn(command, options or {}, once(f or function() end))

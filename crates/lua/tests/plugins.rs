@@ -280,3 +280,24 @@ fn annotations() {
     run(&mut t, "note", "null");
     assert_eq!(t.app.view(v).regions["k"].annotations, ["a <b> c"]);
 }
+
+#[test]
+fn processes_get_bytes_and_variables() {
+    let mut t = with(
+        "lua-bytes",
+        r#"
+        remex.app_command("work", function()
+          remex.spawn({ "/bin/cat" }, { input = "\xff\0\r\n\xe9" }, function(r)
+            print("same", r.stdout == "\xff\0\r\n\xe9")
+          end)
+          local show = { "/bin/sh", "-c", "echo ${HOME-none} $OWN" }
+          remex.spawn(show, { env = { HOME = false, OWN = "x" } }, function(r) print("env", r.stdout) end)
+          remex.spawn({ "/no/such/program" }, function(r) print("failed", r.code, #r.stderr > 0) end)
+        end)
+        "#,
+    );
+    run(&mut t, "work", "null");
+    let want = ["same\ttrue", "env\tnone x\n", "failed\t-1\ttrue"];
+    let done = |a: &mut remex_editor::App| want.iter().all(|l| a.console.iter().any(|c| c == l));
+    assert!(t.until(done), "{:?}", t.app.console);
+}

@@ -75,6 +75,10 @@ The methods of views and windows have the names of the API of Sublime Text:
 
 - `view:text()` is the whole text, `view:rowcol(at)` returns two numbers, and
   `view:set_sel(regions)` replaces the selection. There is no `edit`.
+- `view:edit({ { region, text }, ... })` replaces several regions at once. All
+  regions are those before the change, and must not overlap. Outside of a command,
+  as when a program has answered, it is still undone in one step. It returns
+  `false` if the text is read-only.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:show_popup(html, { at, max_width, max_height, on_navigate, on_hide })`
 - `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows
@@ -82,6 +86,11 @@ The methods of views and windows have the names of the API of Sublime Text:
   the earlier ones with this key; `view:erase_phantoms(key)` removes them.
 - `view:add_regions(key, regions, { scope, icon, flags, annotations })`, with
   the numbers in `remex.region_flags`.
+- `window:open_file(path, flags)` adds the numbers in `remex.open_flags`:
+  `position` for a path such as `a.txt:3:1`, `transient` for a preview,
+  `side_by_side`, `new_view`, and `background` for a tab that is not shown. A file
+  of more than 8 MB is read later: `view:is_loading()` tells so, and then there is
+  the event `load`.
 - `window:show_quick_panel(items, on_select, { selected, placeholder,
   on_highlight })` counts items from 1, and passes `nil` if nothing was chosen.
 - `window:show_input_panel(caption, text, on_done, on_change, on_cancel)`

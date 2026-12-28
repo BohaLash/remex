@@ -412,3 +412,59 @@ fn programs_are_looked_for() {
     assert_eq!(find(r#"{"name": "sh", "outside": ["/"]}"#), "found nil");
     assert_eq!(find(r#"{"name": "./sh"}"#), "found nil");
 }
+
+#[test]
+fn edits_at_once() {
+    let mut t = with(
+        "lua-edit",
+        r#"
+        remex.app_command("edits", function(args)
+          remex.set_timeout(function()
+            print("done", remex.active_view():edit({
+              { { 6, 8 }, "ZWEI" }, { { 0, 3 }, "" }, { 5, "<" }, { remex.region(5), "é" },
+            }))
+            remex.active_view():edit({ { { 0, 3 }, "x" }, { { 2, 4 }, "y" } })
+          end)
+        end)
+        "#,
+    );
+    let v = t.open("", "żół 𝒳two three|");
+    run(&mut t, "edits", "null");
+    until_said(&mut t, "must not overlap");
+    assert_eq!(t.app.text(v), " 𝒳<étZWEI three");
+    assert_eq!(t.app.console[0], "done\ttrue");
+    t.expect(" 𝒳<étZWEI three|");
+    run(&mut t, "undo", "null");
+    assert_eq!(t.app.text(v), "żół 𝒳two three");
+    t.app.buffer_mut(v).read_only = true;
+    t.app.console.clear();
+    run(&mut t, "edits", "null");
+    until_said(&mut t, "done\tfalse");
+}
+
+#[test]
+fn tabs_in_the_background() {
+    let mut t = with(
+        "lua-background",
+        r#"
+        remex.window_command("open_behind", function(window, args)
+          local view = window:open_file(args.path, remex.open_flags.background)
+          print(view:is_loading(), view:size())
+          remex.on("load", function(v) if v == view then print("loaded", v:is_loading(), v:size()) end end)
+        end)
+        "#,
+    );
+    let v = t.open("", "shown");
+    let mut open = |name: &str, text: &str| {
+        let path = t.file(name, text);
+        t.app.console.clear();
+        run(&mut t, "open_behind", &format!("{{\"path\": \"{}\"}}", path.display()));
+        assert_eq!((t.app.focused_view(), t.app.window(t.w).unwrap().active_view()), (Some(v), Some(v)));
+        t.app.console[0].clone()
+    };
+    assert_eq!(open("small.txt", "abc"), "false\t3");
+    assert_eq!(open("small.txt", "abc"), "false\t3");
+    assert_eq!(open("large.txt", &"x".repeat(9 << 20)), "true\t0");
+    until_said(&mut t, "loaded\tfalse\t9437184");
+    assert_eq!(t.app.window(t.w).unwrap().tabs().count(), 3);
+}

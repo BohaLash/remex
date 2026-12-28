@@ -171,6 +171,8 @@ pub struct Buffer {
     pub highlighter: Highlighter,
     pub scratch: bool,
     pub read_only: bool,
+    /// Its file is being read on another thread.
+    pub loading: bool,
     /// The file was deleted or moved away.
     pub missing: bool,
     pub huge: Option<Huge>,
@@ -236,6 +238,7 @@ impl Buffer {
             highlighter,
             scratch: false,
             read_only: false,
+            loading: false,
             missing: false,
             huge: None,
             saving: None,

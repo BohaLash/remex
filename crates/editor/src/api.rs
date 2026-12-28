@@ -522,7 +522,8 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
             }
             id_of_view(Some(v))
         }
-        // Path, and flags: 1 has a position, 4 transient, 16 beside, 64 new.
+        // Path, and flags: 1 has a position, 4 transient, 16 beside, 64 new, and
+        // 256 in the background.
         "open_file" => {
             let flags = a.int(1, 0);
             let (path, at) = match flags & 1 {
@@ -533,6 +534,7 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
                 transient: flags & 4 != 0,
                 side_by_side: flags & 16 != 0,
                 new_view: flags & 64 != 0,
+                background: flags & 256 != 0,
                 ..OpenFlags::default()
             };
             let v = app.open_file(w, Path::new(path), open);
@@ -884,7 +886,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "element" => app.view(v).element.as_deref().into(),
         "is_dirty" => (app.buffer(v).is_dirty() && !app.buffer(v).scratch).into(),
-        "is_loading" => false.into(),
+        "is_loading" => app.buffer(v).loading.into(),
         "set_reference_document" | "reset_reference_document" => {
             let text = (method == "set_reference_document").then(|| remex_text::Rope::from(a.text(0)));
             app.buffer_mut(v).set_reference(|r| r.given = text);
@@ -959,6 +961,22 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let text = without_tabs(app, v, &rope, r.begin(), a.str(1)?);
             change(app, v, vec![(r.range(), text.into_bytes())]);
             Value::Null
+        }
+        // Regions with their new texts, all as they are before any changes.
+        "edit" => {
+            let mut changes = vec![];
+            for e in a.get(0).items() {
+                let [r, text] = e.items() else { return Err("an edit has a region and a text".into()) };
+                let r = region(&rope, r)?.range();
+                changes.push((r, text.as_str().ok_or("the new text must be a string")?.as_bytes().to_vec()));
+            }
+            changes.sort_by_key(|(r, _)| (r.start, r.end));
+            if changes.windows(2).any(|w| w[0].0.end > w[1].0.start) {
+                return Err("edits must not overlap".into());
+            }
+            let can = !app.buffer(v).read_only;
+            change(app, v, changes);
+            can.into()
         }
         "erase" => {
             change(app, v, vec![(region(&rope, a.get(0))?.range(), vec![])]);

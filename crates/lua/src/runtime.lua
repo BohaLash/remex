@@ -337,7 +337,7 @@ remex.class = {
   sub_word_end = 32, line_start = 64, line_end = 128, empty_line = 256,
 }
 remex.find_flags = { literal = 1, ignore_case = 2, whole_word = 4, reverse = 8, wrap = 16 }
-remex.open_flags = { position = 1, transient = 4, side_by_side = 16, new_view = 64 }
+remex.open_flags = { position = 1, transient = 4, side_by_side = 16, new_view = 64, background = 256 }
 remex.region_flags = {
   draw_empty = 1, hide_on_minimap = 2, draw_empty_as_overwrite = 4, persistent = 16, no_fill = 32,
   hidden = 128, no_outline = 256, solid_underline = 512, stippled_underline = 1024, squiggly_underline = 2048,

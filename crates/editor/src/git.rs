@@ -131,5 +131,5 @@ fn read(seen: &Seen) -> Option<Vec<u8>> {
 
 fn program() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FOUND.get_or_init(|| environment::find("git")).as_deref()
+    FOUND.get_or_init(|| environment::find_program("git", &[])).as_deref()
 }

@@ -1,0 +1,14 @@
+[
+	{ "caption": "LSP: Go to Definition", "command": "lsp_goto", "args": {"what": "definition"} },
+	{ "caption": "LSP: Go to Type Definition", "command": "lsp_goto", "args": {"what": "typeDefinition"} },
+	{ "caption": "LSP: Go to Implementation", "command": "lsp_goto", "args": {"what": "implementation"} },
+	{ "caption": "LSP: Find References", "command": "lsp_goto", "args": {"what": "references"} },
+	{ "caption": "LSP: Rename Symbol", "command": "lsp_rename" },
+	{ "caption": "LSP: Show Information", "command": "lsp_hover" },
+	{ "caption": "LSP: Next Problem", "command": "lsp_next_problem" },
+	{ "caption": "LSP: Previous Problem", "command": "lsp_next_problem", "args": {"forward": false} },
+	{ "caption": "LSP: All Problems", "command": "lsp_problems" },
+	{ "caption": "LSP: Restart Servers", "command": "lsp_restart" },
+	{ "caption": "LSP: Allow Servers in the Folder of This File", "command": "lsp_allow" },
+	{ "caption": "LSP: Settings", "command": "edit_settings", "args": {"base_file": "${packages}/Remex LSP/Remex LSP.sublime-settings"} }
+]

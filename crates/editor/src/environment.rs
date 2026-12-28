@@ -48,7 +48,7 @@ pub fn is_ready() -> bool {
 
 /// Waits for the variables, which takes a moment only if the shell was asked
 /// just now.
-pub fn wait() {
+fn wait() {
     while !is_ready() {
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -66,26 +66,34 @@ pub fn var(name: &str) -> String {
     own.map_or_else(|| std::env::var(name).unwrap_or_default(), |(_, v)| v.clone())
 }
 
-/// Where a program is. Never one of the folder it will run in, as relative
-/// folders in `PATH` do not count.
-pub fn find(name: &str) -> Option<PathBuf> {
+/// Where a program is, by its name or its whole path; `~` is the home folder.
+/// It is not looked for in any of the folders of `outside`, nor in places that
+/// depend on the current folder. Waits like [`give`].
+pub fn find_program(name: &str, outside: &[PathBuf]) -> Option<PathBuf> {
+    wait();
+    let is_program =
+        |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.contains('/') {
+        let home = name.strip_prefix("~/").map(|rest| Path::new(&var("HOME")).join(rest));
+        return Some(home.unwrap_or_else(|| name.into())).filter(|p| p.is_absolute() && is_program(p));
+    }
     // The one of macOS only asks to install the real one, if that is missing.
-    let is_fake = |d: &PathBuf| cfg!(target_os = "macos") && name == "git" && d == Path::new("/usr/bin");
+    let is_fake = |d: &Path| cfg!(target_os = "macos") && name == "git" && d == Path::new("/usr/bin");
     let more = [
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/Library/Developer/CommandLineTools/usr/bin",
         "/Applications/Xcode.app/Contents/Developer/usr/bin",
     ];
-    let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
-    let runs = |p: &PathBuf| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if name.is_empty() || name.contains('/') {
-        return None;
-    }
-    (std::env::split_paths(&var("PATH")).filter(|d| d.is_absolute() && !is_fake(d)))
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    let outside: Vec<PathBuf> = outside.iter().map(|p| real(p)).collect();
+    let allowed = |p: &Path| !outside.iter().any(|o| p.starts_with(o));
+    let path = var("PATH");
+    (std::env::split_paths(&path).filter(|d| d.is_absolute() && !is_fake(d)))
         .chain(more.map(PathBuf::from))
-        .map(|d| d.join(&name))
-        .find(runs)
+        .map(|d| d.join(name))
+        // Neither the link nor what it leads to may be there.
+        .find(|p| is_program(p) && allowed(&real(p)) && p.parent().is_some_and(|d| allowed(&real(d))))
 }
 
 fn ask(shell: OsString) -> Option<Vars> {
@@ -151,11 +159,14 @@ mod tests {
     }
 
     #[test]
-    fn programs() {
-        assert!(find("sh").is_some_and(|p| p.is_absolute()));
-        for name in ["", "/bin/sh", "../bin/sh", "no-such-program", "etc"] {
-            assert_eq!(find(name), None, "{name}");
+    fn programs_are_found() {
+        assert!(find_program("sh", &[]).is_some_and(|p| p.is_absolute()));
+        assert_eq!(find_program("/bin/sh", &[]), Some("/bin/sh".into()));
+        for name in ["", "bin/sh", "../bin/sh", "no-such-program", "etc"] {
+            assert_eq!(find_program(name, &[]), None, "{name}");
         }
+        // Also not through a link such as /bin.
+        assert_eq!(find_program("sh", &["/bin".into(), "/usr".into()]), None);
     }
 
     #[test]

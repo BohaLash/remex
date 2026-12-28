@@ -210,6 +210,26 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             app.log(a.text(0));
             Value::Null
         }
+        "want_changes" => {
+            app.plugins.wants_changes = true;
+            Value::Null
+        }
+        // The number of the question, a list or nothing, and options.
+        "add_completions" => {
+            let (o, items) = (a.get(2), a.get(1));
+            let off = |k: &str| o.bool(k) == Some(false);
+            let on = |k: &str| o.bool(k) == Some(true);
+            let wishes = crate::complete::Wishes {
+                no_words: off("words"),
+                no_files: off("files"),
+                dynamic: on("dynamic"),
+                ordered: on("ordered"),
+            };
+            let items = (!items.is_null())
+                .then(|| items.items().iter().filter_map(crate::complete::from_value).collect());
+            crate::complete::add(app, a.int(0, 0) as u64, items, wishes);
+            Value::Null
+        }
         "status_message" => {
             app.status(None, a.text(0));
             Value::Null
@@ -276,8 +296,8 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
         }
         "find_program" => {
             crate::environment::load(app);
-            crate::environment::wait();
-            crate::environment::find(a.str(0)?).as_deref().map(path_value).into()
+            let outside: Vec<_> = a.get(1).items().iter().filter_map(Value::as_str).map(Into::into).collect();
+            crate::environment::find_program(a.str(0)?, &outside).as_deref().map(path_value).into()
         }
         "score_selector" => score(ScopeStack::parse(a.str(0)?), a.str(1)?),
         "find_resources" => {
@@ -521,7 +541,8 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
             }
             id_of_view(Some(v))
         }
-        // Path, and flags: 1 has a position, 4 transient, 16 beside, 64 new.
+        // Path, and flags: 1 has a position, 4 transient, 16 beside, 64 new, and
+        // 256 in the background.
         "open_file" => {
             let flags = a.int(1, 0);
             let (path, at) = match flags & 1 {
@@ -532,6 +553,7 @@ fn window_call(app: &mut App, back: &Rc<dyn Callbacks>, w: WindowId, method: &st
                 transient: flags & 4 != 0,
                 side_by_side: flags & 16 != 0,
                 new_view: flags & 64 != 0,
+                background: flags & 256 != 0,
                 ..OpenFlags::default()
             };
             let v = app.open_file(w, Path::new(path), open);
@@ -883,7 +905,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
         }
         "element" => app.view(v).element.as_deref().into(),
         "is_dirty" => (app.buffer(v).is_dirty() && !app.buffer(v).scratch).into(),
-        "is_loading" => false.into(),
+        "is_loading" => app.buffer(v).loading.into(),
         "set_reference_document" | "reset_reference_document" => {
             let text = (method == "set_reference_document").then(|| remex_text::Rope::from(a.text(0)));
             app.buffer_mut(v).set_reference(|r| r.given = text);
@@ -973,6 +995,25 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             let text = without_tabs(app, v, &rope, r.begin(), a.str(1)?);
             change(app, v, vec![(r.range(), text.into_bytes())]);
             Value::Null
+        }
+        // Regions with their new texts, all as they are before any changes.
+        "edit" => {
+            let mut changes = vec![];
+            for e in a.get(0).items() {
+                let [r, text] = e.items() else { return Err("an edit has a region and a text".into()) };
+                let r = region(&rope, r)?.range();
+                let text = text.as_str().ok_or("the new text must be a string")?.as_bytes().to_vec();
+                // They mostly come in order.
+                let at =
+                    changes.partition_point(|(c, _): &(Range<_>, _)| (c.start, c.end) <= (r.start, r.end));
+                changes.insert(at, (r, text));
+            }
+            if changes.windows(2).any(|w| w[0].0.end > w[1].0.start) {
+                return Err("edits must not overlap".into());
+            }
+            let can = !app.buffer(v).read_only;
+            change(app, v, changes);
+            can.into()
         }
         "erase" => {
             change(app, v, vec![(region(&rope, a.get(0))?.range(), vec![])]);

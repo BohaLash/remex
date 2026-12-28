@@ -1,0 +1,151 @@
+-- Completions, from the question to what a chosen one changes.
+
+local html = require "Remex LSP.lib.html"
+local text = require "Remex LSP.lib.text"
+
+local M = {}
+
+-- What was offered last, and the question that is not answered yet.
+-- A list may still be shown when its server has ended.
+local offered, asked = setmetatable({}, { __mode = "k" }), {}
+local last = 0
+
+local KINDS = {
+  [2] = "function", [3] = "function", [4] = "function", [5] = "variable", [6] = "variable", [7] = "type",
+  [8] = "type", [9] = "namespace", [10] = "variable", [12] = "variable", [13] = "type", [14] = "keyword",
+  [15] = "snippet", [17] = "navigation", [19] = "navigation", [20] = "variable", [21] = "variable",
+  [22] = "type", [25] = "type",
+}
+
+local function short(s, most)
+  s = tostring(s):gsub("%s+", " ")
+  return utf8.len(s) and utf8.len(s) > most and s:sub(1, utf8.offset(s, most) - 1) .. "…" or s
+end
+
+local function shown(item, id, i)
+  local label, filter = item.label:match("^%s*(.-)%s*$"), item.filterText
+  -- What is typed is compared with what the list shows, so that has to fit.
+  if type(filter) == "string" and filter:match("^[%w_]") and label:sub(1, #filter) ~= filter then label = filter end
+  local more = type(item.labelDetails) == "table" and item.labelDetails or {}
+  local note = more.description or item.detail or ""
+  local about = type(item.documentation) == "table" and item.documentation.value or item.documentation
+  return {
+    trigger = label:gsub("\t", " "), annotation = short(note, 60), kind = KINDS[item.kind],
+    details = type(about) == "string" and html.escape(short(about:match("^%s*([^\n]*)"), 100)) or nil,
+    completion_format = "command",
+    contents = 'lsp_complete {"id":' .. id .. ',"item":' .. i .. "}",
+  }
+end
+
+-- Asks a server and gives `answer` what the editor wants.
+function M.ask(session, view, prefix, at, answer)
+  local can = session.capabilities.completionProvider
+  local before = at > 0 and prefix == "" and view:substr({ at - 1, at }) or nil
+  local typed
+  for _, c in ipairs(type(can) == "table" and can.triggerCharacters or {}) do
+    if c == before then typed = c end
+  end
+  session:cancel(asked[session])
+  local context = { triggerKind = typed and 2 or 1, triggerCharacter = typed }
+  asked[session] = session:ask("textDocument/completion", view, at, { context = context }, function(result)
+    asked[session] = nil
+    result = type(result) == "table" and result or {}
+    local items = result.items or result
+    last = last + 1
+    offered[session] = { id = last, items = items, view = view, at = at, prefix = prefix, session = session }
+    -- Equal matches are shown in the order of the list.
+    local order = {}
+    for i, item in ipairs(items) do
+      if type(item.label) == "string" then order[#order + 1] = i end
+    end
+    local key = function(i) return items[i].sortText or items[i].label end
+    table.sort(order, function(a, b)
+      if key(a) ~= key(b) then return key(a) < key(b) end
+      return a < b
+    end)
+    local list = {}
+    for n, i in ipairs(order) do list[n] = shown(items[i], last, i) end
+    answer(list, { words = #list == 0 and not typed, files = not typed, dynamic = result.isIncomplete == true })
+  end)
+  -- Words of the text make no sense after a dot.
+  return typed ~= nil
+end
+
+function M.forget(session) asked[session] = nil end
+
+-- What the snippets of the editor do not know: a choice becomes its first one.
+local function to_snippet(s)
+  return (s:gsub("%${(%d+)|([^,|}]*)[^}]-|}", "${%1:%2}"))
+end
+
+-- Edits elsewhere, such as an import above. What the user did meanwhile further
+-- down does not matter.
+local function edit_above(o, head, edits)
+  if type(edits) ~= "table" or not edits[1] or o.view:substr({ 0, head.size }) ~= head.text then return end
+  local list = text.to_edits(o.view, edits, o.session.encoding)
+  local above = {}
+  for _, e in ipairs(list or {}) do
+    if e[1]:to() <= head.size then above[#above + 1] = e end
+  end
+  if #above > 0 then o.view:edit(above) end
+end
+
+-- Puts a completion in place of the word, which the editor has removed.
+function M.insert(view, args)
+  local o
+  for _, x in pairs(offered) do
+    if x.id == args.id then o = x end
+  end
+  local item = o and o.items[args.item]
+  if not item then return end
+  local start = o.at - utf8.len(o.prefix)
+  local before, after, keep = 0, 0, ""
+  local new = item.insertText or item.label
+  local e = item.textEdit
+  local range = type(e) == "table" and (e.range or e.insert)
+  if text.is_range(range) and type(e.newText) == "string" then
+    new = e.newText
+    -- The server means the text as it was, but the line has not changed before
+    -- the word, nor after the caret.
+    local line = view:line(view:sel()[1][2])
+    local function column(position)
+      if o.session.encoding == "utf-32" then return position.character end
+      local rest = view:substr({ line[1], start }) .. o.prefix .. view:substr({ start, line[2] })
+      return M.characters(rest, position.character, o.session.encoding)
+    end
+    local first = column(range.start) - (start - line[1])
+    after = math.max(column(range["end"]) - (o.at - line[1]), 0)
+    if first < 0 then before = -first else keep = o.prefix:sub(1, (utf8.offset(o.prefix, first + 1) or 1) - 1) end
+  end
+  if item.insertTextFormat == 2 then new = to_snippet(new) else new = new:gsub("[\\$]", "\\%0") end
+  local can = o.session.capabilities.completionProvider
+  local line = view:line(start)[1]
+  local head = { size = line, text = view:substr({ 0, line }) }
+  if type(item.additionalTextEdits) == "table" then
+    edit_above(o, head, item.additionalTextEdits)
+  elseif type(can) == "table" and can.resolveProvider and o.session.state == "ready" then
+    -- Asked before the server hears of the change, as it is about the old text.
+    o.session:request("completionItem/resolve", item, function(full)
+      if view:is_valid() then edit_above(o, head, type(full) == "table" and full.additionalTextEdits) end
+    end)
+  end
+  local regions = {}
+  for i, r in ipairs(view:sel()) do
+    regions[i] = remex.region(r:from() - before, r:to() + after)
+  end
+  view:set_sel(regions)
+  view:run_command("insert_snippet", { contents = keep:gsub("[\\$]", "\\%0") .. new:gsub("\r\n?", "\n") })
+end
+
+-- How many characters of a line the units of an encoding are.
+function M.characters(line, units, encoding)
+  local n = 0
+  for _, c in utf8.codes(line) do
+    if units <= 0 then break end
+    units = units - (encoding == "utf-16" and (c > 0xffff and 2 or 1) or #utf8.char(c))
+    n = n + 1
+  end
+  return n
+end
+
+return M

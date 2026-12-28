@@ -1,0 +1,20 @@
+[
+	{ "id": "goto", "children": [
+		{ "caption": "Language Server", "id": "lsp", "children": [
+			{ "caption": "Go to Definition", "command": "lsp_goto", "args": {"what": "definition"} },
+			{ "caption": "Go to Type Definition", "command": "lsp_goto", "args": {"what": "typeDefinition"} },
+			{ "caption": "Go to Implementation", "command": "lsp_goto", "args": {"what": "implementation"} },
+			{ "caption": "Find References", "command": "lsp_goto", "args": {"what": "references"} },
+			{ "caption": "-" },
+			{ "caption": "Rename Symbol…", "command": "lsp_rename" },
+			{ "caption": "Show Information", "command": "lsp_hover" },
+			{ "caption": "-" },
+			{ "caption": "Next Problem", "command": "lsp_next_problem" },
+			{ "caption": "Previous Problem", "command": "lsp_next_problem", "args": {"forward": false} },
+			{ "caption": "All Problems…", "command": "lsp_problems" },
+			{ "caption": "-" },
+			{ "caption": "Restart Servers", "command": "lsp_restart" },
+			{ "caption": "Settings…", "command": "edit_settings", "args": {"base_file": "${packages}/Remex LSP/Remex LSP.sublime-settings"} }
+		] }
+	] }
+]

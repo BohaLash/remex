@@ -47,13 +47,26 @@ scope at the first cursor has to match (text commands only).
 
 - With a view: `new`, `load`, `activated`, `deactivated`, `modified`,
   `selection_modified`, `pre_save`, `post_save`, `pre_close`, `close`, `hover`.
+- `modified(view, changes)` gets a list if the options have `changes = true`.
+  Each change has `region`, which was replaced, the new `text`, and where the
+  region began and ended, `from` and `to`, with `row`, `col`, and the column in
+  other units, `utf16` and `utf8`. Each counts in the text that the ones before it
+  left. A small file that another program changed is `modified`, while a large
+  one gets another `load`, which has no changes.
 - With a window: `new_window`, `pre_close_window`.
-- `query_completions(view, prefix, points)` returns a list of completions, as in
-  a `.sublime-completions` file, and `true` to hide all others.
+- `query_completions(view, prefix, points, answer)` returns a list of
+  completions, as in a `.sublime-completions` file, and `true` to hide all
+  others. If it takes longer, return `nil` and call `answer(items, options)`
+  later. It does nothing if the list was closed meanwhile, or if there was
+  another question. `options` may have `words = false` to hide words of the text,
+  `files = false` to hide snippets and completions from files, `dynamic = true`
+  to be asked again with each letter, and `ordered = true` to keep the order.
 - `query_context(view, key, operator, operand, match_all)` returns whether a
   condition of a key binding holds, or `nil` if it is not yours.
 - `text_command(view, name, args)` returns another name and other arguments to
   run instead.
+- `unload()`: the plugin is about to be loaded again, or was removed. `exit()`:
+  the editor quits.
 
 ## Views and windows
 
@@ -71,6 +84,10 @@ The methods of views and windows have the names of the API of Sublime Text:
   if the encoding lacks a character.
 - `view:rowcol(at)` returns two numbers, and
   `view:set_sel(regions)` replaces the selection. There is no `edit`.
+- `view:edit({ { region, text }, ... })` replaces several regions at once. All
+  regions are those before the change, and must not overlap. Outside of a command,
+  as when a program has answered, it is still undone in one step. It returns
+  `false` if the text is read-only.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:changes()` lists the changes that the gutter shows: `region` has the
   lines, and is empty where some were deleted. `old` is the text from before.
@@ -87,6 +104,11 @@ The methods of views and windows have the names of the API of Sublime Text:
   replaces what it shows and keeps its place, and `sheet:show(id, top)` scrolls to
   an element: only as far as needed, or until it is at the `top`. Otherwise it has
   `set_name`, `close`, `is_valid` and `window`, like a view.
+- `window:open_file(path, flags)` adds the numbers in `remex.open_flags`:
+  `position` for a path such as `a.txt:3:1`, `transient` for a preview,
+  `side_by_side`, `new_view`, and `background` for a tab that is not shown. A file
+  of more than 8 MB is read later: `view:is_loading()` tells so, and then there is
+  the event `load`.
 - `window:show_quick_panel(items, on_select, { selected, placeholder,
   on_highlight })` counts items from 1, and passes `nil` if nothing was chosen.
 - `window:show_input_panel(caption, text, on_done, on_change, on_cancel)`
@@ -117,11 +139,49 @@ from packages (`res://`), the disk (`file://`) and `data:`, never from the web.
 | `remex.load_settings("Shout.sublime-settings")` | has `get`, `set` and `save` |
 | `remex.set_timeout(f, ms)` | runs `f` later |
 | `remex.spawn(command, { cwd, input, env }, f)` | runs a program in the background and passes `{code, stdout, stderr}`. Input and output are bytes that nothing changes. In `env`, `false` removes a variable |
-| `remex.find_program(name)` | the path of a program, looked up like in your terminal, or `nil`. Use it for programs that run in an opened folder, as a bare name can lead to one in there |
+| `remex.start(command, options)` | starts a program that [keeps running](#programs-that-keep-running) |
+| `remex.find_program(name, { outside }, f)` | passes the whole path of a program, or `nil`. It is looked up like in your terminal, but not in the folders of the list `outside`. Without `f` it is returned, which can take a moment after the start. Use it for programs that run in an opened folder, as a bare name can lead to one in there |
 | `remex.ask(text, buttons, f)` | passes the number of the button |
 | `remex.file_dialog(options, f)` | |
 | `remex.run_command`, `status_message`, `get_clipboard`, `set_clipboard`, `open_url`, `find_resources`, `load_resource`, `encode_value`, `decode_value`, … | as in `sublime` |
 | `require "Shout.util"` | loads `Packages/Shout/util.lua` |
 
+In JSON, and wherever the editor gets a table, an empty one is an object. Use
+`remex.list()` for an empty list, and `remex.null` for `null` inside of a table.
+Empty lists that come from the editor or from JSON stay lists, while `null` in
+objects is left out.
+
+### Programs that keep running
+
+```lua
+local server = remex.start({ "/usr/bin/some-server" }, {
+  cwd = "/tmp",
+  env = { LANG = "C" },
+  on_output = function(bytes) print(#bytes) end,
+  on_error = function(bytes) print("it says " .. bytes) end,
+  on_exit = function(code, problem) print(code, problem) end,
+})
+server:write("hello\n")
+```
+
+All options may be left out. `on_output` and `on_error` get the bytes as they
+come, so a line or a letter may be split between two calls. `code` is `nil` if
+the program was killed or did not start; then `problem` says why.
+
+`write` never waits. It returns `false` if the program has ended, or if more than
+64 MB are waiting because it does not read. `close` ends its input. `stop` ends
+the program, together with those that it started: none of the functions is called
+after that. `is_running` tells whether it is still there. Programs are also
+stopped when the editor quits and when the plugin is loaded again.
+
+A command is looked for in the `PATH`, which may have folders that depend on
+`cwd`. If a folder of the user is not to be trusted, use `find_program` first. It
+only looks in whole paths, and not in the folders in `outside`.
+
+## How it runs
+
+When a plugin is loaded again, nothing of the old one is called any more: no
+command, event, timer or other function.
+
 A plugin runs on the thread of the editor. One that does not return for 10
-seconds is stopped; use `remex.spawn` for work that takes long.
+seconds is stopped; use `remex.spawn` or `remex.start` for work that takes long.

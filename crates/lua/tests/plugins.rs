@@ -70,6 +70,16 @@ fn positions_and_regions() {
     assert_eq!(eval("remex.find_program('no-such-program')"), "");
     assert_eq!(eval("x = {1, 2}"), "");
     assert_eq!(eval("x"), "[1,2]");
+    assert_eq!(eval("({ a = {}, b = remex.list() }).b"), "[]");
+    assert_eq!(
+        eval("remex.encode_value({ remex.list(), {}, remex.null, remex.list({ 1 }) })"),
+        "[[],{},null,[1]]"
+    );
+    assert_eq!(
+        eval("remex.encode_value(remex.decode_value('[[], {}, [[]], {\"a\": []}]'))"),
+        r#"[[],{},[[]],{"a":[]}]"#
+    );
+    assert_eq!(eval("#remex.decode_value('[]')"), "0");
     assert_eq!(eval("view == window:active_view()"), "true");
     assert!(eval("view:nothing()").contains("there is no such function"));
     assert!(eval("1 +").contains("console:1"));
@@ -119,6 +129,58 @@ fn events_and_contexts() {
     assert!(t.app.check(&c));
     c.operand = Value::Bool(false);
     assert!(!t.app.check(&c));
+}
+
+#[test]
+fn completions_that_arrive_later() {
+    let mut t = with(
+        "lua-later",
+        r#"
+        local ask, n = nil, 0
+        remex.on("query_completions", function(view, prefix, at, answer)
+          ask, n = answer, n + 1
+          return nil, prefix == ""
+        end)
+        remex.app_command("answer", function(args) ask(args.items, args.options) end)
+        remex.app_command("count", function() print("asked " .. n) end)
+        "#,
+    );
+    let shown = |t: &Test| {
+        let shown = t.app.completions.shown.iter();
+        shown.map(|c| c.item.trigger.clone()).collect::<Vec<_>>()
+    };
+    let v = t.open("", "other |");
+    // Nothing else is shown while it is waited for.
+    run(&mut t, "auto_complete", "null");
+    assert!(shown(&t).is_empty());
+    // Who types on gets what fits,
+    t.type_("on");
+    std::thread::sleep(Duration::from_millis(60));
+    t.settle();
+    run(&mut t, "answer", r#"{"items": ["one", "two", "only"]}"#);
+    assert_eq!(shown(&t), ["one", "only"]);
+    // in the order of the plugin if it wants, and is asked again for more.
+    run(&mut t, "auto_complete", "null");
+    run(
+        &mut t,
+        "answer",
+        r#"{"items": ["loon", "on"], "options": {"words": false, "files": false, "ordered": true, "dynamic": true}}"#,
+    );
+    assert_eq!(shown(&t), ["loon"]);
+    t.type_("e");
+    run(&mut t, "answer", r#"{"items": ["one more"]}"#);
+    assert_eq!(shown(&t), ["one more"]);
+    run(&mut t, "count", "null");
+    assert_eq!(t.app.console.last().unwrap(), "asked 3");
+    // Who goes elsewhere gets nothing.
+    run(&mut t, "hide_auto_complete", "null");
+    run(&mut t, "auto_complete", "null");
+    run(&mut t, "answer", r#"{"items": []}"#);
+    run(&mut t, "auto_complete", "null");
+    t.app.select(v, vec![Region::caret(0)]);
+    run(&mut t, "move", r#"{"by": "characters", "forward": true}"#);
+    run(&mut t, "answer", r#"{"items": ["other", "one"]}"#);
+    assert!(shown(&t).is_empty(), "{:?}", shown(&t));
 }
 
 #[test]
@@ -365,4 +427,256 @@ fn endless_plugins_are_stopped() {
         "{:?}",
         t.app.console
     );
+}
+
+fn until_said(t: &mut Test, what: &str) {
+    let said = |t: &Test| t.app.console.iter().any(|l| l.contains(what));
+    let begin = Instant::now();
+    while !said(t) {
+        assert!(begin.elapsed() < Duration::from_secs(10), "no “{what}” in {:?}", t.app.console);
+        t.app.wait(Duration::from_millis(20));
+    }
+}
+
+/// Is there still a process with this number?
+fn runs(pid: &str) -> bool {
+    let out = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+fn until_gone(pid: &str) {
+    let begin = Instant::now();
+    while runs(pid) {
+        assert!(begin.elapsed() < Duration::from_secs(5), "{pid} still runs");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn programs_that_keep_running() {
+    let mut t = with(
+        "lua-start",
+        r#"
+        local p, bytes
+        remex.app_command("cat", function()
+          bytes = {}
+          p = remex.start({ "/bin/cat" }, {
+            on_output = function(b)
+              bytes[#bytes + 1] = b
+              print("got " .. #table.concat(bytes))
+            end,
+            on_exit = function(code, problem)
+              local all = table.concat(bytes)
+              print("ended", code, problem, #all, all:sub(1, 5) == "a\0\xff\xc3b", p:is_running(), p:write("x"))
+            end,
+          })
+          print(p:write("a\0\xff"), p:write("\xc3b"), p:is_running())
+        end)
+        remex.app_command("cat_end", function() p:write(("x"):rep(300000)); p:close(); print(p:write("no")) end)
+        remex.app_command("fail", function()
+          remex.start({ "/no/such/program" }, { on_exit = function(code, problem) print("failed", code, problem) end })
+          remex.start("echo oops >&2; exit 3", {
+            env = { X = "1" }, cwd = "/",
+            on_error = function(b) print("error " .. b) end,
+            on_exit = function(code) print("code " .. code) end,
+          })
+        end)
+        "#,
+    );
+    run(&mut t, "cat", "null");
+    until_said(&mut t, "got 5");
+    assert_eq!(t.app.console[0], "true\ttrue\ttrue");
+    run(&mut t, "cat_end", "null");
+    until_said(&mut t, "ended\t0\tnil\t300005\ttrue\tfalse\tfalse");
+    assert!(t.app.console.iter().any(|l| l == "false"));
+    run(&mut t, "fail", "null");
+    until_said(&mut t, "failed\tnil\tNo such file");
+    until_said(&mut t, "code 3");
+    assert!(t.app.console.iter().any(|l| l == "error oops\n"));
+}
+
+const SLEEPER: &str = r#"
+    -- One that does not end when it is asked to, with a child of its own.
+    remex.app_command("sleeper", function(args)
+      local p = remex.start("trap '' TERM; sleep 100 & echo pid $! $$; while true; do sleep 1; done", {
+        on_output = function(b) print(b:match("pid.*%d")) end,
+        on_exit = function() print("wrong") end,
+      })
+      -- It never reads this.
+      for _ = 1, 100 do
+        if not p:write(("x"):rep(1 << 20)) then return print("full") end
+      end
+    end)
+    remex.on("unload", function() print("unloaded") end)
+    remex.on("exit", function() print("exit") end)
+    remex.set_timeout(function() print("late") end, 1000000)
+"#;
+
+fn sleeper(t: &mut Test) -> Vec<String> {
+    t.app.console.clear();
+    let begin = Instant::now();
+    run(t, "sleeper", "null");
+    until_said(t, "full");
+    // Nobody waits for the program.
+    assert!(begin.elapsed() < Duration::from_secs(2));
+    until_said(t, "pid ");
+    let line = t.app.console.iter().find(|l| l.starts_with("pid ")).unwrap().clone();
+    line.split(' ').skip(1).map(str::to_owned).collect()
+}
+
+#[test]
+fn programs_end_with_their_plugin() {
+    let mut t = with("lua-end", SLEEPER);
+    let pids = sleeper(&mut t);
+    assert!(pids.len() == 2 && pids.iter().all(|p| runs(p)), "{pids:?}");
+    // Loaded again,
+    let file = t.file("Packages/Tool/tool.lua", SLEEPER);
+    t.app.files_changed(&[file]);
+    until_said(&mut t, "unloaded");
+    pids.iter().for_each(|p| until_gone(p));
+    // with all others,
+    let pids = sleeper(&mut t);
+    t.app.emit(remex_editor::plugin::Event::PackagesChanged);
+    until_said(&mut t, "unloaded");
+    pids.iter().for_each(|p| until_gone(p));
+    // and at the end.
+    let pids = sleeper(&mut t);
+    t.app.quit();
+    assert!(t.app.console.iter().any(|l| l == "exit"));
+    pids.iter().for_each(|p| assert!(!runs(p), "{p} still runs"));
+    assert!(!t.app.console.iter().any(|l| l == "wrong"));
+}
+
+#[test]
+fn programs_are_looked_for() {
+    let mut t = with(
+        "lua-find",
+        r#"
+        remex.app_command("find", function(args)
+          remex.find_program(args.name, { outside = args.outside }, function(path) print("found " .. tostring(path)) end)
+        end)
+        "#,
+    );
+    let mut find = |args: &str| {
+        t.app.console.clear();
+        run(&mut t, "find", args);
+        until_said(&mut t, "found");
+        t.app.console.last().unwrap().clone()
+    };
+    assert!(find(r#"{"name": "sh"}"#).starts_with("found /"));
+    assert_eq!(find(r#"{"name": "sh", "outside": ["/"]}"#), "found nil");
+    assert_eq!(find(r#"{"name": "./sh"}"#), "found nil");
+}
+
+#[test]
+fn edits_at_once() {
+    let mut t = with(
+        "lua-edit",
+        r#"
+        remex.app_command("edits", function(args)
+          remex.set_timeout(function()
+            print("done", remex.active_view():edit({
+              { { 6, 8 }, "ZWEI" }, { { 0, 3 }, "" }, { 5, "<" }, { remex.region(5), "é" },
+            }))
+            remex.active_view():edit({ { { 0, 3 }, "x" }, { { 2, 4 }, "y" } })
+          end)
+        end)
+        "#,
+    );
+    let v = t.open("", "żół 𝒳two three|");
+    run(&mut t, "edits", "null");
+    until_said(&mut t, "must not overlap");
+    assert_eq!(t.app.text(v), " 𝒳<étZWEI three");
+    assert_eq!(t.app.console[0], "done\ttrue");
+    t.expect(" 𝒳<étZWEI three|");
+    run(&mut t, "undo", "null");
+    assert_eq!(t.app.text(v), "żół 𝒳two three");
+    t.app.buffer_mut(v).read_only = true;
+    t.app.console.clear();
+    run(&mut t, "edits", "null");
+    until_said(&mut t, "done\tfalse");
+}
+
+#[test]
+fn tabs_in_the_background() {
+    let mut t = with(
+        "lua-background",
+        r#"
+        remex.window_command("open_behind", function(window, args)
+          local view = window:open_file(args.path, remex.open_flags.background)
+          print(view:is_loading(), view:size())
+          remex.on("load", function(v) if v == view then print("loaded", v:is_loading(), v:size()) end end)
+        end)
+        "#,
+    );
+    let v = t.open("", "shown");
+    let mut open = |name: &str, text: &str| {
+        let path = t.file(name, text);
+        t.app.console.clear();
+        run(&mut t, "open_behind", &format!("{{\"path\": \"{}\"}}", path.display()));
+        assert_eq!((t.app.focused_view(), t.app.window(t.w).unwrap().active_view()), (Some(v), Some(v)));
+        t.app.console[0].clone()
+    };
+    assert_eq!(open("small.txt", "abc"), "false\t3");
+    assert_eq!(open("small.txt", "abc"), "false\t3");
+    assert_eq!(open("large.txt", &"x".repeat(9 << 20)), "true\t0");
+    until_said(&mut t, "loaded\tfalse\t9437184");
+    assert_eq!(t.app.window(t.w).unwrap().tabs().count(), 3);
+}
+
+#[test]
+fn changes_of_the_text() {
+    let mut t = with(
+        "lua-text-changes",
+        r#"
+        -- Changes the text again, which must not confuse who follows it.
+        remex.on("modified", function(view)
+          local at = view:find("?", 0, remex.find_flags.literal)
+          if at then view:replace(at, "!!") end
+        end)
+        local copy = "one 𝒳two\nthree"
+        remex.on("load", function(view) copy = view:text() end)
+        remex.on("modified", { changes = true }, function(view, changes)
+          for _, c in ipairs(changes) do
+            local r = c.region
+            local before, after = utf8.offset(copy, r[1] + 1), utf8.offset(copy, r[2] + 1)
+            copy = copy:sub(1, before - 1) .. c.text .. copy:sub(after)
+            print(r, c.text, c.from.row, c.from.col, c.from.utf16, c.from.utf8, c.to.row, c.to.col)
+          end
+          print(copy == view:text() and "same" or "other: " .. copy .. "|" .. view:text())
+        end)
+        "#,
+    );
+    let v = t.app.new_file(t.w);
+    t.app.edit(v, &[(0..0, "one 𝒳two\nthree".into())]);
+    t.app.buffer_mut(v).take_changes();
+    t.app.select(v, vec![Region::caret(9), Region::caret(17)]);
+    run(&mut t, "insert", r#"{"characters": "é"}"#);
+    let take = |t: &mut Test| std::mem::take(&mut t.app.console);
+    assert_eq!(take(&mut t), ["(14, 14)\té\t1\t5\t5\t5\t1\t5", "(6, 6)\té\t0\t6\t7\t9\t0\t6", "same"]);
+    run(&mut t, "undo", "null");
+    assert_eq!(take(&mut t), ["(6, 16)\two\nthree\t0\t6\t7\t9\t1\t6", "same"]);
+    run(&mut t, "redo", "null");
+    run(&mut t, "insert", r#"{"characters": "?"}"#);
+    run(&mut t, "delete_word", r#"{"forward": false}"#);
+    run(&mut t, "insert", r#"{"characters": "a\nb"}"#);
+    run(&mut t, "select_all", "null");
+    run(&mut t, "upper_case", "null");
+    for _ in 0..6 {
+        run(&mut t, "undo", "null");
+    }
+    for _ in 0..6 {
+        run(&mut t, "redo", "null");
+    }
+    let said = take(&mut t);
+    assert!(said.iter().filter(|l| *l == "same").count() > 12, "{said:?}");
+    assert!(!said.iter().any(|l| l.starts_with("other")), "{said:?}");
+    // Another program changes the file.
+    let file = t.file("a.txt", "one\ntwo\n");
+    t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.file("a.txt", "one\n2\ntwo\n");
+    take(&mut t);
+    t.app.files_changed(&[file]);
+    assert_eq!(take(&mut t), ["(4, 4)\t2\n\t1\t0\t0\t0\t1\t0", "same"]);
 }

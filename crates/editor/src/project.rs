@@ -2,6 +2,7 @@
 
 use crate::app::{App, Effect};
 use crate::files::{OpenFlags, remember};
+use crate::plugin::Event;
 use crate::region::{Region, Selection};
 use crate::sidebar::Folder;
 use crate::view::ViewId;
@@ -320,6 +321,10 @@ impl App {
             }
             if text.is_empty() && file.is_none() {
                 b.mark_saved();
+            }
+            // Plugins have heard of the file already, but not of this.
+            if file.is_some() {
+                self.emit(Event::Modified(v));
             }
         }
         if let Some(syntax) = s.str("syntax") {

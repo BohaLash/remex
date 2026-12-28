@@ -171,6 +171,8 @@ pub struct Buffer {
     pub highlighter: Highlighter,
     pub scratch: bool,
     pub read_only: bool,
+    /// Its file is being read on another thread.
+    pub loading: bool,
     /// The file was deleted or moved away.
     pub missing: bool,
     pub huge: Option<Huge>,
@@ -236,6 +238,7 @@ impl Buffer {
             highlighter,
             scratch: false,
             read_only: false,
+            loading: false,
             missing: false,
             huge: None,
             saving: None,
@@ -282,6 +285,7 @@ impl Buffer {
     /// Replaces the text without a trace in the history.
     pub fn load(&mut self, rope: Rope) {
         self.rope = rope;
+        self.changes.clear();
         self.undo.clear();
         self.redo.clear();
         self.change_count += 1;
@@ -388,7 +392,7 @@ impl Buffer {
         self.record_in(&rope, changes);
     }
 
-    pub(crate) fn record_in(&mut self, rope: &Rope, changes: &[(Range<usize>, Vec<u8>)]) {
+    fn record_in(&mut self, rope: &Rope, changes: &[(Range<usize>, Vec<u8>)]) {
         let place = |at: usize| {
             let start = rope.line_start(at);
             let before = rope.text(start..at);
@@ -576,6 +580,24 @@ impl Buffer {
         self.change_count += 1;
         self.revision = revision;
         self.mergeable = false;
+    }
+
+    /// The part of the text before and after some changes that they are in.
+    fn changed(before: &Rope, after: &Rope, batches: &[Batch]) -> (Range<usize>, Range<usize>) {
+        let (mut start, mut rest, mut len) = (before.len(), before.len(), before.len());
+        for edits in batches.iter().map(|b| &b.edits) {
+            let (Some(first), Some(last)) = (edits.first(), edits.last()) else { continue };
+            (start, rest) = (start.min(first.start), rest.min(len - last.old_end));
+            len = len - last.old_end + last.new_end;
+        }
+        (start..before.len() - rest, start..after.len() - rest)
+    }
+
+    /// Keeps what was undone or done again, as one change.
+    pub(crate) fn record_batches(&mut self, before: &Rope, batches: &[Batch]) {
+        let (old, new) = Buffer::changed(before, &self.rope, batches);
+        let text = self.rope.bytes(new);
+        self.record_in(before, &[(old, text)]);
     }
 
     /// Fills in the real line counts of a file that stays on disk.

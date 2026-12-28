@@ -3,21 +3,26 @@
 //! Lua starts only when there is a plugin or something is typed into the
 //! console, so it costs nothing otherwise.
 
+mod process;
+
 use mlua::{Function, Lua, MultiValue, Table, Value as LuaValue, Variadic};
+use process::Process;
 use remex_config::{Map, Value};
 use remex_editor::api::{self, Callbacks};
 use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
-use remex_editor::{App, ViewId, WindowId, complete, environment};
+use remex_editor::{App, ViewId, WindowId};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 /// A plugin that blocks the editor longer than this is stopped.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The name of the metatable that lists have, as an empty one looks like any
+/// other table.
+const LIST: &str = "remex.list";
 
 /// Settings with the key of this name switch plugins off.
 const IGNORED: &str = "ignored_packages";
@@ -33,6 +38,8 @@ pub struct Host {
     app: Cell<Option<NonNull<App>>>,
     /// When the editor began to wait.
     since: Cell<Option<Instant>>,
+    /// Running programs by the number of their callback.
+    processes: RefCell<Vec<(i64, Process)>>,
     me: Weak<Host>,
 }
 
@@ -43,6 +50,7 @@ pub fn install(app: &mut App) {
         own: OnceCell::new(),
         app: Cell::new(None),
         since: Cell::new(None),
+        processes: RefCell::default(),
         me: me.clone(),
     });
     HOST.set(Rc::downgrade(&host));
@@ -134,14 +142,6 @@ impl Host {
             })
         })?;
         let me = self.me.clone();
-        let spawn = lua.create_function(move |_, (command, options, id): (LuaValue, LuaValue, i64)| {
-            // As it is, while text for the editor has to be valid.
-            let input = options.as_table().and_then(|t| t.get::<Option<mlua::LuaString>>("input").ok()?);
-            let input = input.map_or(vec![], |s| s.as_bytes().to_vec());
-            let (command, options) = (from_lua(&command, 0)?, from_lua(&options, 0)?);
-            host(&me)?.with(|app| spawn(app, &command, &options, input, id))
-        })?;
-        let me = self.me.clone();
         let encoded = lua.create_function(move |lua, view: u64| {
             let bytes = host(&me)?.with(|app| {
                 let b = app.buffer(app.views.get(&ViewId(view))?.id);
@@ -150,8 +150,16 @@ impl Host {
             bytes.map(|b| lua.create_string(b)).transpose()
         })?;
         own.set("encoded", encoded)?;
+        for name in ["spawn", "start", "find_program", "write", "stop"] {
+            let me = self.me.clone();
+            let f = move |_: &Lua, (a, b, id): (LuaValue, LuaValue, i64)| host(&me)?.program(name, a, b, id);
+            own.set(name, lua.create_function(f)?)?;
+        }
+        let list = lua.create_table()?;
+        lua.set_named_registry_value(LIST, &list)?;
+        own.set("list", list)?;
+        own.set("null", LuaValue::NULL)?;
         own.set("find_module", find)?;
-        own.set("spawn", spawn)?;
         own.set(
             "traceback",
             lua.create_function(|lua, e: LuaValue| {
@@ -195,6 +203,64 @@ impl Host {
 
     fn args(&self, args: &Value) -> LuaValue {
         self.lua.get().and_then(|l| to_lua(l, args).ok()).unwrap_or(LuaValue::Nil)
+    }
+
+    /// What Lua does with programs. All in one function, as each that Lua can
+    /// call takes room.
+    fn program(&self, what: &str, a: LuaValue, b: LuaValue, id: i64) -> mlua::Result<bool> {
+        let at = self.processes.borrow().iter().position(|p| p.0 == id);
+        match (what, at) {
+            ("write", None) | ("stop", None) => return Ok(false),
+            ("stop", Some(at)) => {
+                self.processes.borrow_mut().remove(at);
+                return Ok(true);
+            }
+            // Without a text the input ends.
+            ("write", Some(at)) => {
+                let process = &self.processes.borrow()[at].1;
+                return Ok(match a {
+                    LuaValue::String(text) => process.write(&text.as_bytes()),
+                    _ => process.close(),
+                });
+            }
+            _ => {}
+        }
+        // As it is, while text for the editor has to be valid.
+        let input = b.as_table().and_then(|t| t.get::<Option<mlua::LuaString>>("input").ok()?);
+        let input = input.map_or(vec![], |s| s.as_bytes().to_vec());
+        let (a, b) = (from_lua(&a, 0)?, from_lua(&b, 0)?);
+        self.with(|app| match what {
+            "spawn" => process::spawn(app, &a, &b, input, id),
+            "start" => self.processes.borrow_mut().push((id, Process::start(app, &a, &b, id))),
+            _ => process::find(app, &a, &b, id),
+        })?;
+        Ok(true)
+    }
+
+    /// A program ran to its end.
+    fn spawned(&self, app: &mut App, id: i64, code: i32, out: &[u8], err: &[u8]) {
+        let table = |lua: &Lua| {
+            let t = lua.create_table()?;
+            t.set("code", code)?;
+            t.set("stdout", lua.create_string(out)?)?;
+            t.set("stderr", lua.create_string(err)?)?;
+            Ok::<_, mlua::Error>(t)
+        };
+        if let Ok(result) = table(self.lua(app)) {
+            self.run::<()>(app, "callback", (id, result));
+        }
+    }
+
+    /// A program wrote something or ended. Nothing is heard of one that was
+    /// stopped.
+    fn process_event(&self, app: &mut App, id: i64, kind: &str, bytes: &[u8], code: Option<i32>) {
+        let Some(at) = self.processes.borrow().iter().position(|p| p.0 == id) else { return };
+        if kind == "exit" {
+            self.processes.borrow_mut().remove(at);
+        }
+        if let Ok(text) = self.lua(app).create_string(bytes) {
+            self.run::<()>(app, "callback", (id, kind, text, code));
+        }
     }
 
     fn command(
@@ -259,9 +325,13 @@ impl PluginHost for Host {
                 (LuaValue::Integer(at as i64), LuaValue::Integer((*zone).into()))
             }
             Event::PostCommand(_, command, args) => (self.args(&command.as_str().into()), self.args(args)),
+            Event::Modified(_) => (self.args(&Value::Array((*app.plugins.changes).clone())), LuaValue::Nil),
             _ => (LuaValue::Nil, LuaValue::Nil),
         };
         self.run::<()>(app, "event", (name, target, a, b));
+        if matches!(event, Event::Exit) {
+            process::stop_all(self.processes.take());
+        }
     }
 
     fn query_context(&self, app: &mut App, view: ViewId, c: &Condition) -> Option<bool> {
@@ -291,12 +361,7 @@ impl PluginHost for Host {
         }
         let rope = app.rope(view);
         let points: Vec<usize> = at.iter().map(|b| rope.byte_to_char(*b)).collect();
-        let found: Option<(LuaValue, bool)> = self.run(app, "completions", (view.0, prefix, points));
-        let Some((items, exclusive)) = found else { return };
-        let items: Vec<_> =
-            from_lua(&items, 0).unwrap_or_default().items().iter().filter_map(complete::from_value).collect();
-        let wishes = complete::Wishes { no_words: exclusive, no_files: exclusive, ..Default::default() };
-        complete::add(app, request, items, wishes);
+        self.run::<()>(app, "completions", (view.0, prefix, points, request));
     }
 
     fn is_enabled(&self, app: &mut App, view: Option<ViewId>, name: &str, args: &Value) -> Option<bool> {
@@ -330,62 +395,6 @@ impl PluginHost for Host {
     }
 }
 
-/// Runs a program on another thread and gives its result to a callback.
-fn spawn(app: &mut App, command: &Value, options: &Value, input: Vec<u8>, id: i64) {
-    let words: Vec<String> = match command {
-        Value::Array(a) => a.iter().filter_map(Value::to_text).collect(),
-        c => vec!["/bin/sh".into(), "-c".into(), c.to_text().unwrap_or_default()],
-    };
-    let handle = app.handle();
-    let mut c = Command::new(words.first().map_or("", |w| w));
-    c.args(words.iter().skip(1)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if let Some(dir) = options.str("cwd") {
-        c.current_dir(dir);
-    }
-    environment::load(app);
-    environment::give(&mut c);
-    for (k, v) in options.get("env").and_then(Value::as_object).iter().flat_map(|m| m.iter()) {
-        match v {
-            Value::Bool(false) => c.env_remove(k),
-            v => c.env(k, v.to_text().unwrap_or_default()),
-        };
-    }
-    std::thread::spawn(move || {
-        let (code, out, err) = match c.spawn() {
-            Ok(mut child) => {
-                let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-                // All pipes at once, as a full one would block the program.
-                let (out, err) = std::thread::scope(|s| {
-                    s.spawn(move || stdin.map(|mut p| p.write_all(&input)));
-                    let err = s.spawn(move || read(err));
-                    (read(out), err.join().unwrap_or_default())
-                });
-                (child.wait().ok().and_then(|s| s.code()).unwrap_or(-1), out, err)
-            }
-            Err(e) => (-1, vec![], e.to_string().into_bytes()),
-        };
-        handle.post(move |app| {
-            let Some(host) = HOST.with_borrow(Weak::upgrade) else { return };
-            let result = host.lua.get().and_then(|lua| {
-                let t = lua.create_table().ok()?;
-                t.set("code", code).ok()?;
-                t.set("stdout", lua.create_string(out).ok()?).ok()?;
-                t.set("stderr", lua.create_string(err).ok()?).ok()?;
-                Some(t)
-            });
-            host.run::<()>(app, "callback", (id, result));
-        });
-    });
-}
-
-fn read(pipe: Option<impl Read>) -> Vec<u8> {
-    let mut out = Vec::new();
-    if let Some(mut p) = pipe {
-        let _ = p.read_to_end(&mut out);
-    }
-    out
-}
-
 fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<LuaValue> {
     Ok(match v {
         Value::Null => LuaValue::Nil,
@@ -397,6 +406,9 @@ fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<LuaValue> {
             let t = lua.create_table_with_capacity(a.len(), 0)?;
             for (i, x) in a.iter().enumerate() {
                 t.raw_set(i + 1, to_lua(lua, x)?)?;
+            }
+            if a.is_empty() {
+                t.set_metatable(Some(lua.named_registry_value(LIST)?))?;
             }
             LuaValue::Table(t)
         }
@@ -416,6 +428,7 @@ fn from_lua(v: &LuaValue, depth: usize) -> mlua::Result<Value> {
     }
     Ok(match v {
         LuaValue::Nil => Value::Null,
+        LuaValue::LightUserData(p) if p.0.is_null() => Value::Null,
         LuaValue::Boolean(b) => Value::Bool(*b),
         LuaValue::Integer(i) => Value::Int(*i),
         LuaValue::Number(f) => Value::Float(*f),
@@ -426,6 +439,9 @@ fn from_lua(v: &LuaValue, depth: usize) -> mlua::Result<Value> {
             if n > 0 {
                 let items = (1..=n).map(|i| from_lua(&t.raw_get(i)?, depth + 1));
                 return Ok(Value::Array(items.collect::<mlua::Result<_>>()?));
+            }
+            if t.metatable().is_some_and(|m| m.raw_get("is_list").unwrap_or(false)) {
+                return Ok(Value::Array(vec![]));
             }
             let mut m = Map::new();
             for pair in t.pairs::<LuaValue, LuaValue>() {

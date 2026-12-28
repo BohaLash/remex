@@ -128,8 +128,14 @@ fn is_wanted(path: &str) -> bool {
 }
 
 impl Package {
-    /// Makes a package of files. `name` is used if it does not tell its own.
+    /// Makes a package of files for this editor. `name` is used if it does not
+    /// tell its own.
     pub fn new(files: Files, name: &str) -> Result<Package, String> {
+        Package::read(files, name).and_then(|(p, needs)| check_version(&p.name, needs.as_deref()).map(|()| p))
+    }
+
+    /// Also takes a package for a later version, and tells which.
+    pub fn read(files: Files, name: &str) -> Result<(Package, Option<String>), String> {
         let mut files: Files = files.into_iter().filter(|f| is_wanted(&f.0)).collect();
         files.sort();
         let manifest = files.iter().find(|f| f.0 == MANIFEST);
@@ -138,7 +144,6 @@ impl Package {
         let text = |k: &str| about.get(k).and_then(Value::to_text).unwrap_or_default();
         let name = about.str("name").unwrap_or(name).to_owned();
         check_name(&name)?;
-        check_version(&name, about.str("remex"))?;
         let end = |f: &str| f.rsplit_once('.').map_or("", |e| e.1).to_owned();
         let top = |kind: &str| files.iter().any(|f| !f.0.contains('/') && end(&f.0) == kind);
         if top("py") {
@@ -155,7 +160,8 @@ impl Package {
         if about.is_null() && !files.iter().any(|f| used(&f.0)) {
             return Err(format!("“{name}” has nothing in it that Remex can use."));
         }
-        Ok(Package { name, version: text("version"), description: text("description"), files })
+        let needs = about.str("remex").map(str::to_owned);
+        Ok((Package { name, version: text("version"), description: text("description"), files }, needs))
     }
 
     /// The archive for the disk or for downloads. The same files always make
@@ -324,7 +330,9 @@ mod tests {
         assert!(no(&[("main.rs", "")], "x").contains("nothing"));
         assert!(no(&[("x.py", ""), ("x.sublime-keymap", "")], "x").contains("Python"));
         assert!(no(&[("remex.json", "{")], "x").contains("remex.json"));
-        assert!(no(&[("remex.json", r#"{"remex": "99.0"}"#)], "x").contains("Remex 99.0"));
+        let later = [("remex.json", r#"{"remex": "99.0"}"#)];
+        assert!(no(&later, "x").contains("Remex 99.0"));
+        assert_eq!(Package::read(files(&later), "x").unwrap().1.unwrap(), "99.0");
         for name in ["", "User", "default", "a/b", "..", ".x", "a:b", " a", "a\nb"] {
             assert!(no(&[("x.lua", "")], name).contains("name"), "{name}");
         }

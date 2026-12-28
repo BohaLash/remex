@@ -404,6 +404,7 @@ dependencies = [
 name = "remex-lua"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mlua",
  "remex-config",
  "remex-editor",

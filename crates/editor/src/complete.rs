@@ -406,13 +406,14 @@ fn ask(app: &mut App, v: ViewId, prefix: &str) {
     }
 }
 
-/// Completions of a plugin, which may come late.
-pub fn add(app: &mut App, request: u64, items: Vec<Completion>, wishes: Wishes) {
+/// Completions of a plugin, which may come late. Without items it only wishes
+/// something until they are there.
+pub fn add(app: &mut App, request: u64, items: Option<Vec<Completion>>, wishes: Wishes) {
     if app.completions.request != request || app.completions.view.is_none() {
         return;
     }
     let c = &mut app.completions;
-    if std::mem::take(&mut c.stale) {
+    if items.is_some() && std::mem::take(&mut c.stale) {
         c.given.clear();
         c.dynamic = false;
         c.answered = c.asked;
@@ -424,7 +425,7 @@ pub fn add(app: &mut App, request: u64, items: Vec<Completion>, wishes: Wishes) 
         c.files.clear();
     }
     c.dynamic |= wishes.dynamic;
-    c.given.splice(0..0, items.into_iter().map(|i| (i, wishes.ordered)));
+    c.given.splice(0..0, items.into_iter().flatten().map(|i| (i, wishes.ordered)));
     filter(app);
     app.redraw = true;
 }
@@ -503,14 +504,14 @@ pub fn select(app: &mut App, by: isize) {
 
 /// Opens, updates or closes the list after a command.
 pub fn after_command(app: &mut App, v: ViewId, name: &str, modified: bool) {
-    let visible = app.completions.is_visible(v);
     if matches!(name, "auto_complete" | "commit_completion" | "expand_snippet") || app.completions.committing
     {
         return;
     }
     let at = app.view(v).selection.first().b;
     let rope = &app.rope(v);
-    if visible {
+    // Also while there is nothing to see yet, as plugins may answer later.
+    if app.completions.view == Some(v) {
         let word = m::word_before(rope, at, &app.view(v).options);
         if modified
             && matches!(name, "insert" | "left_delete")
@@ -526,7 +527,9 @@ pub fn after_command(app: &mut App, v: ViewId, name: &str, modified: bool) {
             app.completions.hide();
         }
     }
-    if app.completions.is_visible(v) || name != "insert" || !modified {
+    // The answer that is on its way will be for this word, too.
+    let waits = app.completions.view == Some(v) && app.completions.stale;
+    if waits || app.completions.is_visible(v) || name != "insert" || !modified {
         return;
     }
     let settings = &app.view(v).settings;

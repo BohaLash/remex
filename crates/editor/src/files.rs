@@ -31,6 +31,8 @@ pub struct OpenFlags {
     /// Line and column to go to, both starting at 1.
     pub at: Option<(usize, usize)>,
     pub side_by_side: bool,
+    /// Add a tab at the end without showing it, unless it is the first one.
+    pub background: bool,
 }
 
 /// Splits `file:12:3` into its parts.
@@ -100,6 +102,7 @@ impl App {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         let existing = self.view_of_file(&path);
         let view = match existing {
+            Some(v) if flags.background => return Some(v),
             Some(v) if !flags.new_view => {
                 if self.window_of(v) != Some(window) && self.window_of(v).is_some() {
                     let buffer = self.view(v).buffer;
@@ -121,7 +124,7 @@ impl App {
                 self.buffer_mut(v).file = Some(path.clone());
                 self.add_tab(window, v, flags);
                 self.load_file(v, None);
-                if !flags.transient {
+                if !flags.transient && !flags.background {
                     self.remember_file(&path);
                 }
                 v
@@ -161,6 +164,10 @@ impl App {
         let blank = w.widgets.remove(BLANK).filter(|b| *b != view);
         let g = w.active_group;
         let group = &mut w.groups[g];
+        if flags.background && group.active.is_some() {
+            group.tabs.push(view);
+            return self.refresh_settings(view);
+        }
         if flags.transient {
             replaced = group.transient.replace(view);
         } else {
@@ -274,12 +281,14 @@ impl App {
         let size = std::fs::metadata(&path).map_or(0, |m| m.len());
         if size > QUICK && size < huge_from {
             let handle = self.handle();
-            self.buffer_mut(view).read_only = true;
+            let b = self.buffer_mut(view);
+            (b.read_only, b.loading) = (true, true);
             std::thread::spawn(move || {
                 let result = load(&path, fallback, force, huge_from);
                 handle.post(move |app| {
                     if app.views.contains_key(&view) {
-                        app.buffer_mut(view).read_only = false;
+                        let b = app.buffer_mut(view);
+                        (b.read_only, b.loading) = (false, false);
                         app.loaded(view, result);
                     }
                 });
@@ -805,6 +814,9 @@ impl App {
         buffer.mark_saved();
         let text = buffer.rope.clone();
         buffer.set_reference(|r| r.file = Some(text));
+        if a.len() != len || prefix < len {
+            self.emit(Event::Modified(view));
+        }
         self.redraw = true;
     }
 

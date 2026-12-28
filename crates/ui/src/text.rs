@@ -1053,16 +1053,17 @@ fn carets(
 
 fn annotations(p: &mut Painter, app: &App, v: ViewId, s: &ColorScheme, rows: &[Row], text: Rect, h: f32) {
     let font = p.backend.font(&FontSpec { family: String::new(), size: 11.0, bold: false, italic: false });
+    // Where the next one of each row ends.
+    let mut ends = vec![text.right() - 8.0; rows.len()];
     for set in app.view(v).regions.values().filter(|s| !s.annotations.is_empty()) {
         let color = scope_color(s, &set.scope);
         for (r, note) in set.regions.iter().zip(&set.annotations) {
-            let Some(row) =
-                rows.iter().find(|row| row.layout.range.start <= r.b && r.b <= row.layout.range.end)
-            else {
-                continue;
-            };
+            let here = |row: &Row| row.layout.range.start <= r.b && r.b <= row.layout.range.end;
+            let Some(i) = rows.iter().position(here) else { continue };
+            let row = &rows[i];
             let w = p.text_width(font, note) + 14.0;
-            let left = (text.right() - w - 8.0).max(text.x + row.end_x + 12.0);
+            let left = (ends[i] - w).max(text.x + row.end_x + 12.0);
+            ends[i] = left - 4.0;
             let r = Rect::new(left, row.y + 1.0, w, h - 2.0);
             p.rounded(r, color.with_alpha(0.18), 3.0);
             p.label(font, note, r.inset([7.0, 0.0, 0.0, 0.0]), color);

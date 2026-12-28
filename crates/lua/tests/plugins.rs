@@ -360,5 +360,9 @@ fn endless_plugins_are_stopped() {
         "#,
     );
     run(&mut t, "spin", "null");
-    assert!(t.app.console.iter().any(|l| l.contains("blocked the editor for too long")), "{:?}", t.app.console);
+    assert!(
+        t.app.console.iter().any(|l| l.contains("blocked the editor for too long")),
+        "{:?}",
+        t.app.console
+    );
 }

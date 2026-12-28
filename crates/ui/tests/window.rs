@@ -430,6 +430,23 @@ fn completions_and_popups() {
 }
 
 #[test]
+fn annotations_share_a_line() {
+    let mut s = Screen::new("ui-annotations");
+    let v = s.t.open("", "one\ntwo");
+    for (key, at, text) in [("a", 1, "first <b>"), ("b", 3, "second"), ("c", 5, "other")] {
+        let set = remex_editor::view::RegionSet {
+            regions: vec![Region::caret(at)],
+            annotations: vec![text.into()],
+            ..Default::default()
+        };
+        s.t.app.view_mut(v).regions.insert(key.into(), set);
+    }
+    let (first, second, other) = (s.find("first <b>"), s.find("second"), s.find("other"));
+    assert_eq!(first.1, second.1);
+    assert!(second.0 + 60.0 < first.0 && first.1 < other.1, "{first:?} {second:?} {other:?}");
+}
+
+#[test]
 fn phantoms() {
     use remex_editor::phantom::{Phantom, Place};
     let mut s = Screen::new("ui-phantoms");

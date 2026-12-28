@@ -1,0 +1,17 @@
+[
+	{ "caption": "Git: Stage Change", "command": "remex_git_stage", "args": { "what": "change" } },
+	{ "caption": "Git: Stage Selected Lines", "command": "remex_git_stage", "args": { "what": "lines" } },
+	{ "caption": "Git: Stage File", "command": "remex_git_stage", "args": { "what": "file" } },
+	{ "caption": "Git: Unstage Change", "command": "remex_git_unstage", "args": { "what": "change" } },
+	{ "caption": "Git: Unstage Selected Lines", "command": "remex_git_unstage", "args": { "what": "lines" } },
+	{ "caption": "Git: Unstage File", "command": "remex_git_unstage", "args": { "what": "file" } },
+	{ "caption": "Git: Stage or Unstage Files…", "command": "remex_git_choose_files" },
+	{ "caption": "Git: Show Changes…", "command": "remex_git_show_changes" },
+	{ "caption": "Git: Show Staged Changes", "command": "remex_git_show_staged" },
+	{ "caption": "Git: Commit…", "command": "remex_git_commit" },
+	{ "caption": "Git: Blame Line", "command": "remex_git_blame", "args": { "mode": "line" } },
+	{ "caption": "Git: Blame Selected Lines", "command": "remex_git_blame", "args": { "mode": "selection" } },
+	{ "caption": "Git: Blame File", "command": "remex_git_blame", "args": { "mode": "file" } },
+	{ "caption": "Git: Hide Blame", "command": "remex_git_hide_blame" },
+	{ "caption": "Git: Show Commit of Line", "command": "remex_git_show_commit" }
+]

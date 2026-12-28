@@ -1,0 +1,17 @@
+[
+	{ "caption": "-", "id": "diff" },
+	{
+		"caption": "Git",
+		"id": "remex_git",
+		"children":
+		[
+			{ "caption": "Stage Change", "command": "remex_git_stage", "args": { "what": "change" } },
+			{ "caption": "Stage Selected Lines", "command": "remex_git_stage", "args": { "what": "lines" } },
+			{ "caption": "Unstage Change", "command": "remex_git_unstage", "args": { "what": "change" } },
+			{ "caption": "Unstage Selected Lines", "command": "remex_git_unstage", "args": { "what": "lines" } },
+			{ "caption": "-" },
+			{ "caption": "Blame Line", "command": "remex_git_blame", "args": { "mode": "line" } },
+			{ "caption": "Show Commit of Line", "command": "remex_git_show_commit" }
+		]
+	}
+]

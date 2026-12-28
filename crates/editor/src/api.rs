@@ -950,6 +950,21 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
             change(app, v, vec![(region(&places, a.get(0))?.range(), vec![])]);
             Value::Null
         }
+        // Several changes at once, as `[region, text]`.
+        "edit" => {
+            let one = |c: &Value| -> Result<_, String> {
+                let c = c.items();
+                let text = c.get(1).and_then(Value::as_str).ok_or("a change has a region and a text")?;
+                Ok((region(&places, &c[0])?.range(), text.as_bytes().to_vec()))
+            };
+            let mut changes = a.get(0).items().iter().map(one).collect::<Result<Vec<_>, _>>()?;
+            changes.sort_by_key(|c| (c.0.start, c.0.end));
+            if changes.windows(2).any(|w| w[1].0.start < w[0].0.end) {
+                return Err("changes must not overlap".into());
+            }
+            change(app, v, changes);
+            Value::Null
+        }
         "sel" => list(&*app.view(v).selection, |r| from_region(&places, r)),
         "sel_at" => app.view(v).selection.get(a.index(0)).map(|r| from_region(&places, r)).into(),
         "set_sel" => {

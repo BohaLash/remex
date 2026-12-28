@@ -220,3 +220,26 @@ fn phantoms() {
     run(&mut t, "no_hint", "null");
     assert!(t.app.view(v).phantoms().is_empty());
 }
+
+#[test]
+fn several_changes() {
+    let mut t = with(
+        "lua-table",
+        r#"
+        remex.text_command("change", function(view)
+          view:edit { { remex.region(5, 6), "\t" }, { remex.region(0, 1), "ää" }, { remex.region(1), "+" } }
+        end)
+        remex.text_command("clash", function(view)
+          view:edit { { remex.region(0, 3), "" }, { remex.region(2, 4), "" } }
+        end)
+        "#,
+    );
+    let v = t.open("", "żó\nab\ncd\nef|");
+    t.app.view_mut(v).settings.set("translate_tabs_to_spaces", Value::Bool(true));
+    run(&mut t, "change", "null");
+    t.expect("ää+ó\nab\tcd\nef|");
+    run(&mut t, "undo", "null");
+    run(&mut t, "clash", "null");
+    t.expect("żó\nab\ncd\nef|");
+    assert!(t.app.console.iter().any(|l| l.contains("must not overlap")), "{:?}", t.app.console);
+}

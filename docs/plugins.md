@@ -47,6 +47,8 @@ scope at the first cursor has to match (text commands only).
 
 - With a view: `new`, `load`, `activated`, `deactivated`, `modified`,
   `selection_modified`, `pre_save`, `post_save`, `pre_close`, `close`, `hover`.
+- `post_command(view, name, args)` after a command that the user ran. `view` is
+  `nil` if there was none.
 - With a window: `new_window`, `pre_close_window`.
 - `query_completions(view, prefix, points)` returns a list of completions, as in
   a `.sublime-completions` file, and `true` to hide all others.
@@ -67,7 +69,10 @@ The methods of views and windows have the names of the API of Sublime Text:
 `window:open_file`, `window:folders` and so on. These differ:
 
 - `view:text()` is the whole text, `view:rowcol(at)` returns two numbers, and
-  `view:set_sel(regions)` replaces the selection. There is no `edit`.
+  `view:set_sel(regions)` replaces the selection. No method takes an `edit`.
+- `view:edit({ { region, text }, ... })` makes several changes at once. The
+  regions are those before all of them, and must not overlap. Unlike `insert`
+  and `replace`, it never turns tabs into spaces.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:show_popup(html, { at, max_width, max_height, on_navigate, on_hide })`
 - `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows

@@ -1,0 +1,19 @@
+{
+	// Show CSV files with their columns below each other. “CSV: Toggle Aligned
+	// Columns” changes it for one file.
+	"align": true,
+
+	// Numbers are at the right edge of their column.
+	"numbers_at_right": true,
+
+	// Space between columns, in characters.
+	"gap": 2,
+
+	// Columns do not get wider than this. Longer cells move what follows them.
+	"max_width": 60,
+
+	// Lines that begin with this are comments, which commands leave alone. They are
+	// rows if they have as many cells as the others: “#id,name” or “# id,name,n”.
+	// Empty if there are no comments.
+	"comment": "#"
+}

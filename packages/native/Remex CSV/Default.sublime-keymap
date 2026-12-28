@@ -1,0 +1,8 @@
+[
+	{ "keys": ["ctrl+alt+right"], "command": "csv_move", "args": {"forward": true}, "context": [
+		{ "key": "selector", "operator": "equal", "operand": "text.csv" }
+	] },
+	{ "keys": ["ctrl+alt+left"], "command": "csv_move", "args": {"forward": false}, "context": [
+		{ "key": "selector", "operator": "equal", "operand": "text.csv" }
+	] }
+]

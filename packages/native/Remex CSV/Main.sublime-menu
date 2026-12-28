@@ -1,0 +1,25 @@
+[
+	{ "id": "tools", "children": [
+		{ "caption": "CSV", "id": "csv", "children": [
+			{ "caption": "Sort Column Ascending", "command": "csv_sort" },
+			{ "caption": "Sort Column Descending", "command": "csv_sort", "args": {"reverse": true} },
+			{ "caption": "-" },
+			{ "caption": "Filter by Column…", "command": "csv_filter" },
+			{ "caption": "Filter by Value of This Cell", "command": "csv_filter", "args": {"this": true} },
+			{ "caption": "Show All Rows", "command": "csv_show_all" },
+			{ "caption": "-" },
+			{ "caption": "Move Column Left", "command": "csv_move_column", "args": {"forward": false} },
+			{ "caption": "Move Column Right", "command": "csv_move_column", "args": {"forward": true} },
+			{ "caption": "Add Column Before", "command": "csv_add_column", "args": {"after": false} },
+			{ "caption": "Add Column After", "command": "csv_add_column", "args": {"after": true} },
+			{ "caption": "Delete Column", "command": "csv_delete_column" },
+			{ "caption": "-" },
+			{ "caption": "Select Column", "command": "csv_select_column" },
+			{ "caption": "Copy Column", "command": "csv_copy_column" },
+			{ "caption": "-" },
+			{ "caption": "Toggle Aligned Columns", "command": "csv_toggle_align" },
+			{ "caption": "Toggle Header Row", "command": "csv_toggle_header" },
+			{ "caption": "Choose Delimiter…", "command": "csv_set_delimiter" }
+		] }
+	] }
+]

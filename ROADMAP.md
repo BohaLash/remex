@@ -21,7 +21,8 @@ installed as a [package](docs/packages.md).
 - [ ] **EditorConfig**: indentation and line endings from `.editorconfig`
 - [ ] **Git**: blame, and staging single changes
 - [ ] **Markdown preview**
-- [ ] **CSV**: aligned columns, and work as with a table: sort, filter, move, add
-      and delete columns. Colors for the columns are built in already.
+- [x] **[CSV](docs/csv.md)**: aligned columns, and work as with a table: sort,
+      filter, move, add and delete columns. Colors for the columns are built in
+      already.
 
 Ideas are welcome: please open an issue.

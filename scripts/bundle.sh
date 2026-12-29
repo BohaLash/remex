@@ -18,8 +18,8 @@ if [ $# -eq 0 ]; then
 else
 	for target in "$@"; do
 		# Rust makes much bigger programs for Intel. Copying fewer functions into
-		# others takes 0.4 MB off, and makes nothing more than 4% slower.
-		case $target in x86_64-*) flags="-Cllvm-args=-inline-threshold=100" ;; *) flags= ;; esac
+		# others takes 0.5 MB off, and makes nothing more than some 4% slower.
+		case $target in x86_64-*) flags="-Cllvm-args=-inline-threshold=50" ;; *) flags= ;; esac
 		RUSTFLAGS="${RUSTFLAGS:-} $flags" cargo build --release -p remex --target "$target"
 		programs="$programs target/$target/release/remex"
 	done

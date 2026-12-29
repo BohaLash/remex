@@ -4,6 +4,7 @@ mod common;
 
 use common::Test;
 use remex_config::Value;
+use remex_editor::{Region, ViewId};
 
 #[test]
 fn many_changes_at_once() {
@@ -63,4 +64,41 @@ fn many_changes_at_once() {
             same(&mut t, &after);
         }
     }
+}
+
+/// A plugin with a lot to change can go from the end to the start, one part after
+/// the other, and make it one step. Undoing that is like undoing a single change.
+#[test]
+fn glued_changes_are_like_one() {
+    let mut t = Test::new("glued-changes");
+    let text = "one two\nthree four\n".repeat(200);
+    let changes: Vec<_> = (0..200)
+        .map(|i| (i * 19 + 3..i * 19 + 4 + i % 7, ["", "\n\n", "é", "x\ny"][i % 4].as_bytes().to_vec()))
+        .collect();
+    // All at once, and in parts of several sizes.
+    let mut results = vec![];
+    for size in [200, 1, 7] {
+        let v = t.open("", &text);
+        let marks = |t: &Test, v: ViewId| t.app.view(v).regions["marks"].regions.clone();
+        let regions = (0..text.len()).step_by(5).map(|i| Region::new(i, i + 3)).collect();
+        t.app
+            .view_mut(v)
+            .regions
+            .insert("marks".into(), remex_editor::view::RegionSet { regions, ..Default::default() });
+        t.run("mark_undo_groups_for_gluing", "");
+        for part in changes.rchunks(size) {
+            t.app.step(v, "", &Value::Null, |app| !app.edit_all(v, part).is_empty());
+        }
+        t.run("glue_marked_undo_groups", "");
+        let after = t.app.text(v);
+        t.run("undo", "");
+        assert_eq!(t.app.text(v), text);
+        let undone = (marks(&t, v), t.app.view(v).row_count());
+        t.run("redo", "");
+        assert_eq!(t.app.text(v), after);
+        assert_eq!(t.app.view(v).row_count(), after.lines().count() + 1);
+        results.push((after, undone, marks(&t, v)));
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0], results[2]);
 }

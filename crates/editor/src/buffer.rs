@@ -105,6 +105,24 @@ impl Batch {
         self.edits.is_empty()
     }
 
+    /// Both as one, if `next` only changed text before all that this one did.
+    fn join(&mut self, next: &Batch) -> bool {
+        let (Some(first), Some(last)) = (self.edits.first(), next.edits.last()) else { return false };
+        // Two at the same place would have to keep their order.
+        if last.old_end > first.start || last.start == first.start {
+            return false;
+        }
+        let shift = last.new_end as isize - last.old_end as isize;
+        let lines: isize = next.edits.iter().map(|e| e.added as isize - e.removed as isize).sum();
+        for e in &mut self.edits {
+            e.new_start = (e.new_start as isize + shift) as usize;
+            e.new_end = (e.new_end as isize + shift) as usize;
+            e.line = (e.line as isize + lines) as usize;
+        }
+        self.edits.splice(0..0, next.edits.iter().copied());
+        true
+    }
+
     /// Lines with edits: the first one, and how many line breaks were removed
     /// and added from there on. Those close to each other are one, as following
     /// each edit takes long if there are many.
@@ -584,7 +602,12 @@ impl Buffer {
         let mut commands = vec![Value::Array(vec![all.command.into(), all.args])];
         for s in steps {
             all.after = s.after;
-            all.batches.extend(s.batches);
+            // Each takes a moment when it is undone, which counts if there are many.
+            for b in s.batches {
+                if !all.batches.last_mut().is_some_and(|last| last.join(&b)) {
+                    all.batches.push(b);
+                }
+            }
             all.sel_after = s.sel_after;
             all.revisions.1 = s.revisions.1;
             commands.push(Value::Array(vec![s.command.into(), s.args]));

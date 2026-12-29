@@ -28,6 +28,8 @@ local function shown(item, id, i)
   if type(filter) == "string" and filter:match("^[%w_]") and label:sub(1, #filter) ~= filter then label = filter end
   local more = type(item.labelDetails) == "table" and item.labelDetails or {}
   local note = more.description or item.detail or ""
+  -- Functions of one name only differ in what they take.
+  if type(more.detail) == "string" and more.detail ~= "" then note = more.detail .. " " .. tostring(note) end
   local about = type(item.documentation) == "table" and item.documentation.value or item.documentation
   return {
     trigger = label:gsub("\t", " "), annotation = short(note, 60), kind = KINDS[item.kind],

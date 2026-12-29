@@ -566,6 +566,8 @@ fn random_tables() {
             }
         }
         t.run(command, args);
+        // A slow machine does it in several parts.
+        assert!(t.until(|app| !app.view(v).status.contains_key("csv_job")));
         clean(&t);
         let (text_after, expected) = (t.app.text(v), write(&after, sep));
         // One without which nothing would be left, or that is at the edge.

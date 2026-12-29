@@ -45,6 +45,11 @@ fn many_changes_at_once() {
                     (0..t.app.rope(v).line_count()).map(|l| t.app.view(v).first_row(l)).collect::<Vec<_>>()
                 };
                 assert!(rows(v) == rows(new));
+                // Looking at single places gives up early on a slow machine.
+                for v in [v, new] {
+                    let all = 0..t.app.rope(v).len();
+                    t.app.buffer_mut(v).scopes_in(all);
+                }
                 for _ in 0..20 {
                     let at = t.app.rope(v).floor_char(random(text.len()));
                     let scopes = |t: &mut Test, v| t.app.buffer_mut(v).scope_at(at);

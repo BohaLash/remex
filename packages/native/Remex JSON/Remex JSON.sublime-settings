@@ -1,0 +1,6 @@
+{
+	// The largest text that is changed in place, in MB. It may take several times as
+	// much memory for a while. Of larger files the result goes to a new file beside
+	// them, which takes little memory. With 0 that is always so.
+	"max_size_in_memory": 256
+}

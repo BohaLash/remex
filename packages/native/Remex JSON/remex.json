@@ -1,5 +1,5 @@
 {
 	"name": "Remex JSON",
 	"version": "0.1.0",
-	"description": "Formats JSON, or puts it into one line, also in very large files"
+	"description": "Formats JSON, or puts it into one line, also files that are larger than the memory"
 }

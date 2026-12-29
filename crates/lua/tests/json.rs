@@ -363,3 +363,150 @@ fn files_on_the_disk() {
     let (new, says) = open("damaged.json", &bytes);
     assert!(new == bytes && says.contains("cannot be read"), "{says}");
 }
+
+fn limit(t: &mut Test, value: &str) {
+    let text = format!(r#"{{"max_size_in_memory": {value}}}"#);
+    t.file("Packages/User/Remex JSON.sublime-settings", &text);
+    t.app.reload_packages();
+}
+
+/// The files of a folder.
+fn files(dir: &Path) -> Vec<String> {
+    let list = std::fs::read_dir(dir).unwrap().flatten();
+    let mut names: Vec<_> = list.map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+fn read(path: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()
+}
+
+#[test]
+fn the_limit_is_a_setting() {
+    let mut t = start("json-limit");
+    let path = t.file("data/a.json", "[1]");
+    let v = t.app.open_file(t.w, &path, Default::default()).unwrap();
+    for (value, in_place) in [("1", true), ("0", false), ("0.5", true), ("\"x\"", true), ("-1", true)] {
+        limit(&mut t, value);
+        t.app.activate(t.w, v);
+        t.run("json_format", "");
+        done(&mut t, v);
+        assert_eq!(t.app.text(v), if in_place { "[\n\t1\n]" } else { "[1]" }, "{value}: {}", message(&t));
+        if in_place {
+            t.run("undo", "");
+        }
+    }
+    assert_eq!(files(path.parent().unwrap()), ["a.formatted.json", "a.json"]);
+    // What is selected always stays in its file.
+    limit(&mut t, "0");
+    t.app.activate(t.w, v);
+    t.app.select(v, vec![Region::new(0, 3)]);
+    t.run("json_format", "");
+    assert!(message(&t).contains("max_size_in_memory"), "{}", message(&t));
+}
+
+#[test]
+fn larger_files_go_to_a_new_one() {
+    let mut t = start("json-new-file");
+    limit(&mut t, "0.1");
+    let text = many(100_000);
+    let path = t.file("data/a.json", &text);
+    let dir = path.parent().unwrap().to_owned();
+    let v = t.app.open_file(t.w, &path, Default::default()).unwrap();
+    assert!(t.until(|a| !a.buffer(v).loading));
+    t.run("json_format", "");
+    assert!(t.app.view(v).status["json"].starts_with("Formatting"));
+    // Its name tells that it is not complete.
+    assert_eq!(files(&dir), ["a.formatted.json.part", "a.json"]);
+    done(&mut t, v);
+    assert_eq!(files(&dir), ["a.formatted.json", "a.json"], "{}", message(&t));
+    assert!(message(&t).contains("a.formatted.json"), "{}", message(&t));
+    assert!(read(&path) == text && t.app.text(v) == text && !t.app.buffer(v).is_dirty());
+    let new = t.app.focused_view().unwrap();
+    assert_eq!(t.app.buffer(new).file.as_deref(), Some(&*dir.join("a.formatted.json")));
+    assert!(t.until(|a| !a.buffer(new).loading));
+    let formatted = t.app.text(new);
+    assert!(formatted.starts_with("[\n\t{\n\t\t\"id\": 0,\n\t\t\"name\": \"żółw 0\",\n"));
+
+    // Back again, while another tab is used: that one stays.
+    t.run("json_minify", "");
+    t.app.activate(t.w, v);
+    done(&mut t, new);
+    assert_eq!(t.app.focused_view(), Some(v));
+    assert!(read(&dir.join("a.formatted.min.json")) == text);
+
+    // Files that are there are never replaced.
+    t.run("json_format", "");
+    done(&mut t, v);
+    assert!(read(&dir.join("a.formatted 2.json")) == formatted);
+    // One that is formatted already needs no copy.
+    let before = files(&dir);
+    t.app.activate(t.w, new);
+    t.run("json_format", "");
+    done(&mut t, new);
+    assert!(message(&t).contains("nothing to change"), "{}", message(&t));
+
+    // Nothing is left of what does not come to its end.
+    t.app.activate(t.w, v);
+    t.run("json_format", "");
+    assert_eq!(files(&dir).len(), before.len() + 1);
+    t.type_(" ");
+    done(&mut t, v);
+    assert!(message(&t).contains("stopped"), "{}", message(&t));
+    assert_eq!(files(&dir), before);
+    // What is on the disk is not what is shown now.
+    t.run("json_format", "");
+    assert!(message(&t).contains("Save it"), "{}", message(&t));
+    t.run("undo", "");
+    t.run("json_format", "");
+    t.run("close_file", "");
+    t.settle();
+    assert_eq!(files(&dir), before);
+    let v = t.app.open_file(t.w, &path, Default::default()).unwrap();
+    assert!(t.until(|a| !a.buffer(v).loading));
+    t.run("json_format", "");
+    assert_eq!(files(&dir).len(), before.len() + 1);
+    t.app.emit(remex_editor::plugin::Event::Exit);
+    assert_eq!(files(&dir), before);
+}
+
+#[test]
+fn a_result_that_gets_too_large_goes_to_a_new_file() {
+    let mut t = start("json-grows");
+    limit(&mut t, "0.1");
+    let path = t.file("data/a.json", &format!("[{}1]", "[[1]],".repeat(10_000)));
+    let v = t.app.open_file(t.w, &path, Default::default()).unwrap();
+    t.run("json_format", "");
+    let new = path.with_file_name("a.formatted.json");
+    assert!(t.until(|_| new.exists()), "{}", message(&t));
+    done(&mut t, v);
+    assert!(read(&new).starts_with("[\n\t[\n\t\t[\n\t\t\t1\n\t\t]\n\t],\n") && !t.app.buffer(v).is_dirty());
+}
+
+#[test]
+fn mistakes_and_bytes_in_large_files() {
+    let mut t = start("json-new-mistakes");
+    limit(&mut t, "0.1");
+    let good = "\u{FEFF}[\r\n\"żółw\",\r\n".to_owned() + &"\"é\",\r\n".repeat(60_000);
+    let path = t.file("data/a.json", &format!("{good}\"é\" 2]\r\n"));
+    let dir = path.parent().unwrap().to_owned();
+    let v = t.app.open_file(t.w, &path, Default::default()).unwrap();
+    t.run("json_format", "");
+    done(&mut t, v);
+    assert!(message(&t).ends_with("line 60003: “,” or “]” is expected here"), "{}", message(&t));
+    let (at, rope) = (t.app.view(v).selection[0].b, t.app.rope(v));
+    assert_eq!(rope.text(at..rope.len()), "2]\n");
+    assert_eq!(files(&dir), ["a.json"]);
+    // The mark at the start, line breaks and bytes that are no text stay.
+    let mut bytes = format!("{good}\"?\"]\r\n").into_bytes();
+    let at = bytes.iter().rposition(|b| *b == b'?').unwrap();
+    bytes[at] = 0xFF;
+    std::fs::write(dir.join("b.json"), &bytes).unwrap();
+    let v = t.app.open_file(t.w, &dir.join("b.json"), Default::default()).unwrap();
+    t.run("json_format", "");
+    done(&mut t, v);
+    let new = std::fs::read(dir.join("b.formatted.json")).unwrap();
+    assert!(new.starts_with("\u{FEFF}[\r\n\t\"żółw\",\r\n".as_bytes()), "{}", message(&t));
+    assert!(new.ends_with(b"\t\"\xFF\"\r\n]\r\n"));
+}

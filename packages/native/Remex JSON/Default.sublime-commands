@@ -1,4 +1,5 @@
 [
 	{ "caption": "JSON: Format", "command": "json_format" },
-	{ "caption": "JSON: Minify", "command": "json_minify" }
+	{ "caption": "JSON: Minify", "command": "json_minify" },
+	{ "caption": "JSON: Settings", "command": "edit_settings", "args": {"base_file": "${packages}/Remex JSON/Remex JSON.sublime-settings"} }
 ]

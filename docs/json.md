@@ -35,6 +35,25 @@ Formatting ████████████░░░░░░░░ 61%
 
 You can go on working meanwhile. If you change this text, the command stops.
 
-The most are 256 MB, as the new text has to fit into the memory. That is also so for
-files that stay on the disk. Those are refused if they have bytes that are no text, as
-these would be lost.
+### Too large for the memory
+
+Up to 256 MB, a file is changed in place. Of a larger one, or if the result gets much
+larger, the result goes to a new file beside it, such as `data.formatted.json` or
+`data.min.json`, which then opens. This takes only a few MB of memory, whatever the
+size, and the file itself stays as it is. There has to be room for the new file on the
+disk.
+
+Until it is complete, its name ends with `.part`. If there is a mistake, or if you
+change the text, close the tab or quit, it is deleted. A file that is there already is
+never replaced: the next one is `data.formatted 2.json`. The file has to be saved, as
+it is read from the disk.
+
+A selection always stays in its file, so it cannot be larger than the limit.
+
+## Settings
+
+**JSON: Settings** in the command palette:
+
+| Setting | |
+|---|---|
+| `max_size_in_memory` | The largest text that is changed in place, in MB. That may take several times as much memory for a while. The default is `256`. With `0` the result always goes to a new file |

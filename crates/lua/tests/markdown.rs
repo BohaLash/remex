@@ -204,3 +204,27 @@ fn markdown_to_html() {
     let count = cases.lines().filter(|l| l.starts_with("==========")).count();
     assert_eq!(t.app.console, [format!("{count} cases")], "{}", t.app.console.join("\n"));
 }
+
+/// The editor waits for the preview, and cannot stop a search in a long text.
+#[test]
+fn long_texts_take_little_time() {
+    let code = r##"
+        local markdown = require "Remex Markdown Preview.markdown"
+        remex.app_command("check", function()
+          local many = function(s) return s:rep(100000 // #s) end
+          local blanks = many " "
+          for _, s in ipairs {
+            "a" .. blanks .. "b", "# a" .. blanks .. "b", "# " .. many "#" .. "b", "a|" .. blanks .. "b\n-|-\n",
+            "a" .. blanks .. "b\nc", "[a" .. blanks .. "b]", "<div>\n" .. many "<svg>", "<div>\n" .. many "<title></svg>",
+          } do
+            markdown.render(s, {})
+          end
+          print "done"
+        end)
+    "##;
+    let mut t = start_with("md-long", &[("Packages/Tool/tool.lua", code)]);
+    let since = std::time::Instant::now();
+    t.app.run("check", &Value::Null);
+    assert_eq!(t.app.console, ["done"]);
+    assert!(since.elapsed().as_secs() < 5, "{:?}", since.elapsed());
+}

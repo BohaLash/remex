@@ -4,6 +4,11 @@
 	{ "keys": ["alt+shift+f12"], "command": "lsp_goto", "args": {"what": "references"}, "context": [{ "key": "lsp.running" }] },
 	{ "keys": ["primary+k", "primary+r"], "command": "lsp_rename", "context": [{ "key": "lsp.running" }] },
 	{ "keys": ["primary+k", "primary+i"], "command": "lsp_hover", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+."], "command": "lsp_code_action", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+f"], "command": "lsp_format", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+p"], "command": "lsp_signature", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+o"], "command": "lsp_symbols", "context": [{ "key": "lsp.running" }] },
+	{ "keys": ["primary+k", "primary+h"], "command": "lsp_calls", "context": [{ "key": "lsp.running" }] },
 	{ "keys": ["f8"], "command": "lsp_next_problem", "context": [{ "key": "lsp.running" }] },
 	{ "keys": ["shift+f8"], "command": "lsp_next_problem", "args": {"forward": false}, "context": [{ "key": "lsp.running" }] },
 	{ "keys": ["primary+k", "primary+e"], "command": "lsp_problems", "context": [{ "key": "lsp.running" }] }

@@ -3,6 +3,7 @@
 local html = require "Remex LSP.lib.html"
 local text = require "Remex LSP.lib.text"
 
+-- `inserted` is called with the view after a completion was put into the text.
 local M = {}
 
 -- What was offered last, and the question that is not answered yet.
@@ -137,6 +138,7 @@ function M.insert(view, args)
   end
   view:set_sel(regions)
   view:run_command("insert_snippet", { contents = keep:gsub("[\\$]", "\\%0") .. new:gsub("\r\n?", "\n") })
+  if M.inserted then M.inserted(view) end
 end
 
 -- How many characters of a line the units of an encoding are.

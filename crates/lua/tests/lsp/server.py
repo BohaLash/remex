@@ -109,6 +109,14 @@ def answer(method, params):
             "completionProvider": {"triggerCharacters": ["."], "resolveProvider": True},
             "hoverProvider": True, "definitionProvider": True, "referencesProvider": {},
             "renameProvider": {"prepareProvider": True},
+            "codeActionProvider": {"resolveProvider": True},
+            "executeCommandProvider": {"commands": ["do"]},
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+            "documentFormattingProvider": True, "documentRangeFormattingProvider": True,
+            "documentSymbolProvider": True, "workspaceSymbolProvider": True, "documentHighlightProvider": True,
+            "selectionRangeProvider": True, "callHierarchyProvider": True, "inlayHintProvider": True,
+            "semanticTokensProvider": {"full": True, "legend": {
+                "tokenTypes": ["variable", "function", "parameter"], "tokenModifiers": ["static", "definition"]}},
         }}
     if method == "textDocument/completion":
         note(context=params["context"])
@@ -148,10 +156,120 @@ def answer(method, params):
         if new == "folder":
             return {"documentChanges": [{"kind": "delete", "uri": "file://" + root}]}
         return {"changes": changes}
+    if method == "textDocument/codeAction":
+        return actions(params)
+    if method == "codeAction/resolve":
+        return {**params, "edit": {"changes": {params["data"]["uri"]: [
+            {"range": params["data"]["range"], "newText": "good"}]}}}
+    if method == "workspace/executeCommand":
+        note(command=params)
+        start = {"line": 0, "character": 0}
+        send({"id": "x", "method": "workspace/applyEdit", "params": {"edit": {"changes": {
+            params["arguments"][0]: [{"range": {"start": start, "end": start}, "newText": "done "}]}}}})
+        return None
+    if method == "textDocument/signatureHelp":
+        note(signature=params["context"])
+        text = docs[params["textDocument"]["uri"]]
+        call = re.search(r"\(([^()]*)$", text[:offset(text, params["position"])])
+        if not call:
+            return None
+        return {"activeParameter": call[1].count(","), "signatures": [
+            {"label": "𝒳<f>(a, ab: b, b)", "documentation": {"kind": "markdown", "value": "**What** it does"},
+             "parameters": [{"label": [6, 7]}, {"label": "ab: b", "documentation": "<second>"}, {"label": "b"}]},
+            {"label": "f()"}]}
+    if method in ("textDocument/formatting", "textDocument/rangeFormatting"):
+        text = docs[params["textDocument"]["uri"]]
+        note(format=params["options"], range=params.get("range"))
+        if "slow" in text:
+            time.sleep(0.5)
+        a, b = (offset(text, params["range"][k]) for k in ("start", "end")) if "range" in params else (0, len(text))
+        return [{"range": span(text, a, b), "newText": re.sub(r" +(?=\n|$)", "", text[a:b])}]
+    if method == "textDocument/documentSymbol":
+        text, found = docs[params["textDocument"]["uri"]], []
+        for m in re.finditer(r"(class|def) (\w+)", text):
+            one = {"name": m[2], "kind": 5 if m[1] == "class" else 12, "range": span(text, *m.span()),
+                   "selectionRange": span(text, *m.span(2)), "children": []}
+            (found[-1]["children"] if text[m.start() - 1] == " " else found).append(one)
+        return found
+    if method == "workspace/symbol":
+        note(query=params["query"])
+        return [{"name": m[1], "kind": 12, "location": {"uri": uri, "range": span(text, *m.span(1))}}
+                for uri, text in files() for m in re.finditer(r"def (\w*" + params["query"] + r"\w*)", text)]
+    if method == "textDocument/documentHighlight":
+        text, m = docs[params["textDocument"]["uri"]], word(params)
+        return [{"range": span(text, *x.span())} for x in re.finditer(r"\b" + m[0] + r"\b", text)] if m else None
+    if method == "textDocument/selectionRange":
+        text, out = docs[params["textDocument"]["uri"]], []
+        for p in params["positions"]:
+            m, line = word({**params, "position": p}), text.split("\n")[p["line"]]
+            whole = {"start": {**p, "character": 0}, "end": {**p, "character": size(line)}}
+            out.append({"range": span(text, *m.span()), "parent": {"range": whole}})
+        return out
+    if method == "textDocument/prepareCallHierarchy":
+        uri, m = params["textDocument"]["uri"], word(params)
+        at = span(docs[uri], *m.span())
+        return [{"name": m[0], "kind": 12, "uri": uri, "range": at, "selectionRange": at}]
+    if method in ("callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"):
+        item = params["item"]
+        text = docs[item["uri"]]
+        if method.endswith("outgoingCalls"):
+            return [{"to": {**item, "name": "itself"}, "fromRanges": []}]
+        calls = [span(text, m.start(1), m.end(1)) for m in re.finditer(r"(?<!def )\b(" + item["name"] + r")\(", text)]
+        return [{"from": {**item, "name": "caller"}, "fromRanges": calls}]
+    if method == "textDocument/inlayHint":
+        text = docs[params["textDocument"]["uri"]]
+        note(hints=params["range"])
+        return [{"position": place(text, m.end()), "label": [{"value": ": <"}, {"value": "int>"}]} for m in re.finditer(r"𝒳", text)]
+    if method == "textDocument/semanticTokens/full":
+        text, data, last = docs[params["textDocument"]["uri"]], [], {"line": 0, "character": 0}
+        for m in re.finditer(r"\w+", text):
+            at = place(text, m.start())
+            down = at["line"] - last["line"]
+            defined = text[: m.start()].endswith("def ")
+            kind = 1 if text[m.end():].startswith("(") else 2 if m[0] == "𝒳" else 0
+            data += [down, at["character"] - (0 if down else last["character"]), size(m[0]), kind, 2 if defined else 0]
+            last = at
+        note(colors=len(data))
+        return {"data": data}
     return None
 
 
+def actions(params):
+    uri, context = params["textDocument"]["uri"], params["context"]
+    note(actions=params)
+    text, top = docs[uri], {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+    if context.get("only") == ["source.organizeImports"]:
+        edit = {"changes": {uri: [{"range": top, "newText": "import it\n"}]}}
+        return [] if text.startswith("import") else [{"title": "Sort", "kind": "source.organizeImports.fake", "edit": edit}]
+    here = uri.rsplit("/", 1)[0] + "/"
+    found = [
+        {"title": "Do it", "command": "do", "arguments": [uri]},
+        {"title": "Not now", "kind": "refactor", "disabled": {"reason": "no"}},
+        {"title": "Elsewhere", "kind": "refactor", "command": {"title": "x", "command": "other.show"}},
+        {"title": "Split", "kind": "refactor.move", "edit": {"documentChanges": [
+            {"kind": "create", "uri": here + "new/n.py"},
+            {"textDocument": {"uri": here + "new/n.py", "version": None}, "edits": [{"range": top, "newText": "new"}]},
+            {"kind": "rename", "oldUri": here + "b.py", "newUri": here + "sub/c.py"},
+            {"textDocument": {"uri": here + "sub/c.py", "version": None}, "edits": [{"range": top, "newText": "moved "}]},
+            {"kind": "delete", "uri": here + "d.py"},
+        ]}},
+        {"title": "Out", "kind": "refactor.move", "edit": {"documentChanges": [
+            {"kind": "rename", "oldUri": here + "a.py", "newUri": here.rsplit("/", 2)[0] + "/a.py"}]}},
+    ]
+    for d in context["diagnostics"]:
+        found.append({"title": "Make it good", "kind": "quickfix", "isPreferred": True, "diagnostics": [d],
+                      "data": {"uri": uri, "range": d["range"]}})
+    return found
+
+
 def told(method, params):
+    if method == "initialized":
+        send({"id": "w", "method": "client/registerCapability", "params": {"registrations": [
+            {"id": "1", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [
+                {"globPattern": "**/*.{py,t[a-x]t}"},
+                {"globPattern": {"baseUri": "file://" + root + "/sub", "pattern": "?.x"}, "kind": 4}]}}]}})
+    if method == "workspace/didChangeWatchedFiles":
+        note(files=[[c["uri"][len("file://" + root) + 1 :], c["type"]] for c in params["changes"]])
     if method == "textDocument/didOpen":
         d = params["textDocument"]
         docs[d["uri"]] = d["text"]

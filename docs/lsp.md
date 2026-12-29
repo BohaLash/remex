@@ -54,20 +54,32 @@ never started by its name.
 | Go to the definition | `⌥F12` | LSP: Go to Definition |
 | Find all uses | `⌥⇧F12` | LSP: Find References |
 | Rename | `⌘K ⌘R` | LSP: Rename Symbol |
+| Fixes and other actions at the caret | `⌘K ⌘.` | LSP: Fixes and Actions |
+| Format the file, or what is selected | `⌘K ⌘F` | LSP: Format |
+| Symbols in the file | `⌘K ⌘O` | LSP: Symbols in This File |
+| Who calls a function | `⌘K ⌘H` | LSP: Show Callers |
+| Parameters of the call at the caret | `⌘K ⌘P` | LSP: Show Parameters |
 | Information and errors at the caret | `⌘K ⌘I` | LSP: Show Information |
 | Next and previous problem | `F8`, `⇧F8` | LSP: Next Problem, … |
 | All problems | `⌘K ⌘E` | LSP: All Problems |
 
 On Linux and Windows it is Alt for `⌥` and Ctrl for `⌘`. The commands are also in
-the menu **Goto › Language Server**. **Go to Type Definition** and **Go to
-Implementation** have no keys.
+the menu **Goto › Language Server**. More of them have no keys: **Go to Type
+Definition**, **Go to Implementation**, **Symbols in the Project**, **Show What
+This Calls**, **Organize Imports**, **Fix All** and **Expand Selection**.
 
 - Completions come while you type. Imports that belong to them are added.
 - Errors and warnings are underlined. The status bar shows the one at the caret,
-  and the mouse shows all about a word.
+  and the mouse shows all about a word. **Fix…** in there leads to what the server
+  can do about it.
+- While you type a call, what the function takes is shown above it.
+- The other places of the name at the caret are marked.
 - Renaming changes all files of the project at once, or none. Files that are not
   open get a tab and are **not saved**, so you can look at the changes first and
   undo them. **File › Save All** keeps them.
+- Some changes also create, rename or delete files. Remex lists those and asks
+  first. Deleted files go to the trash. Files outside of the project are never
+  changed.
 
 To have the definition on `F12`, add this to your key bindings. Elsewhere the key
 does what it always did:
@@ -75,6 +87,32 @@ does what it always did:
 ```json
 { "keys": ["f12"], "command": "lsp_goto", "args": {"what": "definition"}, "context": [{ "key": "lsp.running" }] }
 ```
+
+## Format when saving
+
+This formats files whenever you save them, and sorts their imports before that:
+
+```json
+{
+	"format_on_save": true,
+	"actions_on_save": ["source.organizeImports"]
+}
+```
+
+`format_on_save` can also be in the settings of a single server, so that it is
+only on for its languages. If a server needs longer than a second, the file is
+saved as it is, and the status bar says so. **Save All** formats, too, but not a
+file that is saved because you close it or leave the window.
+
+## Hints and colors
+
+Two more things are off at first, as they ask the server again after each pause:
+
+- **LSP: Toggle Inlay Hints** shows types and the names of parameters between the
+  words. They are not part of the text. Far down in a long file they come once the
+  caret is there.
+- **LSP: Toggle Colors of the Server** colors names by what they really are, such
+  as a parameter, a type, or code that is not compiled.
 
 ## Settings
 
@@ -110,7 +148,10 @@ messages, which contain your texts.
 
 ## What is missing
 
-Fixes and other code actions, formatting, help with parameters, and symbols do not
-work yet. A server does not hear of files that other programs change, unless they
-are open, or it looks itself. Renaming is refused if a server wants to rename
-files, too. Installing or removing any package starts all servers again.
+- Buttons above functions, such as **Run** (code lenses), and links and colors in
+  the text
+- Renaming a file in the side bar does not change what imports it.
+- Actions that need a part of another editor say so, and do nothing.
+- With several servers for one file, only the first formats it, renames, and gives
+  hints and colors.
+- Installing or removing any package starts all servers again.

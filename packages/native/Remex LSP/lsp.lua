@@ -25,10 +25,25 @@ local adopted = {}
 -- installed, and the folders for which the user answered “Not Now”.
 local crashes, given_up, missing, later = {}, {}, {}, {}
 local asking = false
+-- What the parts of this plugin share: `signature`, `actions` and `marks` are
+-- added below.
+local lsp = { files = files, html = html }
+
+-- Settings that are looked up often.
+local settings
+function lsp.option(name)
+  settings = settings or config.load()
+  return settings[name]
+end
+function lsp.set_option(name, value)
+  config.set(name, value)
+  settings = nil
+end
 
 local function key_of(server, root) return server.name .. "\0" .. root end
 
 local function say(message) remex.status_message("LSP: " .. message:gsub("%s+", " ")) end
+lsp.say = say
 
 -- Files and their servers
 
@@ -69,6 +84,7 @@ local function join(file, session)
   if session.state == "ready" then
     set_triggers(file)
     update(file)
+    lsp.marks.again(file)
   end
 end
 
@@ -98,11 +114,12 @@ local function detach(buffer)
     file.sessions = {}
     set_triggers(file)
     problems.clear(file.view)
+    lsp.marks.clear(file.view)
     file.view:erase_status("lsp")
   end
 end
 
-local consider
+local consider, attach_all
 
 local on = {}
 
@@ -112,9 +129,32 @@ function on.ready(session)
       if s == session then
         set_triggers(file)
         update(file)
+        lsp.marks.again(file)
       end
     end
   end
+end
+
+function on.refresh(session)
+  for buffer, file in pairs(files) do
+    if session.documents[buffer] then lsp.marks.again(file) end
+  end
+end
+
+-- A command of the user changes texts.
+function on.apply(session, edit, reply)
+  if not session.window then return reply { applied = false } end
+  edits.apply(session.window, session, edit, function(count, why)
+    -- What the server says next counts on the new text.
+    session:flush()
+    reply { applied = count ~= nil, failureReason = why ~= 0 and type(why) == "string" and why or nil }
+  end)
+end
+
+function on.ask(session, message, actions, reply)
+  local titles = {}
+  for i, a in ipairs(actions) do titles[i] = type(a) == "table" and tostring(a.title) or "?" end
+  remex.ask(session.name .. ": " .. message, titles, function(i) reply(i and actions[i] or nil) end)
 end
 
 function on.diagnostics(session, path, version)
@@ -148,6 +188,7 @@ function on.ended(session, crashed, why)
         if file.view:is_valid() then
           file.view:erase_status("lsp")
           problems.clear(file.view)
+          lsp.marks.clear(file.view)
           set_triggers(file)
           update(file)
         end
@@ -267,7 +308,7 @@ local function attach(view)
   for _, server in ipairs(config.servers_for(settings, scope)) do consider(file, server) end
 end
 
-local function attach_all()
+function attach_all()
   for _, w in ipairs(remex.windows()) do
     for _, v in ipairs(w:views()) do attach(v) end
   end
@@ -286,6 +327,7 @@ for _, event in ipairs { "load", "activated", "post_save" } do
         if event == "load" then s:changed(buffer) elseif event == "post_save" then s:saved(buffer) end
       end
     end
+    if files[buffer] and event ~= "post_save" then lsp.marks.later(files[buffer]) end
     if event == "activated" then ask() end
   end)
 end
@@ -293,7 +335,14 @@ end
 -- It may have another syntax now. Later, as this package sets some, too.
 remex.on("settings_changed", function(view)
   if view and files[view:buffer_id()] then remex.set_timeout(function() attach(view) end) end
+  if not view then settings = nil end
 end)
+
+remex.on("files_changed", function(changed)
+  for _, s in pairs(sessions) do s:files_changed(changed) end
+end)
+
+edits.renamed = function() remex.set_timeout(attach_all) end
 
 local popup
 
@@ -306,10 +355,18 @@ remex.on("modified", { changes = true }, function(view, changes)
   if not file or #file.sessions == 0 then return end
   for _, s in ipairs(file.sessions) do s:changed(file.buffer, changes) end
   problems.move(view, changes)
+  lsp.marks.later(file)
+  if view == remex.active_view() then lsp.signature.typed(view, changes) end
 end)
 
 remex.on("selection_modified", function(view)
-  if files[view:buffer_id()] then problems.show_status(view) end
+  local file = files[view:buffer_id()]
+  if not file then return end
+  problems.show_status(view)
+  if #file.sessions > 0 then
+    lsp.marks.moved(view)
+    lsp.signature.moved(view)
+  end
 end)
 
 remex.on("close", function(view)
@@ -343,6 +400,7 @@ local function able(view, what)
   end
   return out
 end
+lsp.able = able
 
 -- Asks all of them, and gives a list of pairs of a session and its answer.
 local function ask_all(view, what, method, at, more, f)
@@ -359,7 +417,13 @@ local function ask_all(view, what, method, at, more, f)
   end
 end
 
+lsp.ask_all = ask_all
+
 local function caret(view) return view:sel()[1][2] end
+lsp.caret = caret
+
+-- Our own link in popups. Texts of servers only ever link to the web.
+local FIX = "remex:fix"
 
 -- Only the last question counts, as the mouse may be elsewhere now.
 local hovers = 0
@@ -369,16 +433,29 @@ local function show(view, at, body)
   popup = true
   view:show_popup(html.style .. body, {
     at = at, max_width = 640, max_height = 400,
-    on_navigate = function(link) if html.is_web(link) then remex.open_url(link) end end,
+    on_navigate = function(link)
+      if html.is_web(link) then return remex.open_url(link) end
+      if link == FIX and view:is_valid() then
+        view:hide_popup()
+        lsp.actions.choose(view, remex.region(at), nil)
+      end
+    end,
     on_hide = function() popup = nil end,
   })
   return true
 end
 
+-- What is wrong at a place, with a link to what can be done about it.
+local function problems_at(view, at)
+  local list = problems.at(view, at)
+  local fix = #list > 0 and #able(view, "codeActionProvider") > 0
+  return problems.html(list) .. (fix and '<p><a href="' .. FIX .. '">Fix…</a></p>' or "")
+end
+
 local function hover(view, at, nothing)
   hovers = hovers + 1
   local this, count = hovers, view:change_count()
-  local own = problems.html(problems.at(view, at))
+  local own = problems_at(view, at)
   local function finish(body)
     if not show(view, at, body) and nothing then nothing() end
   end
@@ -408,6 +485,7 @@ end)
 
 -- The editor runs it for the completion that was chosen.
 remex.text_command("lsp_complete", complete.insert)
+complete.inserted = function(view) lsp.signature.look(view) end
 
 remex.on("query_context", function(view, key, operator, operand)
   if key ~= "lsp.running" then return nil end
@@ -418,15 +496,24 @@ end)
 
 -- Commands
 
+-- `what` the server has to do, one of several, or a function that says so.
 local function command(name, what, run)
   remex.text_command(name, run, {
     is_enabled = function(view, args)
-      if what then return #able(view, type(what) == "function" and what(args) or what) > 0 end
+      if what then
+        local needed = type(what) == "function" and what(args) or what
+        for _, w in ipairs(type(needed) == "table" and needed or { needed }) do
+          if #able(view, w) > 0 then return true end
+        end
+        return false
+      end
       local file = files[view:buffer_id()]
       return file ~= nil and #file.sessions > 0
     end,
   })
 end
+
+lsp.command = command
 
 local function when_loaded(view, f)
   if not view or not view:is_valid() then return end
@@ -442,6 +529,23 @@ local function open(window, from, session, path, range)
     local at = text.to_point(view, range.start, session.encoding)
     view:set_sel(at)
     view:show_at_center(at)
+  end)
+end
+
+-- Goes to one of several places. With `list`, they are shown even if there is
+-- only one.
+function lsp.pick(window, view, found, list)
+  if #found == 0 then return say("nothing found") end
+  if #found == 1 and not list then return open(window, view, found[1].session, found[1].path, found[1].range) end
+  local items = {}
+  for i, l in ipairs(found) do
+    local path = config.opened(l.path, { l.session.root }) and l.path:sub(#l.session.root + 2) or l.path
+    local place = l.path:match("[^/]*$") .. ":" .. l.range.start.line + 1
+    items[i] = l.name and { trigger = l.name, annotation = l.note, details = html.escape(path .. ":" .. l.range.start.line + 1) }
+      or { trigger = place, details = html.escape(path) }
+  end
+  window:show_quick_panel(items, function(i)
+    if i then open(window, view, found[i].session, found[i].path, found[i].range) end
   end)
 end
 
@@ -467,16 +571,7 @@ command("lsp_goto", provider, function(view, args)
         end
       end
     end
-    if #found == 0 then return say("nothing found") end
-    if #found == 1 then return open(window, view, found[1].session, found[1].path, found[1].range) end
-    local items = {}
-    for i, l in ipairs(found) do
-      local folder = config.opened(l.path, { l.session.root }) and l.path:sub(#l.session.root + 2) or l.path
-      items[i] = { trigger = l.path:match("[^/]*$") .. ":" .. l.range.start.line + 1, details = html.escape(folder) }
-    end
-    window:show_quick_panel(items, function(i)
-      if i then open(window, view, found[i].session, found[i].path, found[i].range) end
-    end)
+    lsp.pick(window, view, found)
   end)
 end)
 
@@ -519,7 +614,7 @@ command("lsp_next_problem", nil, function(view, args)
   view:run_command("add_jump_record")
   view:set_sel(p.region[1])
   view:show(p.region[1])
-  show(view, p.region[1], problems.html(problems.at(view, p.region[1])))
+  show(view, p.region[1], problems_at(view, p.region[1]))
 end)
 
 remex.window_command("lsp_problems", function(window)
@@ -551,5 +646,11 @@ remex.text_command("lsp_allow", function(view)
   end
   restart()
 end)
+
+lsp.marks = require "Remex LSP.lib.marks"(lsp)
+lsp.signature = require "Remex LSP.lib.signature"(lsp)
+lsp.actions = require "Remex LSP.lib.actions"(lsp)
+require "Remex LSP.lib.format"(lsp)
+require "Remex LSP.lib.symbols"(lsp)
 
 attach_all()

@@ -129,4 +129,7 @@ body { margin: 8px; } p { margin: 0 0 6px 0; }
 .error { color: var(--redish); } .warning { color: var(--yellowish); } .info { color: var(--bluish); }
 </style>]]
 
+-- Hints in the text are quieter than what is really there.
+M.hint_style = [[<style>.lsp_hint { color: color(var(--foreground) alpha(0.45)); font-size: 0.85em; }</style>]]
+
 return M

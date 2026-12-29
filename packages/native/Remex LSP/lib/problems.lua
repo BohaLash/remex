@@ -46,7 +46,8 @@ function M.update(view, path, sessions, underline)
         local line = view:line(region[1])
         if region[1] < line[2] then region[2] = region[1] + 1 else region[1] = math.max(region[1] - 1, line[1]) end
       end
-      list[#list + 1] = { region = region, severity = p.severity, message = tostring(p.message), source = p.source, code = p.code }
+      list[#list + 1] = { region = region, severity = p.severity, message = tostring(p.message), source = p.source, code = p.code,
+        raw = p, session = s }
     end
   end
   M.clear(view)
@@ -84,6 +85,15 @@ function M.at(view, at)
     if p.region:contains(at) then out[#out + 1] = p end
   end
   table.sort(out, function(a, b) return (a.severity or 1) < (b.severity or 1) end)
+  return out
+end
+
+-- Those that a region touches, also only with its end.
+function M.touching(view, region)
+  local out = {}
+  for _, p in ipairs(known[view:buffer_id()] or {}) do
+    if p.region:from() <= region:to() and p.region:to() >= region:from() then out[#out + 1] = p end
+  end
   return out
 end
 

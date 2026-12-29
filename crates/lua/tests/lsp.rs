@@ -184,7 +184,7 @@ fn asks_before_it_starts() {
     assert!(log.starts_with(&first), "{log}");
     // What the server asked: settings by name, and an edit, which it may not.
     assert!(log.contains(r#""answer": "q", "error": null, "result": [[1], null]"#), "{log}");
-    assert!(log.contains(r#""answer": "e", "error": {"code": -32601"#), "{log}");
+    assert!(log.contains(r#""answer": "e", "error": null, "result": {"applied": false"#), "{log}");
     assert_eq!(l.t.app.text(v), "x");
     // “Yes” is remembered, too.
     let now = l.user_settings();
@@ -438,8 +438,7 @@ fn renames() {
     l.t.app.activate(l.t.w, v);
     // All or nothing: not outside of the project, not with files to delete, and
     // not if the text is another one meanwhile.
-    for (new, why) in
-        [("outside", "not part of the project"), ("folder", "does not work yet"), ("slow", "meanwhile")]
+    for (new, why) in [("outside", "not part of the project"), ("folder", "to delete"), ("slow", "meanwhile")]
     {
         l.go(v, "𝒳 = o");
         rename(&mut l, new);
@@ -511,4 +510,305 @@ fn ends_with_the_plugin_and_the_editor() {
     assert!(runs(&second) && first != second);
     l.t.app.emit(Event::Exit);
     l.until("end of the second", |_, _| !runs(&second));
+}
+
+impl Lsp {
+    fn items(&self) -> Vec<String> {
+        let overlay = self.t.app.window(self.t.w).unwrap().overlay.as_ref();
+        overlay.map_or(vec![], |o| o.items.iter().map(|i| i.label.clone()).collect())
+    }
+
+    /// Waits for a list and takes the item with this name.
+    #[track_caller]
+    fn choose(&mut self, name: &str) {
+        let w = self.t.w;
+        self.until(name, |t, _| t.app.window(w).unwrap().overlay.is_some());
+        let at = self.items().iter().position(|i| i == name).unwrap_or_else(|| panic!("{:?}", self.items()));
+        let from = self.t.app.window(w).unwrap().overlay.as_ref().unwrap().selected;
+        self.run("move_selection", &format!(r#"{{"by": {}}}"#, at as i64 - from as i64));
+        self.run("select", "null");
+    }
+
+    #[track_caller]
+    fn text_is(&mut self, v: ViewId, text: &str) {
+        let begin = Instant::now();
+        while self.t.app.text(v) != text {
+            assert!(begin.elapsed() < Duration::from_secs(10), "{:?} {}", self.t.app.text(v), self.said());
+            self.t.app.run_tasks();
+            self.t.app.wait(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn fixes() {
+    let files = [("a.py", "𝒳 bad ok"), ("b.py", "b"), ("d.py", "d")];
+    let mut l = with("lsp-fixes", "utf-16", "", &files);
+    let v = l.start("a.py");
+    l.until("problems", |t, _| t.app.view(v).regions.contains_key("lsp_1"));
+    l.go(v, "ba");
+    l.run("lsp_code_action", "null");
+    let w = l.t.w;
+    l.until("list", |t, _| t.app.window(w).unwrap().overlay.is_some());
+    // What is preferred comes first, and what is not possible is left out.
+    assert_eq!(l.items(), ["Make it good", "Do it", "Elsewhere", "Split", "Out"]);
+    // The server gets its own problem back.
+    let log = l.log();
+    assert!(log.contains(r#""code": "E1""#) && log.contains(r#""triggerKind": 1"#), "{log}");
+    l.choose("Make it good");
+    l.text_is(v, "𝒳 good ok");
+    l.run("undo", "null");
+    // A command may change the text while it runs, and is told whether it worked.
+    l.run("lsp_code_action", "null");
+    l.choose("Do it");
+    l.text_is(v, "done 𝒳 bad ok");
+    l.logged(r#"{"answer": "x", "error": null, "result": {"applied": true}}"#);
+    l.run("undo", "null");
+    l.text_is(v, files[0].1);
+    l.run("lsp_code_action", "null");
+    l.choose("Elsewhere");
+    l.says("other.show");
+    // The popup of a problem leads to its fixes; only our own link does.
+    l.until("problems", |t, _| t.app.view(v).regions.contains_key("lsp_1"));
+    l.t.app.select(v, vec![Region::caret(0)]);
+    l.t.keys("f8");
+    let popup = l.t.app.popup.as_ref().unwrap();
+    assert!(popup.html.contains(r#"<a href="remex:fix">"#), "{}", popup.html);
+    let follow = popup.on_navigate.clone().unwrap();
+    follow(&mut l.t.app, "remex:fix");
+    l.choose("Make it good");
+    l.text_is(v, "𝒳 good ok");
+    l.run("undo", "null");
+    // Files only change on the disk if the user agrees, and never outside.
+    l.run("lsp_code_action", "null");
+    l.choose("Out");
+    l.says("not part of the project");
+    l.run("lsp_code_action", "null");
+    l.choose("Split");
+    let text = l.answer(1);
+    for part in ["Create new/n.py", "Rename b.py to sub/c.py", "Move to the trash: d.py"] {
+        assert!(text.contains(part), "{text}");
+    }
+    l.says("cancelled");
+    assert!(!l.dir.join("new").exists() && l.dir.join("b.py").exists());
+    l.run("lsp_code_action", "null");
+    l.choose("Split");
+    l.answer(0);
+    let (new, moved) = (l.dir.join("new/n.py"), l.dir.join("sub/c.py"));
+    l.until("new files", |t, _| t.app.view_of_file(&new).is_some() && t.app.view_of_file(&moved).is_some());
+    let (n, c) = (l.t.app.view_of_file(&new).unwrap(), l.t.app.view_of_file(&moved).unwrap());
+    l.text_is(n, "new");
+    l.text_is(c, "moved b");
+    assert!(moved.exists() && !l.dir.join("b.py").exists());
+    assert!(l.t.app.effects.iter().any(|e| matches!(e, Effect::Trash(p) if *p == l.dir.join("d.py"))));
+    // The server knows the file by its new name.
+    l.logged("sub/c.py");
+    // One of a kind is done at once.
+    l.t.app.activate(l.t.w, v);
+    l.run("lsp_code_action", r#"{"only": "source.organizeImports"}"#);
+    l.text_is(v, "import it\n𝒳 bad ok");
+    l.run("lsp_code_action", r#"{"only": "source.organizeImports"}"#);
+    l.says("nothing to do");
+}
+
+#[test]
+fn shows_parameters() {
+    let mut l = with("lsp-signature", "utf-16", "", &[("a.py", "")]);
+    let v = l.start("a.py");
+    l.t.type_("f");
+    l.t.settle();
+    assert!(l.t.app.popup.is_none());
+    l.t.type_("(");
+    l.until("parameters", |t, _| t.app.popup.is_some());
+    let popup = l.t.app.popup.as_ref().unwrap();
+    assert!(popup.above);
+    let body = popup.html.split("</style>").nth(1).unwrap();
+    assert_eq!(
+        body,
+        "<div class=\"code\">𝒳&lt;f&gt;(<b class=\"info\">a</b>, ab: b, b)</div>\
+         <p><b>What</b> it does</p><p><i>and 1 more</i></p>"
+    );
+    assert!(
+        l.log().contains(r#"{"isRetrigger": false, "triggerCharacter": "(", "triggerKind": 2}"#),
+        "{}",
+        l.log()
+    );
+    let has = |l: &mut Lsp, what: &str| {
+        l.until(what, |t, _| t.app.popup.as_ref().is_some_and(|p| p.html.contains(what)));
+    };
+    l.t.type_("1,");
+    has(&mut l, "a, <b class=\"info\">ab: b</b>, b)");
+    has(&mut l, "&lt;second&gt;");
+    l.t.type_("2, ");
+    has(&mut l, "ab: b, <b class=\"info\">b</b>)");
+    // The caret goes back, and then out of the call.
+    l.t.app.select(v, vec![Region::caret(2)]);
+    l.t.app.emit(Event::SelectionModified(v));
+    has(&mut l, "(<b class=\"info\">a</b>");
+    l.t.app.select(v, vec![Region::caret(0)]);
+    l.t.app.emit(Event::SelectionModified(v));
+    l.until("no popup", |t, _| t.app.popup.is_none());
+    l.run("lsp_signature", "null");
+    l.says("no call here");
+    l.go(v, "1");
+    l.run("lsp_signature", "null");
+    l.until("parameters", |t, _| t.app.popup.is_some());
+}
+
+#[test]
+fn formats() {
+    let more =
+        r#""format_on_save": true, "actions_on_save": ["source.organizeImports"], "save_timeout": 300,"#;
+    let mut l = with("lsp-format", "utf-8", more, &[("a.py", "𝒳  \nbad  \nend"), ("b.py", "b  ")]);
+    let v = l.start("a.py");
+    // Only what is selected, and the carets stay.
+    l.t.app.select(v, vec![Region::new("𝒳  \n".len(), "𝒳  \nbad  ".len())]);
+    l.run("lsp_format", "null");
+    l.text_is(v, "𝒳  \nbad\nend");
+    assert!(l.log().contains(r#""format": {"insertSpaces": "#), "{}", l.log());
+    l.go(v, "en");
+    l.run("lsp_format", "null");
+    l.text_is(v, "𝒳\nbad\nend");
+    l.t.expect("𝒳\nbad\nen|d");
+    l.run("lsp_format", "null");
+    l.says("already formatted");
+    // Saving waits for it.
+    let read = |l: &Lsp, name: &str| std::fs::read_to_string(l.dir.join(name)).unwrap();
+    l.t.app.select(v, vec![Region::caret(l.t.app.text(v).len())]);
+    l.t.type_("  ");
+    l.run("save", "null");
+    l.until("saved", |t, _| !t.app.buffer(v).is_dirty());
+    assert_eq!(read(&l, "a.py"), "import it\n𝒳\nbad\nend");
+    // But not for long.
+    l.t.type_("slow  ");
+    l.run("save", "null");
+    l.says("saved without formatting: the server took too long");
+    assert_eq!(read(&l, "a.py"), "import it\n𝒳\nbad\nendslow  ");
+    std::thread::sleep(Duration::from_millis(400));
+    l.t.settle();
+    assert_eq!(l.t.app.text(v), "import it\n𝒳\nbad\nendslow  ");
+    // Who closes right after saving loses nothing and is not asked.
+    l.t.type_("x");
+    l.run("save", "null");
+    l.run("close", "null");
+    assert!(read(&l, "a.py").ends_with("slow  x"));
+    assert_eq!(l.asked(), None);
+    let b = l.open("b.py");
+    l.logged("b.py");
+    l.t.app.select(b, vec![Region::caret(0)]);
+    l.t.type_("a");
+    l.run("save_all", "null");
+    l.until("saved", |t, _| !t.app.buffer(b).is_dirty());
+    assert_eq!(read(&l, "b.py"), "import it\nab");
+}
+
+#[test]
+fn lists_symbols_and_calls() {
+    let a = "class 𝒳a:\n  def one(): pass\ndef two(): one()\none()";
+    let mut l = with("lsp-symbols", "utf-16", "", &[("a.py", a), ("b.py", "def one_more(): pass")]);
+    let v = l.start("a.py");
+    let w = l.t.w;
+    l.go(v, "def tw");
+    l.run("lsp_symbols", "null");
+    l.until("list", |t, _| t.app.window(w).unwrap().overlay.is_some());
+    assert_eq!(l.items(), ["𝒳a", "one", "two"]);
+    let overlay = l.t.app.window(w).unwrap().overlay.as_ref().unwrap();
+    assert_eq!((overlay.items[1].details.as_str(), overlay.items[1].annotation.as_str()), ("𝒳a", "function"));
+    // Going through the list shows them; without a choice everything is as before.
+    l.run("move_selection", r#"{"by": -1}"#);
+    assert_eq!(l.t.app.view(v).selection[0].b, a.find("one").unwrap());
+    l.run("hide_overlay", "null");
+    assert_eq!(l.t.app.view(v).selection[0].b, a.find("two").unwrap() + 2);
+    l.run("lsp_symbols", "null");
+    l.choose("two");
+    assert_eq!(l.t.app.view(v).selection[0].b, a.find("two").unwrap());
+    l.go(v, "one");
+    l.run("lsp_calls", "null");
+    l.until("calls", |t, _| t.app.window(w).unwrap().overlay.is_some());
+    assert_eq!(l.items(), ["caller", "caller"]);
+    l.run("select", "null");
+    assert_eq!(l.t.app.view(v).selection[0].b, a.find("one()\n").unwrap());
+    l.run("lsp_calls", r#"{"outgoing": true}"#);
+    l.until("calls", |t, _| t.app.window(w).unwrap().overlay.is_some());
+    assert_eq!(l.items(), ["itself"]);
+    l.run("hide_overlay", "null");
+    for expected in ["one", "def two(): one()"] {
+        l.run("lsp_expand_selection", "null");
+        l.until(expected, |t, _| {
+            let r = t.app.view(v).selection[0].range();
+            t.app.text(v)[r] == *expected
+        });
+    }
+    l.run("lsp_workspace_symbols", "null");
+    l.until("input", |t, _| t.app.window(w).unwrap().overlay.is_some());
+    l.run("select_all", "null");
+    l.run("insert", r#"{"characters": "one"}"#);
+    l.run("select", "null");
+    l.logged(r#""query": "one""#);
+    l.choose("one_more");
+    let other = l.dir.join("b.py");
+    l.until("symbol", |t, _| t.app.focused_view().is_some_and(|f| t.app.view_of_file(&other) == Some(f)));
+    l.t.expect("def |one_more(): pass");
+}
+
+#[test]
+fn marks_the_text() {
+    for encoding in ["utf-8", "utf-16", "utf-32"] {
+        let a = "# é𝒳\n\ndef one(𝒳): pass\n𝒳 = one(2) + one(3)";
+        let mut l = with(&format!("lsp-marks-{encoding}"), encoding, "", &[("a.py", a)]);
+        let v = l.start("a.py");
+        let marked = |l: &Lsp, key: &str| {
+            let text = l.t.app.text(v);
+            let set = l.t.app.view(v).regions.get(key);
+            set.map_or(vec![], |s| {
+                s.regions.iter().map(|r| (r.begin(), text[r.range()].to_owned())).collect()
+            })
+        };
+        let all = |what: &str| a.match_indices(what).map(|(i, m)| (i, m.to_owned())).collect::<Vec<_>>();
+        l.go(v, "def on");
+        l.t.app.emit(Event::SelectionModified(v));
+        l.until("uses", |t, _| t.app.view(v).regions.contains_key("lsp_uses"));
+        assert_eq!(marked(&l, "lsp_uses"), all("one"));
+        // One place alone is not marked.
+        l.go(v, "def");
+        l.t.app.emit(Event::SelectionModified(v));
+        l.until("no uses", |t, _| !t.app.view(v).regions.contains_key("lsp_uses"));
+        // The rest is only there if someone wants it.
+        assert!(!l.log().contains("colors") && !l.log().contains("hints"));
+        l.run("lsp_toggle_inlay_hints", "null");
+        l.run("lsp_toggle_semantic_highlighting", "null");
+        l.until("hints", |t, _| t.app.view(v).phantoms().len() == 3);
+        let hint = &l.t.app.view(v).phantoms()[1];
+        assert_eq!(hint.region.a, a.find("𝒳)").unwrap() + "𝒳".len());
+        assert!(hint.html.ends_with(">: &lt;int&gt;</span>"), "{}", hint.html);
+        let color = |s: &str| format!("lsp_color {s}");
+        l.until("colors", |t, _| t.app.view(v).regions.contains_key(&color("variable.function")));
+        assert_eq!(marked(&l, &color("variable.function")), all("one")[1..]);
+        assert_eq!(marked(&l, &color("entity.name.function")), all("one")[..1]);
+        // é𝒳 is another word.
+        assert_eq!(marked(&l, &color("variable.parameter")), all("𝒳")[1..]);
+        // They follow the text.
+        l.go(v, "one(𝒳");
+        l.t.type_("()");
+        l.until("new colors", |t, _| {
+            t.app.view(v).regions.get(&color("variable.function")).is_some_and(|s| s.regions.len() == 3)
+        });
+        assert!(l.user_settings().contains(r#""inlay_hints": true"#), "{}", l.user_settings());
+        l.run("lsp_toggle_inlay_hints", "null");
+        l.run("lsp_toggle_semantic_highlighting", "null");
+        assert!(l.t.app.view(v).phantoms().is_empty());
+        assert!(!l.t.app.view(v).regions.keys().any(|k| k.starts_with("lsp_color")));
+    }
+}
+
+#[test]
+fn hears_of_other_files() {
+    let mut l = with("lsp-files", "utf-16", "", &[("a.py", ""), ("sub/b.py", "b")]);
+    l.start("a.py");
+    l.logged(r#""answer": "w""#);
+    let path = |name: &str| l.dir.join(name);
+    let changed = ["sub/b.py", "gone.txt", "n.md", "sub/x.x", "x.x", "sub/xx.x", "a.tzt"].map(path).to_vec();
+    l.t.app.files_changed(&changed);
+    // This one was only just created.
+    l.logged(r#""files": [["sub/b.py", 1], ["gone.txt", 3], ["sub/x.x", 3]]"#);
 }

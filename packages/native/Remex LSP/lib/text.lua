@@ -29,6 +29,10 @@ function M.to_position(view, at, encoding)
   return { line = place[1], character = place[2] }
 end
 
+function M.to_range(view, region, encoding)
+  return { start = M.to_position(view, region:from(), encoding), ["end"] = M.to_position(view, region:to(), encoding) }
+end
+
 local names = { ["utf-8"] = "utf8", ["utf-16"] = "utf16", ["utf-32"] = "col" }
 
 -- A change that the editor tells of.
@@ -74,6 +78,37 @@ function M.to_edits(view, edits, encoding)
   for i, e in ipairs(out) do
     if i > 1 and out[i - 1][1]:to() > e[1]:from() then return nil, "its changes overlap" end
     e[3] = nil
+  end
+  return out
+end
+
+-- The same edits without what stays as it is, so that carets and folds do, too.
+-- Some servers send the whole text.
+function M.smaller(view, edits)
+  local out = {}
+  for _, e in ipairs(edits) do
+    local region, new = e[1], e[2]
+    local old = view:substr(region)
+    if old ~= new then
+      -- Lines are compared, as this is quick and never cuts a letter.
+      local first, from = 1, region:from()
+      while true do
+        local stop = old:find("\n", first, true)
+        if not stop or new:sub(first, stop) ~= old:sub(first, stop) then break end
+        from, first = from + utf8.len(old, first, stop), stop + 1
+      end
+      old, new = old:sub(first), new:sub(first)
+      local breaks = {}
+      for at in old:gmatch("()\n") do breaks[#breaks + 1] = at end
+      local a, b, to = #old, #new, region:to()
+      for i = #breaks, 1, -1 do
+        local last, size = breaks[i], a - breaks[i] + 1
+        if size > b or old:sub(last, a) ~= new:sub(b - size + 1, b) then break end
+        if size > 0 then to = to - utf8.len(old, last, a) end
+        a, b = last - 1, b - size
+      end
+      out[#out + 1] = { remex.region(from, to), new:sub(1, b) }
+    end
   end
   return out
 end

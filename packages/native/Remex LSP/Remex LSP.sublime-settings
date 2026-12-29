@@ -14,6 +14,30 @@
 	// Show what is under the mouse.
 	"show_hover": true,
 
+	// Show what a function takes while a call is typed.
+	"show_signatures": true,
+
+	// Mark the other places of the name at the caret.
+	"highlight_uses": true,
+
+	// Show hints of the server between the words, such as types and the names of
+	// parameters. "LSP: Toggle Inlay Hints" changes this.
+	"inlay_hints": false,
+
+	// Take the colors of names from the server, which knows more than the syntax.
+	// "LSP: Toggle Colors of the Server" changes this.
+	"semantic_highlighting": false,
+
+	// Format files before they are saved. A server can have its own value.
+	"format_on_save": false,
+
+	// What else is done before a file is saved, if the server offers it, such as
+	// "source.organizeImports" and "source.fixAll".
+	"actions_on_save": [],
+
+	// The file is saved as it is if that takes longer, in milliseconds.
+	"save_timeout": 1000,
+
 	// Longer texts, in characters, are not given to servers.
 	"max_size": 4000000,
 
@@ -28,6 +52,8 @@
 	// selector    the syntaxes that it is for
 	// root_files  files and folders that are in the main folder of a project
 	// languages   names for scopes, if the server wants others than usual
+	// format_on_save
+	//             instead of the one above
 	// env         more variables for the program
 	// initialization_options, settings
 	//             what the server gets. See its documentation.

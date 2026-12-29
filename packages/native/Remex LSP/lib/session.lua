@@ -1,6 +1,7 @@
 -- One running server for one folder: its life, its requests, and the texts that
 -- it knows.
 
+local glob = require "Remex LSP.lib.glob"
 local rpc = require "Remex LSP.lib.rpc"
 local text = require "Remex LSP.lib.text"
 
@@ -19,9 +20,17 @@ local CAPABILITIES = {
   workspace = {
     configuration = true,
     workspaceFolders = true,
-    workspaceEdit = { documentChanges = true },
+    applyEdit = true,
+    workspaceEdit = {
+      documentChanges = true, resourceOperations = { "create", "rename", "delete" }, failureHandling = "abort",
+    },
+    executeCommand = {},
+    symbol = {},
+    didChangeWatchedFiles = { dynamicRegistration = true, relativePatternSupport = true },
+    semanticTokens = { refreshSupport = true },
+    inlayHint = { refreshSupport = true },
   },
-  window = { workDoneProgress = true },
+  window = { workDoneProgress = true, showMessage = { messageActionItem = { additionalPropertiesSupport = true } } },
   textDocument = {
     synchronization = { didSave = true },
     publishDiagnostics = { versionSupport = true },
@@ -41,12 +50,48 @@ local CAPABILITIES = {
     implementation = { linkSupport = true },
     references = {},
     rename = { prepareSupport = true },
+    codeAction = {
+      codeActionLiteralSupport = { codeActionKind = { valueSet = {
+        "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source",
+        "source.organizeImports", "source.fixAll",
+      } } },
+      isPreferredSupport = true, disabledSupport = true, dataSupport = true,
+      resolveSupport = { properties = { "edit", "command" } },
+    },
+    signatureHelp = {
+      contextSupport = true,
+      signatureInformation = {
+        documentationFormat = { "markdown", "plaintext" }, activeParameterSupport = true,
+        parameterInformation = { labelOffsetSupport = true },
+      },
+    },
+    formatting = {},
+    rangeFormatting = {},
+    documentSymbol = { hierarchicalDocumentSymbolSupport = true },
+    documentHighlight = {},
+    selectionRange = {},
+    callHierarchy = {},
+    inlayHint = {},
+    semanticTokens = {
+      requests = { full = true }, formats = { "relative" },
+      tokenTypes = {
+        "namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable",
+        "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string",
+        "number", "regexp", "operator", "decorator",
+      },
+      tokenModifiers = {
+        "declaration", "definition", "readonly", "static", "deprecated", "abstract", "async", "modification",
+        "documentation", "defaultLibrary",
+      },
+    },
   },
 }
 for i = 1, 25 do CAPABILITIES.textDocument.completion.completionItemKind.valueSet[i] = i end
 
 -- `on` has functions for what happens: ready, diagnostics(path, version),
--- progress(text), message(text), ended(crashed, why).
+-- progress(text), message(text), ended(crashed, why), and refresh, if colors or
+-- hints are others now. Two get a function for the answer: ask(text, buttons)
+-- and apply(edit).
 function Session.new(server, command, root, on, log)
   local self = setmetatable({
     name = server.name, server = server, root = root, on = on, log = log,
@@ -55,6 +100,8 @@ function Session.new(server, command, root, on, log)
     documents = {}, problems = {},
     -- Counts what the user changes in them.
     edits = 0,
+    -- How many commands of the user it works on, and which files it follows.
+    running = 0, watchers = {},
     pending = {}, last_id = 0, progress = {}, errors = "",
   }, Session)
   local read = rpc.reader(function(message) self:receive(message) end)
@@ -188,9 +235,49 @@ local function section(settings, name)
   return settings == nil and remex.null or settings
 end
 
--- What the server asks. Edits and commands are not among it, so nothing changes
--- that the user did not ask for.
+-- Files that the server wants to hear of when other programs change them.
+function Session:watch(id, options)
+  local list = {}
+  for _, w in ipairs(type(options) == "table" and type(options.watchers) == "table" and options.watchers or {}) do
+    local pattern, base = w.globPattern, self.root
+    if type(pattern) == "table" then
+      base = type(pattern.baseUri) == "table" and pattern.baseUri.uri or pattern.baseUri
+      pattern, base = pattern.pattern, text.to_path(base)
+    end
+    if type(pattern) == "string" and base then
+      list[#list + 1] = { fits = glob.new(pattern, base:gsub("/$", "")), kinds = math.tointeger(w.kind) or 7 }
+    end
+  end
+  self.watchers[id] = list
+end
+
+local CHANGES = { created = 1, changed = 2, deleted = 3 }
+
+function Session:files_changed(files)
+  if self.state ~= "ready" or not next(self.watchers) then return end
+  local out = {}
+  for _, f in ipairs(files) do
+    local kind, wanted = CHANGES[f.kind], false
+    for _, list in pairs(self.watchers) do
+      for _, w in ipairs(list) do
+        wanted = wanted or w.kinds & 1 << (kind - 1) ~= 0 and w.fits(f.path)
+      end
+    end
+    if wanted then out[#out + 1] = { uri = text.to_uri(f.path), type = kind } end
+  end
+  if #out > 0 then self:notify("workspace/didChangeWatchedFiles", { changes = out }) end
+end
+
+-- What the server asks. It may only change texts while it runs a command of the
+-- user, so nothing changes that nobody asked for.
 function Session:answer(id, method, params)
+  local function reply(result) self:send { id = id, result = result == nil and remex.null or result } end
+  if method == "workspace/applyEdit" then
+    if self.running == 0 then return reply { applied = false, failureReason = "the user did not ask for it" } end
+    return self.on.apply(self, params.edit, reply)
+  elseif method == "window/showMessageRequest" and type(params.actions) == "table" and params.actions[1] then
+    return self.on.ask(self, tostring(params.message), params.actions, reply)
+  end
   local result, problem = remex.null, nil
   if method == "workspace/configuration" then
     result = remex.list()
@@ -199,8 +286,16 @@ function Session:answer(id, method, params)
     result = { self:folder() }
   elseif method == "window/showMessageRequest" then
     self.on.message(self, tostring(params.message))
-  elseif method ~= "client/registerCapability" and method ~= "client/unregisterCapability"
-    and method ~= "window/workDoneProgress/create" and not method:match("^workspace/.*/refresh$") then
+  elseif method == "client/registerCapability" then
+    for _, r in ipairs(params.registrations or {}) do
+      if r.method == "workspace/didChangeWatchedFiles" and r.id then self:watch(r.id, r.registerOptions) end
+    end
+  elseif method == "client/unregisterCapability" then
+    -- The name has this mistake in the protocol, too.
+    for _, r in ipairs(params.unregisterations or {}) do self.watchers[r.id or false] = nil end
+  elseif method:match("^workspace/.*/refresh$") then
+    self.on.refresh(self)
+  elseif method ~= "window/workDoneProgress/create" then
     result, problem = nil, { code = -32601, message = "not supported: " .. method }
   end
   self:send { id = id, result = result, error = problem }
@@ -278,11 +373,19 @@ function Session:saved(buffer)
   })
 end
 
--- A question about a place in a view.
+-- Whether the user changed something that the server does not know yet.
+function Session:is_behind()
+  for _, d in pairs(self.documents) do
+    if not d.changes or #d.changes > 0 then return true end
+  end
+  return false
+end
+
+-- A question about a view, or about a place in it.
 function Session:ask(method, view, at, more, f)
   self:flush()
   local d = self.documents[view:buffer_id()]
-  local params = { textDocument = { uri = d.uri }, position = text.to_position(view, at, self.encoding) }
+  local params = { textDocument = { uri = d.uri }, position = at and text.to_position(view, at, self.encoding) or nil }
   for k, v in pairs(more or {}) do params[k] = v end
   return self:request(method, params, f)
 end

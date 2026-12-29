@@ -129,6 +129,13 @@ function M.consent(settings, folder)
   return has(settings.trusted_folders, folder) and "yes" or nil
 end
 
+function M.set(name, value)
+  local file = remex.load_settings(NAME)
+  file:set(name, value)
+  local saved, problem = pcall(file.save, file)
+  if not saved then remex.log(tostring(problem)) end
+end
+
 function M.set_consent(folder, answer)
   local settings = M.load()
   local file = remex.load_settings(NAME)

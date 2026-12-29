@@ -232,7 +232,8 @@ function M.popup(view, open)
   })
   if not view:is_valid() or view:change_count() ~= version then return end
   local lines = {}
-  for line in message:gsub("%s+$", ""):gmatch("[^\n]+") do lines[#lines + 1] = run.html(line) end
+  -- Not `gsub("%s+$", "")`, which takes very long if there are many blanks.
+  for line in (message:match("^.*%S") or ""):gmatch("[^\n]+") do lines[#lines + 1] = run.html(line) end
   local time = math.min(tonumber(commit["author-time"]) or 0, 0xffffffff)
   local html = ([[<p><b>%s</b> %s<br>%s, %s</p><p>%s</p>
     <p><a href="show">Show Changes</a> &nbsp; <a href="copy">Copy %s</a></p>]]):format(

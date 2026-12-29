@@ -1,0 +1,8 @@
+[
+	{ "id": "tools", "children": [
+		{ "caption": "JSON", "id": "json", "children": [
+			{ "caption": "Format", "command": "json_format" },
+			{ "caption": "Minify", "command": "json_minify" }
+		] }
+	] }
+]

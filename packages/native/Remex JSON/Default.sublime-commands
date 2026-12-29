@@ -1,0 +1,4 @@
+[
+	{ "caption": "JSON: Format", "command": "json_format" },
+	{ "caption": "JSON: Minify", "command": "json_minify" }
+]

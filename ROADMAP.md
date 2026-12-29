@@ -25,5 +25,6 @@ installed as a [package](docs/packages.md).
 - [x] **[CSV](docs/csv.md)**: aligned columns, and work as with a table: sort,
       filter, move, add and delete columns. Colors for the columns are built in
       already.
+- [x] **[JSON](docs/json.md)**: format and minify, also very large files
 
 Ideas are welcome: please open an issue.

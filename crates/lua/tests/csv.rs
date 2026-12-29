@@ -609,3 +609,22 @@ fn large_tables() {
     t.run("undo", "");
     assert!(t.app.text(v) == text);
 }
+
+#[test]
+fn difficult_tables_take_little_time() {
+    let mut t = start("csv-difficult");
+    let begin = std::time::Instant::now();
+    // Without a delimiter nothing may look for one up to the end in each row.
+    let one: String = (0..200_000).rev().map(|i| format!("value {i}\n")).collect();
+    let v = open(&mut t, &format!("name\n|{one}"));
+    t.run("csv_sort", "");
+    done(&mut t);
+    assert!(t.app.text(v).starts_with("name\nvalue 0\nvalue 1\n"), "{}", message(&t));
+    // Nor do long cells keep the editor busy.
+    let (blanks, digits) = (" ".repeat(100_000), "1".repeat(100_000));
+    let v = open(&mut t, &format!("a,b\n|x{blanks}x,{digits}y\n1,2\n"));
+    t.run("csv_sort", "");
+    done(&mut t);
+    assert!(t.app.text(v).starts_with("a,b\n1,2\nx  "), "{}", message(&t));
+    assert!(begin.elapsed() < std::time::Duration::from_secs(30), "{:?}", begin.elapsed());
+}

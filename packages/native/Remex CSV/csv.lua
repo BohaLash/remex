@@ -731,12 +731,13 @@ local function escape(s) return (s:gsub("[&<>]", { ["&"] = "&amp;", ["<"] = "&lt
 
 -- A function that tells whether a value is wanted.
 local function test_of(query, sep)
-  local op, wanted = query:match("^([<>!]?=?)%s*(.-)%s*$")
+  local op, wanted = query:match("^([<>!]?=?)(.*)$")
+  wanted = R.trim(wanted)
   local low, number = R.lower(wanted), R.number(wanted, sep)
   if op == "" then return function(v) return R.lower(v):find(low, 1, true) ~= nil end end
   if op == "!" then return function(v) return R.lower(v):find(low, 1, true) == nil end end
   local function same(v)
-    return R.lower(v):match("^%s*(.-)%s*$") == low or number ~= nil and R.number(v, sep) == number
+    return R.trim(R.lower(v)) == low or number ~= nil and R.number(v, sep) == number
   end
   if op == "=" then return same end
   if op == "!=" then return function(v) return not same(v) end end

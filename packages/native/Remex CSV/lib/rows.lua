@@ -8,7 +8,13 @@ local M = {}
 -- The delimiters that the syntaxes of the package CSV know. Theirs is the first
 -- of these that is in the first line that is not empty, outside of quotes.
 function M.guess(head)
-  local line = head:match("[^\n]*%S[^\n]*") or ""
+  local line = ""
+  for l in head:gmatch("[^\n]+") do
+    if find(l, "%S") then
+      line = l
+      break
+    end
+  end
   line = line:gsub('"[^"]*"', "")
   for _, s in ipairs { "\t", "|", ";" } do
     if find(line, s, 1, true) then return s end
@@ -29,7 +35,7 @@ Rows.__index = Rows
 function M.rows(text, sep, comment, count, strict)
   return setmetatable({
     text = text, sep = sep, comment = comment ~= "" and comment or nil, count = count, strict = strict,
-    any = "[" .. sep .. "\n]", at = 1, quote = 0, cuts = {}, n = 0,
+    any = "[" .. sep .. "\n]", at = 1, quote = 0, cut = 0, cuts = {}, n = 0,
   }, Rows)
 end
 
@@ -52,9 +58,11 @@ function Rows:next()
   if self.quote < at then self.quote = find(text, '"', at, true) or size + 1 end
   if self.quote >= stop then
     while true do
-      local cut = find(text, sep, at, true)
+      -- Kept for the next rows, as it may be far away, or nowhere.
+      if self.cut < at then self.cut = find(text, sep, at, true) or size + 1 end
+      local cut = self.cut
       n = n + 1
-      if not cut or cut >= stop then break end
+      if cut >= stop then break end
       cuts[n], at = cut, cut + 1
     end
   else
@@ -120,9 +128,16 @@ function M.count(text, sep, comment)
   return best or 1
 end
 
+-- Without blanks around it. One pattern for both ends is slow with many blanks.
+function M.trim(s)
+  local from = find(s, "%S")
+  return from and s:match("^.*%S", from) or ""
+end
+
 -- What a cell says, without blanks around it and quotes.
 function M.value(cell)
-  local s = cell:match("^ *(.-) *$")
+  local s = cell:match("^ *(.*)")
+  if byte(s, -1) == 32 then s = s:match("^.*[^ ]") or "" end
   if byte(s) ~= 34 then return s end
   local e = behind_quotes(s, 2)
   if not e then return s end
@@ -132,6 +147,8 @@ end
 -- The number that a value stands for. `1,234` is a thousand and more, unless
 -- the comma cannot be anything but a decimal one.
 function M.number(s, sep)
+  -- The pattern below is slow with many digits.
+  if #s > 100 or find(s, "[^%d.,eE+%%-]") then return nil end
   if not find(s, "^[-+]?[%d.,]*%d[%d.,]*[eE]?[-+]?%d*%%?$") then return nil end
   s = s:gsub("%%$", ""):gsub("^%+", "")
   if find(s, ",", 1, true) then

@@ -110,7 +110,7 @@ local function picture(view)
     local source, alt = a.src or "", a.alt or ""
     local kind = scheme(source)
     if kind == "http" or kind == "https" then
-      if alt == "" then alt = percent_decode(source:match("([^/?#]*)[?#]?[^/]*$") or "") end
+      if alt == "" then alt = percent_decode(source:gsub("[?#].*", ""):match("^.*/(.*)$")) end
       local text = markdown.escape("[" .. (alt ~= "" and alt or "picture") .. "]")
       return in_link and text or '<a href="' .. markdown.escape(source) .. '">' .. text .. "</a>"
     end

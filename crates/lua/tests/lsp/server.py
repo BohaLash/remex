@@ -120,6 +120,8 @@ def answer(method, params):
     if method == "textDocument/hover":
         m = word(params)
         text = "**" + m[0] + "** <script> [x](subl:exit) [y](https://x.y)\n```c\na < b\n```"
+        if m[0] == "two":
+            text = "[x](https://x.y/c_(d) \"t\")\n" + "-" * 9000 + "x\n" + " " * 9000 + "[a](" + "a" * 900
         return {"contents": {"kind": "markdown", "value": text}}
     if method in ("textDocument/definition", "textDocument/references"):
         name, found = word(params)[0], []

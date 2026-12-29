@@ -44,6 +44,8 @@ local function text_of(s, decode, escape) return escape(decode(s)) end
 
 return function(s, o, decode, escape)
   local out, at = {}, 1
+  -- The text in small letters, and which tags have no more ends in it.
+  local small, endless = nil, {}
   local function put(x) out[#out + 1] = x end
   while at <= #s do
     local from = s:find("<", at, true)
@@ -77,8 +79,10 @@ return function(s, o, decode, escape)
         if close == "/" then
           if tag and tag ~= "br" and tag ~= "hr" then put("</" .. tag .. ">") end
         elseif dropped[name] then
-          local _, last = s:lower():find("</" .. name .. "%s*>", at)
-          if last then at = last + 1 end
+          small = small or s:lower()
+          local _, last
+          if not endless[name] then _, last = small:find("</" .. name .. "%s*>", at) end
+          if last then at = last + 1 else endless[name] = true end
         elseif name == "img" then
           if o.image then put(o.image(attributes(inside, decode), false)) end
         elseif tag then

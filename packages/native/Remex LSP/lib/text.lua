@@ -6,6 +6,9 @@ local M = {}
 local points = { ["utf-8"] = "text_point_utf8", ["utf-16"] = "text_point_utf16", ["utf-32"] = "text_point" }
 local columns = { ["utf-8"] = "rowcol_utf8", ["utf-16"] = "rowcol_utf16" }
 
+-- Without blanks around it. One pattern for both ends is slow with many blanks.
+function M.trim(s) return s:match("^%s*(.*)"):match("^.*%S") or "" end
+
 function M.to_point(view, position, encoding)
   local row, column = position.line, position.character
   if row >= (1 << 31) then return view:size() end

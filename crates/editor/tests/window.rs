@@ -340,6 +340,30 @@ fn sessions_come_back() {
 }
 
 #[test]
+fn sessions_leave_no_half_empty() {
+    let mut t = Test::new("session-half");
+    let path = t.file("a.txt", "one");
+    t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    let groups = |t: &Test| {
+        t.app.save_session().unwrap();
+        let mut other = app_in(&t.home);
+        assert!(other.restore_session());
+        let w = &other.windows[0];
+        assert_eq!(w.layout.cells.len(), w.groups.len());
+        w.groups.iter().map(|g| g.tabs.len()).collect::<Vec<_>>()
+    };
+    // One that the user left empty stays.
+    t.run("set_layout", r#"{"cols": [0, 0.5, 1], "rows": [0, 1], "cells": [[0, 0, 1, 1], [1, 0, 2, 1]]}"#);
+    assert_eq!(groups(&t), [1, 0]);
+    // One with nothing but what is not kept goes, whichever has the focus.
+    t.app.window_mut(t.w).unwrap().active_group = 1;
+    let v = t.open("", "preview");
+    t.app.buffer_mut(v).scratch = true;
+    assert_eq!(t.app.window(t.w).unwrap().groups[1].tabs, [v]);
+    assert_eq!(groups(&t), [1]);
+}
+
+#[test]
 fn settings_open_in_one_window() {
     let mut t = Test::new("settings-window");
     let args = r#"{"base_file": "${packages}/Default/Preferences.sublime-settings"}"#;

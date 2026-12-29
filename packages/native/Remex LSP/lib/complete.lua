@@ -23,11 +23,13 @@ local function short(s, most)
 end
 
 local function shown(item, id, i)
-  local label, filter = item.label:match("^%s*(.-)%s*$"), item.filterText
+  local label, filter = text.trim(item.label), item.filterText
   -- What is typed is compared with what the list shows, so that has to fit.
   if type(filter) == "string" and filter:match("^[%w_]") and label:sub(1, #filter) ~= filter then label = filter end
   local more = type(item.labelDetails) == "table" and item.labelDetails or {}
   local note = more.description or item.detail or ""
+  -- Functions of one name only differ in what they take.
+  if type(more.detail) == "string" and more.detail ~= "" then note = more.detail .. " " .. tostring(note) end
   local about = type(item.documentation) == "table" and item.documentation.value or item.documentation
   return {
     trigger = label:gsub("\t", " "), annotation = short(note, 60), kind = KINDS[item.kind],
@@ -75,7 +77,7 @@ function M.forget(session) asked[session] = nil end
 
 -- What the snippets of the editor do not know: a choice becomes its first one.
 local function to_snippet(s)
-  return (s:gsub("%${(%d+)|([^,|}]*)[^}]-|}", "${%1:%2}"))
+  return (s:gsub("%${(%d+)|([^}]*)|}", function(n, all) return "${" .. n .. ":" .. all:match("^[^,|]*") .. "}" end))
 end
 
 -- Edits elsewhere, such as an import above. What the user did meanwhile further

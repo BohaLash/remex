@@ -31,6 +31,10 @@ local function decode(s)
 end
 M.decode = decode
 
+-- Without blanks around it. `(.-)%s*$` would try every blank in the text, which
+-- takes minutes if there are many.
+local function trim(s) return match(s, "^%s*(.*%S)") or "" end
+
 local ESCAPABLE = "[!-/:-@[-`{-~]"
 
 local function unescape(s)
@@ -202,7 +206,7 @@ end
 
 function finalizers.code(_, node)
   if node.fence then
-    node.info = unescape(match(table.remove(node.text, 1) or "", "^%s*(.-)%s*$"))
+    node.info = unescape(trim(table.remove(node.text, 1) or ""))
     node.first = node.line + 1
   else
     while #node.text > 0 and match(node.text[#node.text], "^[ \t]*$") do table.remove(node.text) end
@@ -396,7 +400,7 @@ end
 
 -- Splits a line at `|`, and leaves out those at the ends.
 local function cells(line)
-  line = match(line, "^%s*(.-)%s*$")
+  line = trim(line)
   local out, from, at = {}, 1, 1
   if byte(line) == 124 then from, at = 2, 2 end
   while at <= #line do
@@ -410,7 +414,7 @@ local function cells(line)
     at = at + 1
   end
   if from <= #line then out[#out + 1] = sub(line, from) end
-  for i, c in ipairs(out) do out[i] = match(c, "^%s*(.-)%s*$"):gsub("\\|", "|") end
+  for i, c in ipairs(out) do out[i] = trim(c):gsub("\\|", "|") end
   return out
 end
 
@@ -443,9 +447,12 @@ local starts = {
     self:close_unmatched()
     local node = self:add_child("heading")
     node.level = #marks
-    local text = match(sub(self.text, self.next + #marks), "^[ \t]*(.-)[ \t]*$")
-    if match(text, "^#+$") then text = "" end
-    node.text = { (text:gsub("[ \t]+#+$", "")) }
+    local text = trim(sub(self.text, self.next + #marks))
+    -- Marks at the end, after a blank, are not part of it.
+    local n = #text
+    while byte(text, n) == 35 do n = n - 1 end
+    if n == 0 or is_blank_at(byte(text, n)) then text = trim(sub(text, 1, n)) end
+    node.text = { text }
     self.at = #self.text + 1
     return 2
   end,
@@ -849,7 +856,7 @@ function Inlines:label()
 end
 
 local function normal(label)
-  return lower((match(label, "^%s*(.-)%s*$"):gsub("%s+", " ")))
+  return lower((trim(label):gsub("%s+", " ")))
 end
 
 function Inlines:close_bracket()
@@ -945,7 +952,7 @@ function Inlines:parse()
       local hard = false
       if last and last.t == "text" and sub(last.text, -1) == " " then
         hard = sub(last.text, -2) == "  "
-        last.text = last.text:gsub(" +$", "")
+        last.text = match(last.text, "^.*[^ ]") or ""
       end
       self:put(hard and "break" or "newline")
       self:take(" *")
@@ -989,7 +996,7 @@ function Inlines:parse()
 end
 
 local function inlines(text, references)
-  local s = match(text, "^%s*(.-)%s*$")
+  local s = trim(text)
   return setmetatable({ s = s, at = 1, root = {}, references = references, no_ticks = {} }, Inlines)
 end
 

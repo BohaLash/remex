@@ -1098,11 +1098,18 @@ fn file_dialog(
     }
 }
 
+/// The first sentence or paragraph is the title of a dialog, whichever is
+/// shorter.
+fn split_title(text: &str) -> (&str, &str) {
+    let first = text.split("\n\n").next().unwrap_or(text);
+    let end = first.find(". ").map_or(first.len(), |i| i + 1);
+    (&text[..end], text[end..].trim_start())
+}
+
 fn ask(mtm: MainThreadMarker, text: &str, buttons: &[String], done: ChoiceDone) {
     let alert = NSAlert::new(mtm);
-    // The first sentence is the title.
-    let (title, rest) = text.split_once(". ").map_or((text.to_owned(), ""), |(a, b)| (format!("{a}."), b));
-    alert.setMessageText(&NSString::from_str(&title));
+    let (title, rest) = split_title(text);
+    alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(rest));
     for (i, b) in buttons.iter().enumerate() {
         let button = alert.addButtonWithTitle(&NSString::from_str(b));
@@ -1425,5 +1432,20 @@ impl Delegate {
             );
         }
         this
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_title;
+
+    #[test]
+    fn titles_of_dialogs() {
+        assert_eq!(split_title("Quit?"), ("Quit?", ""));
+        assert_eq!(split_title("It is there. Remove it."), ("It is there.", "Remove it."));
+        assert_eq!(
+            split_title("Install “x” 1.0?\n\nFrom y. Not z.\n\nA. B"),
+            ("Install “x” 1.0?", "From y. Not z.\n\nA. B")
+        );
     }
 }

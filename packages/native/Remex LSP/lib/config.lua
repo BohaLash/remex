@@ -42,7 +42,18 @@ function M.servers_for(settings, scope)
     end
   end
   table.sort(out, function(a, b) return a.name < b.name end)
-  return out
+  -- One that is named by another only starts if the program of that is missing.
+  local names, instead = {}, {}
+  for _, s in ipairs(out) do names[s.name] = s end
+  for _, s in ipairs(out) do
+    s.otherwise = names[s.otherwise]
+    if s.otherwise then instead[s.otherwise] = true end
+  end
+  local first = {}
+  for _, s in ipairs(out) do
+    if not instead[s] then first[#first + 1] = s end
+  end
+  return first
 end
 
 -- What servers call the languages, if it is not the last part of the scope.

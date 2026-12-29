@@ -1,5 +1,5 @@
 -- What servers add to the text on the screen: colors, hints between the words,
--- and the other places of the name at the caret.
+-- commands for a function, and the other places of the name at the caret.
 
 local complete = require "Remex LSP.lib.complete"
 local html = require "Remex LSP.lib.html"
@@ -10,6 +10,8 @@ local flags = remex.region_flags
 local DELAY, REST = 400, 250
 -- With more than this a file only takes time.
 local MANY_HINTS, MANY_TOKENS = 3000, 60000
+-- As many commands are asked for one by one.
+local MANY_LENSES = 100
 -- Hints are for so many lines above and below what is on the screen.
 local AROUND = 500
 
@@ -38,7 +40,7 @@ return function(lsp)
 
   function M.clear(view)
     for _, v in ipairs(views_of(view)) do
-      v:erase_phantoms("lsp_hints")
+      for _, key in ipairs { "lsp_hints", "lsp_lenses", "lsp_swatches" } do v:erase_phantoms(key) end
       v:erase_regions("lsp_uses")
       for scope in pairs(colored[view:buffer_id()] or {}) do v:erase_regions("lsp_color " .. scope) end
     end
@@ -63,6 +65,115 @@ return function(lsp)
     end
     for _, p in ipairs(list) do p.html = html.hint_style .. p.html end
     for _, v in ipairs(views_of(view)) do v:set_phantoms("lsp_hints", list) end
+  end
+
+  -- Commands such as “Run” are at the end of the line that they are about.
+  local function show_lenses(view, session, lenses)
+    local lines, order = {}, {}
+    for _, l in ipairs(lenses) do
+      local command = l.command
+      if type(command) == "table" and type(command.title) == "string" and text.trim(command.title) ~= ""
+        and (command.command == "" or lsp.actions.is_possible(session, command.command)) then
+        local at = view:line(text.to_point(view, l.range.start, session.encoding))[2]
+        if not lines[at] then
+          lines[at] = {}
+          order[#order + 1] = at
+        end
+        table.insert(lines[at], command)
+      end
+    end
+    local list = {}
+    for i, at in ipairs(order) do
+      local parts = {}
+      for n, command in ipairs(lines[at]) do
+        local title = html.escape(text.trim(command.title))
+        parts[n] = command.command ~= "" and '<a href="' .. n .. '">' .. title .. "</a>" or title
+      end
+      list[i] = {
+        region = remex.region(at), html = html.hint_style .. '<span class="lsp_hint">' .. table.concat(parts, " · ") .. "</span>",
+        on_navigate = function(link)
+          local command = lines[at][tonumber(link)]
+          if command and session.state == "ready" and view:is_valid() then
+            lsp.actions.execute(view:window(), session, command, function(done, why)
+              if not done then lsp.say("nothing was done: " .. why) end
+            end)
+          end
+        end,
+      }
+    end
+    for _, v in ipairs(views_of(view)) do v:set_phantoms("lsp_lenses", list) end
+    return lines
+  end
+
+  -- Some servers only say for a single one what it does.
+  local function complete_lenses(session, lenses, is_near, done)
+    local can, list, left = session.capabilities.codeLensProvider, {}, 1
+    local function one()
+      left = left - 1
+      if left == 0 then done(list) end
+    end
+    for _, l in ipairs(type(lenses) == "table" and lenses or {}) do
+      if type(l) == "table" and text.is_range(l.range) then
+        local i = #list + 1
+        list[i] = l
+        if not l.command and type(can) == "table" and can.resolveProvider and left <= MANY_LENSES and is_near(l) then
+          left = left + 1
+          session:request("codeLens/resolve", l, function(full)
+            if type(full) == "table" and text.is_range(full.range) then list[i] = full end
+            one()
+          end)
+        end
+      end
+    end
+    one()
+  end
+
+  local function hex(color)
+    local out = {}
+    for i, k in ipairs { "red", "green", "blue", "alpha" } do
+      local part = tonumber(color[k]) or 1
+      out[i] = ("%02x"):format(math.floor(math.max(0, math.min(1, part)) * 255 + 0.5))
+    end
+    return "#" .. table.concat(out)
+  end
+
+  -- Ways to write a color, to choose one.
+  local function rewrite_color(view, session, range, color, count)
+    session:ask("textDocument/colorPresentation", view, nil, { range = range, color = color }, function(result)
+      if not view:is_valid() or view:change_count() ~= count or type(result) ~= "table" then return end
+      local ways, items = {}, {}
+      for _, p in ipairs(result) do
+        if type(p) == "table" and type(p.label) == "string" then
+          ways[#ways + 1], items[#items + 1] = p, { trigger = p.label }
+        end
+      end
+      if #ways == 0 then return end
+      view:window():show_quick_panel(items, function(i)
+        if not i or not view:is_valid() or view:change_count() ~= count then return end
+        local all = { ways[i].textEdit or { range = range, newText = ways[i].label } }
+        for _, e in ipairs(type(ways[i].additionalTextEdits) == "table" and ways[i].additionalTextEdits or {}) do all[#all + 1] = e end
+        local list, wrong = text.to_edits(view, all, session.encoding)
+        if not list then return lsp.say(wrong) end
+        view:edit(list)
+      end)
+    end)
+  end
+
+  local function show_swatches(view, session, colors)
+    local list, count = {}, view:change_count()
+    for _, c in ipairs(type(colors) == "table" and colors or {}) do
+      if #list >= MANY_HINTS then break end
+      if type(c) == "table" and text.is_range(c.range) and type(c.color) == "table" then
+        list[#list + 1] = {
+          region = remex.region(text.to_point(view, c.range.start, session.encoding)),
+          html = '<a href="color" style="background-color: ' .. hex(c.color) .. '; text-decoration: none">&nbsp;&nbsp;</a>',
+          on_navigate = function()
+            if session.state == "ready" and view:is_valid() then rewrite_color(view, session, c.range, c.color, count) end
+          end,
+        }
+      end
+    end
+    for _, v in ipairs(views_of(view)) do v:set_phantoms("lsp_swatches", list) end
   end
 
   -- The numbers of a server count from one name to the next, in lines and units.
@@ -129,14 +240,29 @@ return function(lsp)
     if file.marked == count then return end
     file.marked = count
     local function fresh() return view:is_valid() and view:change_count() == count and lsp.files[file.buffer] == file end
+    local seen = view:visible_region()
+    local from, to = view:rowcol(seen[1]) - AROUND, view:rowcol(seen[2]) + AROUND
+    local lenses = lsp.option("show_lenses") ~= false and lsp.able(view, "codeLensProvider")[1]
+    if lenses then
+      lenses:ask("textDocument/codeLens", view, nil, nil, function(result)
+        if not fresh() then return end
+        complete_lenses(lenses, result, function(l) return l.range.start.line >= from and l.range.start.line <= to end, function(list)
+          if fresh() then file.lenses = { session = lenses, lines = show_lenses(view, lenses, list), count = count } end
+        end)
+      end)
+    end
+    local swatches = lsp.option("show_colors") ~= false and lsp.able(view, "colorProvider")[1]
+    if swatches then
+      swatches:ask("textDocument/documentColor", view, nil, nil, function(result)
+        if fresh() then show_swatches(view, swatches, result) end
+      end)
+    end
     local hints = lsp.option("inlay_hints") == true and lsp.able(view, "inlayHintProvider")[1]
+    if hints or lenses then file.near = { from, to } end
     if hints then
-      local seen = view:visible_region()
       local last = view:rowcol(view:size())
-      local from, to = view:rowcol(seen[1]) - AROUND, view:rowcol(seen[2]) + AROUND
       local first = from > 0 and view:text_point(from, 0) or 0
       local region = remex.region(first, to < last and view:text_point(to, 0) or view:size())
-      file.hinted = region
       local range = text.to_range(view, region, hints.encoding)
       hints:ask("textDocument/inlayHint", view, nil, { range = range }, function(result)
         if result and fresh() then show_hints(view, hints, result) end
@@ -151,7 +277,10 @@ return function(lsp)
     end
   end
 
-  local function wanted() return lsp.option("inlay_hints") == true or lsp.option("semantic_highlighting") == true end
+  local function wanted()
+    return lsp.option("inlay_hints") == true or lsp.option("semantic_highlighting") == true
+      or lsp.option("show_lenses") ~= false or lsp.option("show_colors") ~= false
+  end
 
   -- Soon, if the file is one that is shown. Others wait until they are.
   function M.later(file)
@@ -160,12 +289,7 @@ return function(lsp)
     local this = file.marks
     remex.set_timeout(function()
       if file.marks ~= this or lsp.files[file.buffer] ~= file or not file.view:is_valid() then return end
-      for _, v in ipairs(views_of(file.view)) do
-        local w = v:window()
-        for group = 0, w and w:num_groups() - 1 or -1 do
-          if w:active_view_in_group(group) == v then return refresh(file) end
-        end
-      end
+      if lsp.is_shown(file.view) then refresh(file) end
     end, DELAY)
   end
 
@@ -173,7 +297,10 @@ return function(lsp)
   function M.again(file)
     file.marked = nil
     if not file.view:is_valid() then return end
-    if lsp.option("inlay_hints") ~= true or lsp.option("semantic_highlighting") ~= true then M.clear(file.view) end
+    if lsp.option("inlay_hints") ~= true or lsp.option("semantic_highlighting") ~= true
+      or lsp.option("show_lenses") == false or lsp.option("show_colors") == false then
+      M.clear(file.view)
+    end
     M.later(file)
   end
 
@@ -184,10 +311,10 @@ return function(lsp)
     local this = moved
     -- Another part of a long file.
     local file = lsp.files[view:buffer_id()]
-    if file and file.hinted and lsp.option("inlay_hints") == true then
-      local seen, known = view:visible_region(), file.hinted
-      if seen[1] < known[1] or seen[2] > known[2] then
-        file.marked, file.hinted = nil, nil
+    if file and file.near then
+      local seen = view:visible_region()
+      if view:rowcol(seen[1]) < file.near[1] or view:rowcol(seen[2]) > file.near[2] then
+        file.marked, file.near = nil, nil
         M.later(file)
       end
     end
@@ -212,6 +339,35 @@ return function(lsp)
       end)
     end, REST)
   end
+
+  -- The same commands for the keyboard, those closest to the caret first.
+  lsp.command("lsp_lenses", "codeLensProvider", function(view)
+    local file, window = lsp.files[view:buffer_id()], view:window()
+    local known = file.lenses
+    if not known or known.count ~= view:change_count() then return lsp.say("nothing to run is known yet") end
+    local caret, found, items = lsp.caret(view), {}, {}
+    for at, commands in pairs(known.lines) do
+      for n, c in ipairs(commands) do
+        if c.command ~= "" then found[#found + 1] = { at = at, n = n, command = c, far = math.abs(at - caret) } end
+      end
+    end
+    if #found == 0 then return lsp.say("there is nothing to run here") end
+    table.sort(found, function(a, b)
+      if a.far ~= b.far then return a.far < b.far end
+      if a.at ~= b.at then return a.at < b.at end
+      return a.n < b.n
+    end)
+    for i, l in ipairs(found) do
+      local line = text.trim(view:substr(view:line(l.at)))
+      items[i] = { trigger = text.trim(l.command.title), details = html.escape(line:sub(1, (utf8.offset(line, 80) or #line + 1) - 1)) }
+    end
+    window:show_quick_panel(items, function(i)
+      if not i or known.session.state ~= "ready" then return end
+      lsp.actions.execute(window, known.session, found[i].command, function(done, why)
+        if not done then lsp.say("nothing was done: " .. why) end
+      end)
+    end)
+  end)
 
   for name, caption in pairs { inlay_hints = "hints", semantic_highlighting = "colors of the server" } do
     remex.window_command("lsp_toggle_" .. name, function()

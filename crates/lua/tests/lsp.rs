@@ -812,3 +812,186 @@ fn hears_of_other_files() {
     // This one was only just created.
     l.logged(r#""files": [["sub/b.py", 1], ["gone.txt", 3], ["sub/x.x", 3]]"#);
 }
+
+#[test]
+fn asks_for_problems() {
+    let mut l = with("lsp-pull", "utf-16", "", &[("a.py", "𝒳 pulled bad"), ("b.py", "pulled pulled")]);
+    // The first time the server is busy.
+    let v = l.start("a.py");
+    let count = |t: &Test, v: ViewId| t.app.view(v).regions.get("lsp_1").map_or(0, |s| s.regions.len());
+    // What it told by itself stays.
+    l.until("problems", |t, _| count(t, v) == 2);
+    assert_eq!(l.marked(v, 1), ["pulled", "bad"]);
+    let b = l.open("b.py");
+    l.until("other problems", |t, _| count(t, b) == 2);
+    // A change in one file is asked about in that one, and tells about the other.
+    l.t.app.select(b, vec![Region::caret(0)]);
+    l.t.type_("x");
+    l.until("fewer problems", |t, _| count(t, b) == 1);
+    assert!(l.log().contains(r#""asked": "b.py", "before": ""#), "{}", l.log());
+    assert_eq!(count(&l.t, v), 2);
+    // Nobody asks again without a reason.
+    l.t.settle();
+    let asked = l.log().matches("\"asked\"").count();
+    l.t.app.activate(l.t.w, v);
+    l.until("answer", |_, log| log.matches("\"asked\"").count() == asked + 1);
+    l.t.app.activate(l.t.w, b);
+    l.t.app.activate(l.t.w, v);
+    std::thread::sleep(Duration::from_millis(400));
+    l.t.settle();
+    assert!(l.log().matches("\"asked\"").count() <= asked + 2, "{}", l.log());
+    // The server may ask for it, too: once for the change, and once for that.
+    let asked = l.log().matches("\"asked\"").count();
+    l.t.app.select(v, vec![Region::caret(0)]);
+    l.t.type_(" ");
+    l.t.app.run("insert", &map! { "characters" => "refresh" }.into());
+    l.logged(r#""answer": "r", "error": null"#);
+    l.until("another answer", |_, log| log.matches("\"asked\"").count() == asked + 2);
+}
+
+#[test]
+fn renames_of_files() {
+    let files = [("a.py", "import util # 𝒳 util"), ("util.py", "util"), ("n.txt", "x")];
+    let mut l = with("lsp-files-renamed", "utf-16", "", &files);
+    let v = l.start("a.py");
+    let w = l.t.w;
+    let rename = |l: &mut Lsp, old: &str, new: &str| {
+        let paths: Value = vec![Value::from(l.dir.join(old).to_str().unwrap())].into();
+        assert!(l.t.app.run("rename_path", &map! { "paths" => paths }.into()));
+        l.run("select_all", "null");
+        l.run("insert", &json::to_string(&map! { "characters" => new }.into()));
+        l.run("select", "null");
+    };
+    rename(&mut l, "util.py", "tool.py");
+    // It waits for the server, which changes what refers to the file.
+    l.text_is(v, "import tool # 𝒳 tool");
+    l.logged(r#""renamed": ["util.py", "tool.py"]"#);
+    l.says("renamed, with changes in 2 files");
+    assert!(l.dir.join("tool.py").exists() && !l.dir.join("util.py").exists());
+    let tool = l.dir.join("tool.py");
+    let u = l.t.app.view_of_file(&tool).unwrap();
+    assert_eq!(l.t.app.text(u), "tool");
+    // The server knows it by its new name.
+    l.until("new name", |_, log| log.contains("tool.py\", \"text\": \"tool\""));
+    // Files that are of no interest to it, and those that have a name already.
+    rename(&mut l, "n.txt", "m.txt");
+    let new = l.dir.join("m.txt");
+    l.until("other file", |_, _| new.exists());
+    assert_eq!(l.log().matches("\"rename\"").count(), 1);
+    rename(&mut l, "m.txt", "a.py");
+    l.says("exists already");
+    assert!(new.exists());
+    assert!(l.t.app.window(w).unwrap().overlay.is_none());
+}
+
+#[test]
+fn lenses_links_and_colors() {
+    let a = "def one(): pass\n# see b.py#L2,3\n# see https://x.y/z\nc = '#ff8000'";
+    let mut l = with("lsp-lenses", "utf-16", "", &[("a.py", a), ("b.py", "1\nabcd")]);
+    let v = l.start("a.py");
+    let w = l.t.w;
+    // Those that the editor cannot do are left out.
+    l.until("lens and color", |t, _| t.app.view(v).phantoms().len() == 2);
+    let (lens, color) = (l.t.app.view(v).phantoms()[0].clone(), l.t.app.view(v).phantoms()[1].clone());
+    assert_eq!(lens.region.a, a.find('\n').unwrap());
+    let body = lens.html.split("</style>").nth(1).unwrap();
+    assert_eq!(
+        body,
+        "<span class=\"lsp_hint\"><a href=\"1\">▶︎ Run</a> · <a href=\"2\">&lt;1 use&gt;</a></span>"
+    );
+    lens.on_navigate.clone().unwrap()(&mut l.t.app, lens.id, "1");
+    l.until("output", |t, _| {
+        let output = t.app.window(w).unwrap().widgets.get("output.exec").copied();
+        output.is_some_and(|o| t.app.text(o).contains("ran one"))
+    });
+    // The same from the keyboard.
+    l.run("lsp_lenses", "null");
+    assert_eq!(l.items(), ["▶︎ Run", "<1 use>"]);
+    l.choose("<1 use>");
+    assert_eq!(l.t.app.view(v).selection[0].b, 4);
+    // A click on a color offers other ways to write it.
+    assert_eq!(color.region.a, a.find("#ff").unwrap());
+    assert!(color.html.contains("background-color: #ff8000ff"), "{}", color.html);
+    color.on_navigate.clone().unwrap()(&mut l.t.app, color.id, "color");
+    l.choose("rgb(255, 128, 0)");
+    l.text_is(v, &a.replace("#ff8000", "rgb(255, 128, 0)"));
+    // What runs is what is on the screen, so files are saved before. One without
+    // a name stays as it is, and nobody is asked for one.
+    let unnamed = l.t.app.new_file(w);
+
+    l.t.type_("x");
+    l.t.app.activate(w, v);
+    let file = l.dir.join("a.py");
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("rgb("));
+    l.until("lens again", |t, _| {
+        t.app.run("lsp_lenses", &Value::Null);
+        t.app.window(w).unwrap().overlay.is_some()
+    });
+    l.choose("▶︎ Run");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("rgb("));
+    assert!(l.t.app.buffer(unnamed).is_dirty());
+    // Links are in the popup, and open files at a place.
+    let at = a.find("b.py").unwrap() + 1;
+    l.t.app.emit(Event::Hover(v, at, 1));
+    l.until("popup", |t, _| t.app.popup.as_ref().is_some_and(|p| p.html.contains("remex:link")));
+    let follow = l.t.app.popup.as_ref().unwrap().on_navigate.clone().unwrap();
+    follow(&mut l.t.app, "remex:link");
+    let other = l.dir.join("b.py");
+    l.until("file", |t, _| t.app.focused_view().is_some_and(|f| t.app.view_of_file(&other) == Some(f)));
+    l.t.expect("1\nab|cd");
+    l.t.app.activate(w, v);
+    l.go(v, "https:");
+    l.run("lsp_open_link", "null");
+    l.until("page", |t, _| {
+        t.app.effects.iter().any(|e| matches!(e, Effect::OpenUrl(u) if u == "https://x.y/z"))
+    });
+    l.t.app.select(v, vec![Region::caret(0)]);
+    l.run("lsp_open_link", "null");
+    l.says("no link here");
+}
+
+#[test]
+fn tells_about_completions() {
+    let mut l = with("lsp-about", "utf-16", "", &[("a.py", "x\n")]);
+    let v = l.start("a.py");
+    l.t.app.select(v, vec![Region::caret(2)]);
+    l.run("auto_complete", "null");
+    let about = |l: &mut Lsp, what: &str| {
+        l.until(what, |t, _| t.app.completions.about.as_ref().is_some_and(|a| a.ends_with(what)));
+    };
+    about(&mut l, "<p>What &lt;b&gt;it&lt;/b&gt; is<br>and</p>");
+    // Some of it has to be asked for.
+    l.run("auto_complete_move", r#"{"by": 1}"#);
+    about(&mut l, "<p>It <b>calls</b> &lt;b&gt;</p>");
+    l.run("auto_complete_move", r#"{"by": 1}"#);
+    assert_eq!(l.t.app.completions.about, None);
+    l.run("auto_complete_move", r#"{"by": -1}"#);
+    about(&mut l, "<p>It <b>calls</b> &lt;b&gt;</p>");
+    l.run("hide_auto_complete", "null");
+    assert_eq!(l.t.app.completions.about, None);
+}
+
+/// Which of several servers does what.
+#[test]
+fn servers_share_the_work() {
+    let mut l = with("lsp-share", "utf-16", "", &[("a.py", "bad  ")]);
+    let settings = l.user_settings();
+    let fake = &settings[settings.find("\"fake\"").unwrap()..settings.rfind("} }").unwrap()];
+    // This one would format first, and the third never starts.
+    let first = fake.replacen("\"fake\": {", "\"a\": { \"except\": [\"format\", \"problems\"],", 1);
+    let first = first.replace("/log\"", "/log-a\"");
+    let newer = fake.replacen("\"fake\": {", "\"newer\": { \"min_version\": 99, \"otherwise\": \"fake\",", 1);
+    let all = settings.replacen("\"fake\"", &format!("{first} {newer} \"fake\""), 1);
+    l.t.file("Packages/User/Remex LSP.sublime-settings", &all);
+    l.t.app.reload_packages();
+    let v = l.start("a.py");
+    let other = l.log.with_file_name("log-a");
+    let read = move || std::fs::read_to_string(&other).unwrap_or_default();
+    l.until("both servers", |_, log| log.contains("a.py") && read().contains("a.py"));
+    l.until("problem", |t, _| t.app.view(v).regions.contains_key("lsp_1"));
+    assert_eq!(l.marked(v, 1), ["bad"]);
+    l.run("lsp_format", "null");
+    l.text_is(v, "bad");
+    assert!(l.log().contains("\"format\"") && !read().contains("\"format\""));
+    assert_eq!(l.log().matches("\"init\"").count(), 1);
+}

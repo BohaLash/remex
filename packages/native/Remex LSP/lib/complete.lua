@@ -74,6 +74,51 @@ function M.ask(session, view, prefix, at, answer)
   return typed ~= nil
 end
 
+-- Long texts are left to the documentation itself.
+local MAX = 2000
+
+local function about(item)
+  local documentation = item.documentation
+  local detail = type(item.detail) == "string" and item.detail:sub(1, MAX) or ""
+  local value = type(documentation) == "table" and documentation.value or documentation
+  if type(value) ~= "string" or text.trim(value) == "" then
+    -- A short one is in the list already.
+    if #detail <= 60 then return "" end
+    value = ""
+  end
+  if #value > MAX then value = value:sub(1, (utf8.offset(value, 0, MAX + 1) or 1) - 1) .. " …" end
+  local kind = type(documentation) == "table" and documentation.kind or "plaintext"
+  return html.style .. (detail ~= "" and html.code(detail) or "") .. html.contents { kind = kind, value = value }
+end
+
+-- Another completion is selected: `show` gets HTML about it. Some servers only
+-- tell it for a single one.
+local selected = 0
+function M.describe(contents, show)
+  selected = selected + 1
+  local this = selected
+  local id, number = contents:match('^lsp_complete {"id":(%d+),"item":(%d+)}$')
+  local o
+  for _, x in pairs(offered) do
+    if x.id == tonumber(id) then o = x end
+  end
+  local item = o and o.items[tonumber(number)]
+  if not item then return end
+  local can = o.session.capabilities.completionProvider
+  if item.documentation or o.known and o.known[number] or type(can) ~= "table" or not can.resolveProvider then
+    return show(about(o.known and o.known[number] or item))
+  end
+  remex.set_timeout(function()
+    if this ~= selected or o.session.state ~= "ready" then return end
+    o.session:request("completionItem/resolve", item, function(full)
+      if type(full) ~= "table" then return end
+      o.known = o.known or {}
+      o.known[number] = full
+      if this == selected then show(about(full)) end
+    end)
+  end, 60)
+end
+
 function M.forget(session) asked[session] = nil end
 
 -- What the snippets of the editor do not know: a choice becomes its first one.

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 
 log, encoding = open(sys.argv[1], "a", encoding="utf-8"), sys.argv[2]
@@ -112,6 +113,12 @@ def answer(method, params):
             "codeActionProvider": {"resolveProvider": True},
             "executeCommandProvider": {"commands": ["do"]},
             "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+            "diagnosticProvider": {"interFileDependencies": True, "workspaceDiagnostics": False},
+            "codeLensProvider": {"resolveProvider": True}, "documentLinkProvider": {"resolveProvider": True},
+            "colorProvider": True,
+            "workspace": {"fileOperations": {
+                "willRename": {"filters": [{"scheme": "file", "pattern": {"glob": "**/*.py", "matches": "file"}}]},
+                "didRename": {"filters": [{"pattern": {"glob": "**/*.py"}}]}}},
             "documentFormattingProvider": True, "documentRangeFormattingProvider": True,
             "documentSymbolProvider": True, "workspaceSymbolProvider": True, "documentHighlightProvider": True,
             "selectionRangeProvider": True, "callHierarchyProvider": True, "inlayHintProvider": True,
@@ -124,7 +131,8 @@ def answer(method, params):
     if method == "completionItem/resolve":
         note(resolve=params, text=list(docs.values())[0])
         new = {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "import it\n"}
-        return {**params, "additionalTextEdits": [new] if params["label"] == "imported" else []}
+        more = {"documentation": {"kind": "markdown", "value": "It **calls** <b>"}} if "call" in params["label"] else {}
+        return {**params, **more, "additionalTextEdits": [new] if params["label"] == "imported" else []}
     if method == "textDocument/hover":
         m = word(params)
         text = "**" + m[0] + "** <script> [x](subl:exit) [y](https://x.y)\n```c\na < b\n```"
@@ -158,6 +166,48 @@ def answer(method, params):
         return {"changes": changes}
     if method == "textDocument/codeAction":
         return actions(params)
+    if method == "textDocument/diagnostic":
+        return diagnostics(params)
+    if method == "textDocument/codeLens":
+        uri, text = params["textDocument"]["uri"], docs[params["textDocument"]["uri"]]
+        out = []
+        for m in re.finditer(r"def (\w+)", text):
+            at = span(text, *m.span(1))
+            places = [{"uri": uri, "range": at}]
+            out += [{"range": at, "data": m[1]},
+                    {"range": at, "command": {"title": "<1 use>", "command": "editor.action.showReferences",
+                                              "arguments": [uri, at["start"], places]}},
+                    {"range": at, "command": {"title": "Unknown", "command": "other.thing"}}]
+        return out
+    if method == "codeLens/resolve":
+        args = {"program": "/bin/echo", "args": ["ran", params["data"]], "cwd": root, "environment": {"A": "b"}}
+        return {**params, "command": {"title": "▶︎ Run", "command": "rust-analyzer.runSingle",
+                                      "arguments": [{"kind": "shell", "label": "x", "args": args}]}}
+    if method == "textDocument/documentLink":
+        text = docs[params["textDocument"]["uri"]]
+        return [{"range": span(text, *m.span(1)), "data": m[1]} for m in re.finditer(r"see (\S+)", text)]
+    if method == "documentLink/resolve":
+        to = params["data"]
+        return {**params, "target": to if ":" in to else "file://" + root + "/" + to}
+    if method == "textDocument/documentColor":
+        text = docs[params["textDocument"]["uri"]]
+        part = lambda m, i: int(m[1][i : i + 2], 16) / 255
+        return [{"range": span(text, *m.span()), "color": {"red": part(m, 0), "green": part(m, 2), "blue": part(m, 4), "alpha": 1}}
+                for m in re.finditer(r"#([0-9a-f]{6})", text)]
+    if method == "textDocument/colorPresentation":
+        r, g, b = (round(params["color"][k] * 255) for k in ("red", "green", "blue"))
+        return [{"label": f"rgb({r}, {g}, {b})"}, {"label": "red", "textEdit": {"range": params["range"], "newText": "red!"}}]
+    if method == "workspace/willRenameFiles":
+        old, new = (params["files"][0][k].rsplit("/", 1)[1][:-3] for k in ("oldUri", "newUri"))
+        note(rename=[old, new])
+        if new == "slow":
+            time.sleep(0.4)
+        changes = {}
+        for uri, text in files():
+            edits = [{"range": span(text, *m.span()), "newText": new} for m in re.finditer(rf"\b{old}\b", text)]
+            if edits:
+                changes[uri] = edits
+        return {"changes": changes}
     if method == "codeAction/resolve":
         return {**params, "edit": {"changes": {params["data"]["uri"]: [
             {"range": params["data"]["range"], "newText": "good"}]}}}
@@ -234,6 +284,27 @@ def answer(method, params):
     return None
 
 
+class Busy(Exception):
+    pass
+
+
+asked = 0
+
+
+def diagnostics(params):
+    """What is only told if someone asks: about this file and those that it needs."""
+    global asked
+    asked += 1
+    note(asked=params["textDocument"]["uri"].rsplit("/", 1)[1], before=params.get("previousResultId"))
+    if asked == 1:
+        raise Busy
+    of = lambda uri: [{"range": span(docs[uri], *m.span()), "severity": 1, "message": "pulled"}
+                      for m in re.finditer(r"\bpulled\b", docs[uri])]
+    uri = params["textDocument"]["uri"]
+    others = {u: {"kind": "full", "items": of(u)} for u in docs if u != uri}
+    return {"kind": "full", "resultId": str(asked), "items": of(uri), "relatedDocuments": others}
+
+
 def actions(params):
     uri, context = params["textDocument"]["uri"], params["context"]
     note(actions=params)
@@ -268,6 +339,8 @@ def told(method, params):
             {"id": "1", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [
                 {"globPattern": "**/*.{py,t[a-x]t}"},
                 {"globPattern": {"baseUri": "file://" + root + "/sub", "pattern": "?.x"}, "kind": 4}]}}]}})
+    if method == "workspace/didRenameFiles":
+        note(renamed=[params["files"][0][k].rsplit("/", 1)[1] for k in ("oldUri", "newUri")])
     if method == "workspace/didChangeWatchedFiles":
         note(files=[[c["uri"][len("file://" + root) + 1 :], c["type"]] for c in params["changes"]])
     if method == "textDocument/didOpen":
@@ -294,6 +367,9 @@ def told(method, params):
         if "nonsense" in docs[uri]:
             os.write(1, b"Content-Length: 3\r\n\r\n{]}")
         send(problems(uri, params["textDocument"]["version"]))
+        if "refresh" in docs[uri]:
+            again = {"id": "r", "method": "workspace/diagnostic/refresh"}
+            threading.Timer(0.7, send, [again]).start()
     if method == "textDocument/didSave":
         note(saved=params["text"])
     if method == "textDocument/didClose":
@@ -313,7 +389,10 @@ while True:
     if method is None:
         note(answer=message["id"], result=message.get("result"), error=message.get("error"))
     elif "id" in message:
-        send({"id": message["id"], "result": answer(method, params)})
+        try:
+            send({"id": message["id"], "result": answer(method, params)})
+        except Busy:
+            send({"id": message["id"], "error": {"code": -32802, "message": "busy", "data": {"retriggerRequest": True}}})
     elif method == "exit":
         note(end="exit")
         break

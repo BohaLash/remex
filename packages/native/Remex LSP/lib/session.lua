@@ -29,6 +29,9 @@ local CAPABILITIES = {
     didChangeWatchedFiles = { dynamicRegistration = true, relativePatternSupport = true },
     semanticTokens = { refreshSupport = true },
     inlayHint = { refreshSupport = true },
+    codeLens = { refreshSupport = true },
+    diagnostics = { refreshSupport = true },
+    fileOperations = { willRename = true, didRename = true },
   },
   window = { workDoneProgress = true, showMessage = { messageActionItem = { additionalPropertiesSupport = true } } },
   textDocument = {
@@ -40,7 +43,7 @@ local CAPABILITIES = {
         snippetSupport = true,
         labelDetailsSupport = true,
         documentationFormat = { "plaintext", "markdown" },
-        resolveSupport = { properties = { "additionalTextEdits" } },
+        resolveSupport = { properties = { "additionalTextEdits", "documentation" } },
       },
       completionItemKind = { valueSet = {} },
     },
@@ -72,6 +75,10 @@ local CAPABILITIES = {
     selectionRange = {},
     callHierarchy = {},
     inlayHint = {},
+    diagnostic = { relatedDocumentSupport = true },
+    codeLens = {},
+    documentLink = { tooltipSupport = true },
+    colorProvider = {},
     semanticTokens = {
       requests = { full = true }, formats = { "relative" },
       tokenTypes = {
@@ -85,6 +92,10 @@ local CAPABILITIES = {
       },
     },
   },
+  -- rust-analyzer only offers to run tests if the editor can do it.
+  experimental = {
+    commands = { commands = { "rust-analyzer.runSingle", "rust-analyzer.showReferences" } },
+  },
 }
 for i = 1, 25 do CAPABILITIES.textDocument.completion.completionItemKind.valueSet[i] = i end
 
@@ -96,8 +107,9 @@ function Session.new(server, command, root, on, log)
   local self = setmetatable({
     name = server.name, server = server, root = root, on = on, log = log,
     state = "starting", capabilities = {}, encoding = "utf-16",
-    -- Texts by the number of their buffer, and problems by path.
-    documents = {}, problems = {},
+    -- Texts by the number of their buffer, and problems by path. A server may
+    -- tell some by itself (push), and others if it is asked (pull).
+    documents = {}, problems = {}, push = {}, pull = {},
     -- Counts what the user changes in them.
     edits = 0,
     -- How many commands of the user it works on, and which files it follows.
@@ -150,8 +162,43 @@ function Session:initialized(result)
   self.on.ready(self)
 end
 
--- Whether the server can do something, such as "hoverProvider".
+-- What users call the things that a server can do.
+local FEATURES = {
+  completionProvider = "completions", hoverProvider = "hover", renameProvider = "rename",
+  documentFormattingProvider = "format", documentRangeFormattingProvider = "format", codeActionProvider = "actions",
+  signatureHelpProvider = "parameters", inlayHintProvider = "hints", semanticTokensProvider = "colors",
+  documentSymbolProvider = "symbols", workspaceSymbolProvider = "symbols", documentHighlightProvider = "uses",
+  codeLensProvider = "lenses", documentLinkProvider = "links", colorProvider = "swatches",
+  diagnosticProvider = "problems", definitionProvider = "goto", typeDefinitionProvider = "goto",
+  implementationProvider = "goto", referencesProvider = "goto", callHierarchyProvider = "goto",
+}
+
+function Session:is_wanted(feature)
+  for _, name in ipairs(type(self.server.except) == "table" and self.server.except or {}) do
+    if name == feature then return false end
+  end
+  return true
+end
+
+-- Puts together what the server said about a file in both ways.
+function Session:set_problems(how, path, problems)
+  local list = {}
+  for _, p in ipairs(type(problems) == "table" and self:is_wanted("problems") and problems or {}) do
+    if type(p) == "table" and text.is_range(p.range) then list[#list + 1] = p end
+  end
+  self[how][path] = #list > 0 and list or nil
+  local a, b = self.push[path], self.pull[path]
+  if a and b then
+    self.problems[path] = table.move(b, 1, #b, #a + 1, table.move(a, 1, #a, 1, {}))
+  else
+    self.problems[path] = a or b
+  end
+end
+
+-- Whether the server can do something, such as "hoverProvider", and the user
+-- wants it from this one.
 function Session:can(what)
+  if FEATURES[what] and not self:is_wanted(FEATURES[what]) then return false end
   return self.state == "ready" and self.capabilities[what] ~= nil and self.capabilities[what] ~= false
 end
 
@@ -199,11 +246,7 @@ function Session:receive(message)
   elseif method == "textDocument/publishDiagnostics" then
     local path = text.to_path(params.uri)
     if path and type(params.diagnostics) == "table" then
-      local list = {}
-      for _, p in ipairs(params.diagnostics) do
-        if type(p) == "table" and text.is_range(p.range) then list[#list + 1] = p end
-      end
-      self.problems[path] = #list > 0 and list or nil
+      self:set_problems("push", path, params.diagnostics)
       self.on.diagnostics(self, path, params.version)
     end
   elseif method == "window/showMessage" then
@@ -294,7 +337,7 @@ function Session:answer(id, method, params)
     -- The name has this mistake in the protocol, too.
     for _, r in ipairs(params.unregisterations or {}) do self.watchers[r.id or false] = nil end
   elseif method:match("^workspace/.*/refresh$") then
-    self.on.refresh(self)
+    self.on.refresh(self, method:match("^workspace/(.*)/refresh$"))
   elseif method ~= "window/workDoneProgress/create" then
     result, problem = nil, { code = -32601, message = "not supported: " .. method }
   end
@@ -320,6 +363,7 @@ end
 function Session:close(buffer)
   local d = self.documents[buffer]
   self.documents[buffer] = nil
+  if d then self:set_problems("pull", d.path, nil) end
   if d and self.state == "ready" and self.sync.openClose ~= false then
     self:notify("textDocument/didClose", { textDocument = { uri = d.uri } })
   end

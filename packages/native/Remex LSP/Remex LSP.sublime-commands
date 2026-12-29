@@ -14,6 +14,8 @@
 	{ "caption": "LSP: Symbols in the Project", "command": "lsp_workspace_symbols" },
 	{ "caption": "LSP: Show Callers", "command": "lsp_calls" },
 	{ "caption": "LSP: Show What This Calls", "command": "lsp_calls", "args": {"outgoing": true} },
+	{ "caption": "LSP: Run…", "command": "lsp_lenses" },
+	{ "caption": "LSP: Open Link", "command": "lsp_open_link" },
 	{ "caption": "LSP: Expand Selection", "command": "lsp_expand_selection" },
 	{ "caption": "LSP: Toggle Inlay Hints", "command": "lsp_toggle_inlay_hints" },
 	{ "caption": "LSP: Toggle Colors of the Server", "command": "lsp_toggle_semantic_highlighting" },

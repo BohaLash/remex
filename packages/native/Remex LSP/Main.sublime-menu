@@ -10,6 +10,7 @@
 			{ "caption": "Symbols in This File…", "command": "lsp_symbols" },
 			{ "caption": "Symbols in the Project…", "command": "lsp_workspace_symbols" },
 			{ "caption": "-" },
+			{ "caption": "Run…", "command": "lsp_lenses" },
 			{ "caption": "Fixes and Actions…", "command": "lsp_code_action" },
 			{ "caption": "Rename Symbol…", "command": "lsp_rename" },
 			{ "caption": "Organize Imports", "command": "lsp_code_action", "args": {"only": "source.organizeImports"} },

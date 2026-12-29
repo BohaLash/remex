@@ -20,6 +20,15 @@
 	// Mark the other places of the name at the caret.
 	"highlight_uses": true,
 
+	// Show what a completion does next to the list.
+	"show_documentation": true,
+
+	// Show commands of the server, such as to run a test, at the end of a line.
+	"show_lenses": true,
+
+	// Show colors before the text that stands for them, such as in style sheets.
+	"show_colors": true,
+
 	// Show hints of the server between the words, such as types and the names of
 	// parameters. "LSP: Toggle Inlay Hints" changes this.
 	"inlay_hints": false,
@@ -54,6 +63,11 @@
 	// languages   names for scopes, if the server wants others than usual
 	// format_on_save
 	//             instead of the one above
+	// except      what others are to do in its place, or nobody: "actions", "colors",
+	//             "completions", "format", "goto", "hints", "hover", "lenses", "links",
+	//             "parameters", "problems", "rename", "swatches", "symbols", "uses"
+	// otherwise   the name of a server that takes its place if the program is
+	//             missing, or older than min_version
 	// env         more variables for the program
 	// initialization_options, settings
 	//             what the server gets. See its documentation.
@@ -75,6 +89,15 @@
 			"command": ["gopls"],
 			"selector": "source.go",
 			"root_files": ["go.work", "go.mod"]
+		},
+		// TypeScript has a server of its own since version 7.
+		"typescript": {
+			"enabled": true,
+			"command": ["tsc", "--lsp", "--stdio"],
+			"min_version": 7,
+			"otherwise": "typescript-language-server",
+			"selector": "source.js, source.jsx, source.ts, source.tsx",
+			"root_files": ["tsconfig.json", "jsconfig.json", "package.json"]
 		},
 		"typescript-language-server": {
 			"enabled": true,

@@ -13,7 +13,7 @@ usual way, so that they are in the `PATH` of your terminal:
 | Rust | [rust-analyzer](https://rust-analyzer.github.io), such as with `rustup component add rust-analyzer` |
 | C, C++, Objective-C | [clangd](https://clangd.llvm.org) |
 | Go | [gopls](https://go.dev/gopls/) |
-| JavaScript, TypeScript | [typescript-language-server](https://github.com/typescript-language-server/typescript-language-server), which also needs `typescript` |
+| JavaScript, TypeScript | [typescript](https://www.typescriptlang.org) 7 or later, which has its own. With an older one, [typescript-language-server](https://github.com/typescript-language-server/typescript-language-server) as well |
 | Python | [pyright](https://github.com/microsoft/pyright) |
 
 If one is missing, the status bar says so once. After you installed it, use
@@ -66,9 +66,11 @@ never started by its name.
 On Linux and Windows it is Alt for `⌥` and Ctrl for `⌘`. The commands are also in
 the menu **Goto › Language Server**. More of them have no keys: **Go to Type
 Definition**, **Go to Implementation**, **Symbols in the Project**, **Show What
-This Calls**, **Organize Imports**, **Fix All** and **Expand Selection**.
+This Calls**, **Organize Imports**, **Fix All**, **Expand Selection**, **Run** and
+**Open Link**.
 
-- Completions come while you type. Imports that belong to them are added.
+- Completions come while you type. Imports that belong to them are added. What the
+  selected one does is shown next to the list.
 - Errors and warnings are underlined. The status bar shows the one at the caret,
   and the mouse shows all about a word. **Fix…** in there leads to what the server
   can do about it.
@@ -77,6 +79,15 @@ This Calls**, **Organize Imports**, **Fix All** and **Expand Selection**.
 - Renaming changes all files of the project at once, or none. Files that are not
   open get a tab and are **not saved**, so you can look at the changes first and
   undo them. **File › Save All** keeps them.
+- If you rename a file or folder in the side bar, what imports it is changed as
+  well. Those files are not saved, either. This needs a server that can do it, such
+  as those for Rust and TypeScript.
+- Some servers add commands at the end of a line, such as **Run Test** of
+  rust-analyzer. A click saves your files and shows the output below. **LSP: Run…**
+  lists the same commands, those next to the caret first.
+- Links that a server finds are in the popup of the mouse, as **Open …**.
+- Some servers know colors, such as in style sheets. A small square shows each one,
+  and a click on it offers other ways to write it.
 - Some changes also create, rename or delete files. Remex lists those and asks
   first. Deleted files go to the trash. Files outside of the project are never
   changed.
@@ -114,6 +125,19 @@ Two more things are off at first, as they ask the server again after each pause:
 - **LSP: Toggle Colors of the Server** colors names by what they really are, such
   as a parameter, a type, or code that is not compiled.
 
+## Several servers for one file
+
+All of them give completions, information and problems. Only one formats, renames,
+and gives hints and colors: the first one that can, by name. To have another one do
+it, tell the first what to leave out:
+
+```json
+{ "servers": { "pyright": { "except": ["hover", "format"] } } }
+```
+
+The settings list all the words for `except`. It also turns off something that you
+do not want from a server at all.
+
 ## Settings
 
 **LSP: Settings** shows all of them with explanations. Give only what is
@@ -148,10 +172,11 @@ messages, which contain your texts.
 
 ## What is missing
 
-- Buttons above functions, such as **Run** (code lenses), and links and colors in
-  the text
-- Renaming a file in the side bar does not change what imports it.
+- A file that you move or rename in another way than in the side bar, such as with
+  Finder or the icon in the title bar, does not change what imports it.
+- Problems are only known for files that are open, unless the server tells about
+  others by itself.
+- Commands to debug a program are not shown, as Remex has no debugger.
+- Formatting while you type, folding by the server, and type hierarchies
 - Actions that need a part of another editor say so, and do nothing.
-- With several servers for one file, only the first formats it, renames, and gives
-  hints and colors.
 - Installing or removing any package starts all servers again.

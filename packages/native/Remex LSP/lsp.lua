@@ -57,7 +57,7 @@ end
 local function set_triggers(file)
   local letters = {}
   for _, s in ipairs(file.sessions) do
-    local can = s.capabilities.completionProvider
+    local can = s:can("completionProvider") and s.capabilities.completionProvider
     for _, c in ipairs(type(can) == "table" and can.triggerCharacters or {}) do
       if type(c) == "string" and c:match("^%p$") then letters[#letters + 1] = c end
     end
@@ -85,6 +85,7 @@ local function join(file, session)
     set_triggers(file)
     update(file)
     lsp.marks.again(file)
+    lsp.pull.later(session)
   end
 end
 
@@ -133,9 +134,13 @@ function on.ready(session)
       end
     end
   end
+  lsp.pull.later(session)
 end
 
-function on.refresh(session)
+function lsp.update_path(session, path) on.diagnostics(session, path) end
+
+function on.refresh(session, what)
+  if what == "diagnostic" then return lsp.pull.later(session, true) end
   for buffer, file in pairs(files) do
     if session.documents[buffer] then lsp.marks.again(file) end
   end
@@ -259,6 +264,25 @@ local function ask()
   end
 end
 
+-- Finds the program of a server, which is not to be one of the project. A server
+-- may need a version, so that an older program counts as missing.
+local versions = {}
+local function find(server, root, f)
+  local outside = { root }
+  for _, w in ipairs(remex.windows()) do
+    for _, folder in ipairs(w:folders()) do outside[#outside + 1] = folder end
+  end
+  remex.find_program(server.command[1], { outside = outside }, function(program)
+    local needed = tonumber(server.min_version)
+    if not program or not needed then return f(program) end
+    if versions[program] then return f(versions[program] >= needed and program or nil) end
+    remex.spawn({ program, "--version" }, { cwd = "/" }, function(result)
+      versions[program] = tonumber((result.stdout or ""):match("%d+")) or 0
+      f(versions[program] >= needed and program or nil)
+    end)
+  end)
+end
+
 -- Gives a file a server, if there is nothing against it.
 function consider(file, server)
   local settings = config.load()
@@ -267,13 +291,11 @@ function consider(file, server)
   local key = key_of(server, root)
   if sessions[key] then return join(file, sessions[key]) end
   if given_up[key] or missing[server.name] or config.consent(settings, root) == "no" then return end
-  -- What is in the project is not to be started by its name.
-  local outside = { root }
-  for _, w in ipairs(remex.windows()) do
-    for _, f in ipairs(w:folders()) do outside[#outside + 1] = f end
-  end
-  remex.find_program(server.command[1], { outside = outside }, function(program)
-    if not program then
+  find(server, root, function(program)
+    if not program and server.otherwise then
+      -- Another one does the same.
+      if files[file.buffer] == file and file.view:is_valid() then consider(file, server.otherwise) end
+    elseif not program then
       if not missing[server.name] then say(server.name .. " is not installed") end
       missing[server.name] = true
     elseif files[file.buffer] ~= file or not file.view:is_valid() then
@@ -325,6 +347,7 @@ for _, event in ipairs { "load", "activated", "post_save" } do
       for _, s in ipairs(file.sessions) do
         -- The file was read again, and the text may be another one.
         if event == "load" then s:changed(buffer) elseif event == "post_save" then s:saved(buffer) end
+        lsp.pull.later(s, event == "post_save")
       end
     end
     if files[buffer] and event ~= "post_save" then lsp.marks.later(files[buffer]) end
@@ -353,7 +376,10 @@ remex.on("modified", { changes = true }, function(view, changes)
     view:hide_popup()
   end
   if not file or #file.sessions == 0 then return end
-  for _, s in ipairs(file.sessions) do s:changed(file.buffer, changes) end
+  for _, s in ipairs(file.sessions) do
+    s:changed(file.buffer, changes)
+    lsp.pull.later(s)
+  end
   problems.move(view, changes)
   lsp.marks.later(file)
   if view == remex.active_view() then lsp.signature.typed(view, changes) end
@@ -402,6 +428,22 @@ local function able(view, what)
 end
 lsp.able = able
 
+-- Whether a text is in a tab that is on the screen.
+function lsp.is_shown(view)
+  local all = view:clones()
+  all[#all + 1] = view
+  for _, v in ipairs(all) do
+    local w = v:window()
+    for group = 0, w and w:num_groups() - 1 or -1 do
+      if w:active_view_in_group(group) == v then return true end
+    end
+  end
+  return false
+end
+
+function lsp.sessions() return sessions end
+function lsp.attach_all() attach_all() end
+
 -- Asks all of them, and gives a list of pairs of a session and its answer.
 local function ask_all(view, what, method, at, more, f)
   local all, out, left = able(view, what), {}, 0
@@ -423,12 +465,12 @@ local function caret(view) return view:sel()[1][2] end
 lsp.caret = caret
 
 -- Our own link in popups. Texts of servers only ever link to the web.
-local FIX = "remex:fix"
+local FIX, LINK = "remex:fix", "remex:link"
 
 -- Only the last question counts, as the mouse may be elsewhere now.
 local hovers = 0
 
-local function show(view, at, body)
+local function show(view, at, body, open_link)
   if body == "" then return false end
   popup = true
   view:show_popup(html.style .. body, {
@@ -438,6 +480,9 @@ local function show(view, at, body)
       if link == FIX and view:is_valid() then
         view:hide_popup()
         lsp.actions.choose(view, remex.region(at), nil)
+      elseif link == LINK and view:is_valid() and open_link then
+        view:hide_popup()
+        open_link()
       end
     end,
     on_hide = function() popup = nil end,
@@ -456,12 +501,22 @@ local function hover(view, at, nothing)
   hovers = hovers + 1
   local this, count = hovers, view:change_count()
   local own = problems_at(view, at)
+  local link, open_link, waiting = "", nil, 2
   local function finish(body)
-    if not show(view, at, body) and nothing then nothing() end
+    own, waiting = body or own, waiting - 1
+    if waiting > 0 then return end
+    if this ~= hovers or not view:is_valid() or view:change_count() ~= count then return end
+    if not show(view, at, own .. link, open_link) and nothing then nothing() end
   end
-  if #able(view, "hoverProvider") == 0 then return finish(own) end
+  lsp.links.at(view, at, function(found, session)
+    if found then
+      link = '<p><a href="' .. LINK .. '">Open ' .. html.escape(lsp.links.name(found)) .. "</a></p>"
+      open_link = function() lsp.links.open(view, session, found) end
+    end
+    finish()
+  end)
+  if #able(view, "hoverProvider") == 0 then return finish() end
   ask_all(view, "hoverProvider", "textDocument/hover", at, nil, function(answers)
-    if this ~= hovers or view:change_count() ~= count then return end
     local parts = { own }
     for _, a in ipairs(answers) do
       if type(a[2]) == "table" then parts[#parts + 1] = html.contents(a[2].contents) end
@@ -485,6 +540,9 @@ end)
 
 -- The editor runs it for the completion that was chosen.
 remex.text_command("lsp_complete", complete.insert)
+remex.on("completion_selected", function(_, contents, show)
+  if lsp.option("show_documentation") ~= false then complete.describe(contents, show) end
+end)
 complete.inserted = function(view) lsp.signature.look(view) end
 
 remex.on("query_context", function(view, key, operator, operand)
@@ -548,6 +606,8 @@ function lsp.pick(window, view, found, list)
     if i then open(window, view, found[i].session, found[i].path, found[i].range) end
   end)
 end
+
+lsp.open = open
 
 local function provider(args)
   local what = args.what or "definition"
@@ -628,7 +688,7 @@ end, { is_enabled = function() return next(sessions) ~= nil end })
 local function restart()
   clear_all()
   for _, s in pairs(sessions) do stop(s) end
-  adopted, crashes, given_up, missing, later = {}, {}, {}, {}, {}
+  adopted, crashes, given_up, missing, later, versions = {}, {}, {}, {}, {}, {}
   attach_all()
 end
 
@@ -647,10 +707,13 @@ remex.text_command("lsp_allow", function(view)
   restart()
 end)
 
+lsp.pull = require "Remex LSP.lib.pull"(lsp)
+lsp.links = require "Remex LSP.lib.links"(lsp)
 lsp.marks = require "Remex LSP.lib.marks"(lsp)
 lsp.signature = require "Remex LSP.lib.signature"(lsp)
 lsp.actions = require "Remex LSP.lib.actions"(lsp)
 require "Remex LSP.lib.format"(lsp)
 require "Remex LSP.lib.symbols"(lsp)
+require "Remex LSP.lib.renames"(lsp)
 
 attach_all()

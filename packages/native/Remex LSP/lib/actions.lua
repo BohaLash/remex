@@ -16,11 +16,69 @@ local function message(problem, default) return problem and tostring(problem.mes
 return function(lsp)
   local M = {}
 
-  -- Lets the server run a command, which may change texts while it runs.
+  local function is_known(session, name)
+    local can = session.capabilities.executeCommandProvider
+    for _, known in ipairs(type(can) == "table" and can.commands or {}) do
+      if known == name then return true end
+    end
+    return false
+  end
+
+  -- Runs a program or test that rust-analyzer found, in the panel for builds.
+  local function run(window, _, arguments, done)
+    local what = type(arguments[1]) == "table" and arguments[1] or {}
+    local a, command = type(what.args) == "table" and what.args or {}, nil
+    if what.kind == "cargo" or a.cargoArgs then
+      command = type(a.overrideCargo) == "string" and { a.overrideCargo } or { "cargo" }
+      for _, x in ipairs(a.cargoArgs or {}) do command[#command + 1] = tostring(x) end
+      if type(a.executableArgs) == "table" and #a.executableArgs > 0 then
+        command[#command + 1] = "--"
+        for _, x in ipairs(a.executableArgs) do command[#command + 1] = tostring(x) end
+      end
+    elseif type(a.program) == "string" then
+      command = { a.program }
+      for _, x in ipairs(a.args or {}) do command[#command + 1] = tostring(x) end
+    end
+    if not command then return done(nil, "the server does not say how") end
+    -- As before a build. What has no name yet stays as it is.
+    if remex.load_settings("Preferences.sublime-settings"):get("save_all_on_build") ~= false then
+      for _, v in ipairs(window:views()) do
+        if v:is_dirty() and not v:is_scratch() and v:file_name() then v:run_command("save") end
+      end
+    end
+    window:run_command("exec", {
+      cmd = command, working_dir = a.cwd or a.workspaceRoot, env = type(a.environment) == "table" and a.environment or nil,
+      file_regex = "^\\s*--> (.*?):([0-9]+):([0-9]+)",
+    })
+    done(true)
+  end
+
+  local function show_places(window, session, arguments, done)
+    local found = {}
+    for _, l in ipairs(type(arguments[3]) == "table" and arguments[3] or {}) do
+      local path = type(l) == "table" and text.to_path(l.uri or l.targetUri)
+      local range = path and (l.range or l.targetSelectionRange)
+      if path and text.is_range(range) then found[#found + 1] = { session = session, path = path, range = range } end
+    end
+    lsp.pick(window, window:active_view(), found)
+    done(true)
+  end
+
+  -- What servers leave to the editor.
+  local OWN = {
+    ["rust-analyzer.runSingle"] = run,
+    ["rust-analyzer.showReferences"] = show_places, ["editor.action.showReferences"] = show_places,
+  }
+
+  function M.is_possible(session, name) return OWN[name] ~= nil or is_known(session, name) end
+
+  -- Runs a command, or lets the server do it, which may change texts meanwhile.
   local function execute(window, session, command, done)
-    local can, known = session.capabilities.executeCommandProvider, false
-    for _, name in ipairs(type(can) == "table" and can.commands or {}) do known = known or name == command.command end
-    if not known then
+    local own = OWN[command.command]
+    if own and not is_known(session, command.command) then
+      return own(window, session, type(command.arguments) == "table" and command.arguments or {}, done)
+    end
+    if not is_known(session, command.command) then
       if HARMLESS[command.command] then return done(true) end
       return done(nil, "it needs “" .. tostring(command.command) .. "”, which this editor does not have")
     end
@@ -32,6 +90,8 @@ return function(lsp)
         done(not problem or nil, message(problem))
       end)
   end
+
+  M.execute = execute
 
   -- Does what an action says. `done` gets nil and what is wrong if it failed.
   function M.perform(window, session, action, done)

@@ -130,6 +130,8 @@ body { margin: 8px; } p { margin: 0 0 6px 0; }
 </style>]]
 
 -- Hints in the text are quieter than what is really there.
-M.hint_style = [[<style>.lsp_hint { color: color(var(--foreground) alpha(0.45)); font-size: 0.85em; }</style>]]
+M.hint_style = [[<style>
+.lsp_hint, .lsp_hint a { color: color(var(--foreground) alpha(0.45)); font-size: 0.85em; text-decoration: none; }
+</style>]]
 
 return M

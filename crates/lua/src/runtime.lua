@@ -455,6 +455,18 @@ function host.event(event, target, a, b)
     for _, l in ipairs(all) do guarded(l.plugin, l.f, a) end
     return
   end
+  if event == "pre_rename" then
+    -- The rename waits if a plugin asks for the function that goes on with it.
+    local function wait()
+      call("app.hold_rename", b)
+      return function() return call("app.finish_rename", b) end
+    end
+    for _, l in ipairs(all) do guarded(l.plugin, l.f, a[1], a[2], wait) end
+    return
+  elseif event == "completion_selected" then
+    local contents = a
+    b = function(html) call("app.describe_completion", contents, html) end
+  end
   local subject = (window_events[event] and to_window or to_view)(target)
   for _, l in ipairs(all) do
     if window_events[event] or applies(l.selector, subject) then guarded(l.plugin, l.f, subject, a, b) end

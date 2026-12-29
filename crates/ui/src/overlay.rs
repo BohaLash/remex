@@ -6,9 +6,10 @@ use crate::panel;
 use crate::scene::{FontSpec, Rect};
 use crate::text;
 use crate::ui::{Source, Target, Ui};
-use remex_editor::App;
 use remex_editor::symbols::Kind;
+use remex_editor::{App, ViewId};
 use remex_theme::{Attrs, Color, Node, Props};
+use std::rc::Rc;
 
 /// The rectangle that keeps the mouse from what is below, if there is one.
 pub fn cover(ui: &Ui, _app: &App) -> Option<Rect> {
@@ -306,7 +307,69 @@ fn completions(ui: &mut Ui, p: &mut Painter, app: &mut App) -> Option<Rect> {
             }
         });
     });
+    about_completion(ui, p, app, v, r);
     Some(r)
+}
+
+/// Lays out HTML of a plugin for a small window.
+fn page(p: &Painter, app: &App, v: ViewId, source: &str, width: f32) -> html::Doc {
+    let settings = &app.view(v).settings;
+    let base = html::Base {
+        mono: text::mono_family(settings),
+        size: (settings.float("font_size", 12.0) as f32).min(13.0),
+        code: false,
+        line: None,
+        margins: false,
+        body: [0.0; 4],
+        width: width - 20.0,
+        fill: false,
+    };
+    html::layout(p, source, &text::scheme_of(app, v), &base)
+}
+
+/// Draws it, and tells where its links are.
+fn card(
+    p: &mut Painter,
+    app: &App,
+    v: ViewId,
+    doc: &html::Doc,
+    r: Rect,
+    mut link: impl FnMut(&Painter, Rect, Rc<html::Link>),
+) {
+    let scheme = text::scheme_of(app, v);
+    p.on_top(|p| {
+        shadow(p, r);
+        let bg = doc.background.unwrap_or_else(|| {
+            let f = scheme.foreground();
+            f.fade(0.07).over(scheme.background())
+        });
+        p.rounded(r, bg, 5.0);
+        p.outline(r, scheme.foreground().fade(0.18), 5.0, 1.0);
+        p.clipped(r, |p| {
+            for (area, to) in html::draw(p, doc, r.x + 10.0, r.y + 6.0) {
+                link(p, area, to);
+            }
+        });
+    });
+}
+
+/// What a plugin has to say about the selected completion, next to the list if
+/// there is room.
+fn about_completion(ui: &mut Ui, p: &mut Painter, app: &App, v: ViewId, list: Rect) {
+    let Some(source) = app.completions.about.clone() else { return };
+    let (right, left) = (ui.size.0 - list.right() - 10.0, list.x - 10.0);
+    let room = right.max(left).min(420.0);
+    if room < 160.0 {
+        return;
+    }
+    let doc = page(p, app, v, &source, room);
+    let (w, h) = ((doc.width + 20.0).min(room).ceil(), (doc.height + 12.0).min(320.0).ceil());
+    let x = if right >= w { list.right() + 4.0 } else { list.x - w - 4.0 };
+    let y = list.y.min(ui.size.1 - h - 4.0).max(4.0);
+    let r = Rect::new(x.round(), y.round(), w, h);
+    ui.covers.push(r);
+    ui.hit(r, Target::Popup);
+    card(p, app, v, &doc, r, |_, _, _| {});
 }
 
 fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App, list: Option<Rect>) {
@@ -318,21 +381,7 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App, list: Option<Rect>) {
     let (at, width, height) = (pop.at, pop.max_width.min(ui.size.0 - 40.0), pop.max_height);
     let source = pop.html.clone();
     let Some(place) = ui.position_rect(app, v, at) else { return };
-    let scheme = text::scheme_of(app, v);
-    let settings = app.view(v).settings.clone();
-    let mono = text::mono_family(&settings);
-    let size = settings.float("font_size", 12.0) as f32;
-    let base = html::Base {
-        mono,
-        size: size.min(13.0),
-        code: false,
-        line: None,
-        margins: false,
-        body: [0.0; 4],
-        width: width - 20.0,
-        fill: false,
-    };
-    let doc = html::layout(p, &source, &scheme, &base);
+    let doc = page(p, app, v, &source, width);
     let (w, h) = (doc.width + 20.0, (doc.height + 12.0).min(height.max(60.0)));
     let mut r = beside(ui, place, w.ceil(), h.ceil());
     if pop.above {
@@ -343,19 +392,8 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App, list: Option<Rect>) {
     }
     ui.covers.push(r);
     ui.hit(r, Target::Popup);
-    p.on_top(|p| {
-        shadow(p, r);
-        let bg = doc.background.unwrap_or_else(|| {
-            let f = scheme.foreground();
-            f.fade(0.07).over(scheme.background())
-        });
-        p.rounded(r, bg, 5.0);
-        p.outline(r, scheme.foreground().fade(0.18), 5.0, 1.0);
-        p.clipped(r, |p| {
-            for (area, link) in html::draw(p, &doc, r.x + 10.0, r.y + 6.0) {
-                ui.hit(area.intersect(&p.clip()), Target::Link(Source::Popup, link));
-            }
-        });
+    card(p, app, v, &doc, r, |p, area, link| {
+        ui.hit(area.intersect(&p.clip()), Target::Link(Source::Popup, link));
     });
     let _ = panel::field;
 }

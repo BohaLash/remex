@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::cmd_window;
-use crate::plugin::Event;
+use crate::plugin::{Event, Rename};
 use crate::window::WindowId;
 use remex_text::source::Stamp;
 use std::collections::{BTreeSet, HashSet};
@@ -61,6 +61,40 @@ impl App {
             }
         }
         out
+    }
+
+    /// Gives a file or folder another name, once plugins have done what they want
+    /// to do before that.
+    pub fn rename_file(&mut self, window: WindowId, old: PathBuf, new: PathBuf) {
+        let id = self.next_id();
+        let event = Event::PreRename(id, old.clone(), new.clone());
+        self.plugins.renames.insert(id, Rename { window, old, new, held: false });
+        self.emit(event);
+        if self.plugins.renames.get(&id).is_some_and(|r| !r.held) {
+            drop(self.finish_rename(id));
+        }
+    }
+
+    /// The rename waits for [`App::finish_rename`]. Returns whether there is one.
+    pub fn hold_rename(&mut self, id: u64) -> bool {
+        self.plugins.renames.get_mut(&id).map(|r| r.held = true).is_some()
+    }
+
+    pub fn finish_rename(&mut self, id: u64) -> Result<(), String> {
+        let Some(r) = self.plugins.renames.remove(&id) else { return Err("nothing is renamed".into()) };
+        // Another one may have come there while a plugin was busy.
+        let result = match r.new.symlink_metadata() {
+            Ok(_) => Err("A file with this name exists already".to_owned()),
+            Err(_) => std::fs::rename(&r.old, &r.new).map_err(|e| format!("Unable to rename: {e}")),
+        };
+        match &result {
+            Ok(()) => {
+                self.follow_file(&r.old, &r.new);
+                cmd_window::refresh(self, r.window);
+            }
+            Err(e) => self.status(Some(r.window), e),
+        }
+        result
     }
 
     /// Something happened to these files or folders.

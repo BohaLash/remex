@@ -331,6 +331,11 @@ impl PluginHost for Host {
                 };
                 (self.args(&Value::Array(files.iter().map(file).collect())), LuaValue::Nil)
             }
+            Event::PreRename(id, old, new) => {
+                let paths = [old, new].map(|p| Value::from(p.to_string_lossy().as_ref()));
+                (self.args(&Value::Array(paths.to_vec())), LuaValue::Integer(*id as i64))
+            }
+            Event::CompletionSelected(_, contents) => (self.args(&contents.as_str().into()), LuaValue::Nil),
             Event::Modified(_) => (self.args(&Value::Array((*app.plugins.changes).clone())), LuaValue::Nil),
             _ => (LuaValue::Nil, LuaValue::Nil),
         };

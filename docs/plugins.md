@@ -58,6 +58,12 @@ scope at the first cursor has to match (text commands only).
 - With a window: `new_window`, `pre_close_window`.
 - `files_changed(files)`: files in opened folders were changed, also by other
   programs. Each has a `path` and a `kind`: `created`, `changed` or `deleted`.
+- `pre_rename(old, new, wait)`: the user gives a file or folder another name in the
+  side bar. To do something slow before that, call `wait()`: it returns a function
+  that renames, which you have to call later. That returns what is wrong, or `nil`.
+- `completion_selected(view, contents, show)`: a completion that runs a command
+  was selected in the list. `show(html)` shows something about it next to the
+  list, now or later. It does nothing if another one is selected by then.
 - `query_completions(view, prefix, points, answer)` returns a list of
   completions, as in a `.sublime-completions` file, and `true` to hide all
   others. If it takes longer, return `nil` and call `answer(items, options)`

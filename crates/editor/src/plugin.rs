@@ -5,6 +5,7 @@ use crate::keymap::Condition;
 use crate::view::ViewId;
 use crate::window::WindowId;
 use remex_config::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -28,6 +29,11 @@ pub enum Event {
     /// Files that were created, changed or deleted, also by other programs.
     /// Only if a plugin wants to know.
     FilesChanged(Rc<Vec<(PathBuf, &'static str)>>),
+    /// The user gives a file or folder another name. A plugin may hold this back
+    /// with [`App::hold_rename`].
+    PreRename(u64, PathBuf, PathBuf),
+    /// Another item of a plugin is selected in the list of completions.
+    CompletionSelected(ViewId, String),
     /// Of one view, or of files.
     SettingsChanged(Option<ViewId>),
     Exit,
@@ -53,6 +59,8 @@ impl Event {
             Event::PostCommand(..) => "on_post_command",
             Event::PackagesChanged => "on_packages_changed",
             Event::FilesChanged(_) => "on_files_changed",
+            Event::PreRename(..) => "on_pre_rename",
+            Event::CompletionSelected(..) => "on_completion_selected",
             Event::SettingsChanged(_) => "on_settings_changed",
             Event::Exit => "on_exit",
         }
@@ -70,6 +78,7 @@ impl Event {
             | Event::Close(v)
             | Event::Modified(v)
             | Event::SelectionModified(v)
+            | Event::CompletionSelected(v, _)
             | Event::Hover(v, ..) => Some(*v),
             Event::PostCommand(v, ..) | Event::SettingsChanged(v) => *v,
             _ => None,
@@ -112,6 +121,13 @@ pub trait PluginHost {
     fn file_changed(&self, _: &mut App, _path: &str) {}
 }
 
+pub struct Rename {
+    pub window: WindowId,
+    pub old: PathBuf,
+    pub new: PathBuf,
+    pub held: bool,
+}
+
 #[derive(Default)]
 pub struct Plugins {
     pub hosts: Vec<Rc<dyn PluginHost>>,
@@ -121,6 +137,8 @@ pub struct Plugins {
     pub wants_changes: bool,
     /// Plugins follow files on the disk.
     pub wants_files: bool,
+    /// Renames by the user that have begun, and whether a plugin holds them back.
+    pub renames: HashMap<u64, Rename>,
     /// What changed, during [`Event::Modified`].
     pub changes: Rc<Vec<Value>>,
 }

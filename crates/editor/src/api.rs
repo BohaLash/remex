@@ -243,6 +243,18 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             app.plugins.wants_files = true;
             Value::Null
         }
+        // The number of a rename, which waits from now on.
+        "hold_rename" => app.hold_rename(a.int(0, 0) as u64).into(),
+        // Does it. Returns what is wrong, if anything.
+        "finish_rename" => match app.finish_rename(a.int(0, 0) as u64) {
+            Ok(()) => Value::Null,
+            Err(e) => e.as_str().into(),
+        },
+        // What an item of the list of completions inserts, and HTML about it.
+        "describe_completion" => {
+            crate::complete::describe(app, a.str(0)?, a.text(1));
+            Value::Null
+        }
         // The number of the question, a list or nothing, and options.
         "add_completions" => {
             let (o, items) = (a.get(2), a.get(1));

@@ -453,6 +453,9 @@ impl<'a, 'b> Flow<'a, 'b> {
                     if !run.is_empty() {
                         flow.put(e, start, flow.x - start, std::mem::take(&mut run));
                     }
+                    // Without the space at the end, which may be outside.
+                    flow.x = flow.x.min(e.right);
+                    flow.widen(e);
                     flow.finish(e.left);
                     start = flow.x;
                 }

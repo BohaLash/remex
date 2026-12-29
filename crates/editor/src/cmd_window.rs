@@ -338,11 +338,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
                     if new.exists() {
                         return app.status(Some(w), "A file with this name exists already");
                     }
-                    if let Err(e) = std::fs::rename(&old, &new) {
-                        return app.status(Some(w), &format!("Unable to rename: {e}"));
-                    }
-                    app.follow_file(&old, &new);
-                    refresh(app, w);
+                    app.rename_file(w, old, new);
                 }),
                 None,
             );

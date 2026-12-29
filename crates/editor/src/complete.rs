@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::fuzzy::Fuzzy;
 use crate::motion as m;
+use crate::plugin::Event;
 use crate::snippet::SnippetFile;
 use crate::symbols::Kind;
 use crate::view::ViewId;
@@ -89,6 +90,10 @@ pub struct Completions {
     answered: usize,
     /// `given` answers an older question, and goes once there is an answer.
     stale: bool,
+    /// The item that plugins were told of last, by its contents, and the HTML
+    /// that one of them has about it.
+    told: Option<String>,
+    pub about: Option<String>,
     /// A command completes the text right now.
     committing: bool,
 }
@@ -109,6 +114,7 @@ impl Completions {
         self.words.clear();
         self.dynamic = false;
         self.shown.clear();
+        (self.told, self.about) = (None, None);
     }
 
     /// Packages changed.
@@ -464,6 +470,31 @@ fn filter(app: &mut App) {
     shown.truncate(300);
     c.shown = shown.into_iter().map(|s| s.1).collect();
     c.selected = 0;
+    tell_selected(app);
+}
+
+/// Tells plugins which of their items is selected, if it is another one.
+fn tell_selected(app: &mut App) {
+    let c = &mut app.completions;
+    let item = c.shown.get(c.selected).map(|s| &s.item).filter(|i| i.command);
+    let now = item.map(|i| i.contents.clone());
+    if c.told == now {
+        return;
+    }
+    (c.told, c.about) = (now.clone(), None);
+    if let (Some(v), Some(contents)) = (c.view, now) {
+        app.emit(Event::CompletionSelected(v, contents));
+    }
+}
+
+/// A plugin has something to say about an item, which counts if it is still the
+/// one that is selected.
+pub fn describe(app: &mut App, contents: &str, html: &str) {
+    let c = &mut app.completions;
+    if c.told.as_deref() == Some(contents) {
+        c.about = Some(html.to_owned()).filter(|h| !h.is_empty());
+        app.redraw = true;
+    }
 }
 
 pub fn commit(app: &mut App, v: ViewId) {
@@ -500,6 +531,7 @@ pub fn select(app: &mut App, by: isize) {
     if n > 0 {
         c.selected = (c.selected as isize + by).rem_euclid(n) as usize;
     }
+    tell_selected(app);
 }
 
 /// Opens, updates or closes the list after a command.

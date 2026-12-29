@@ -456,6 +456,22 @@ fn completions_and_popups() {
     s.t.run("auto_complete", "");
     s.t.settle();
     assert!(s.t.app.completions.is_visible(v));
+    // What a plugin says about the selected one is next to the list, and long
+    // lines of code do not stick out.
+    let selected = s.t.app.completions.shown[0].item.trigger.clone();
+    s.t.app.completions.about =
+        Some(format!("<div style='white-space: pre-wrap'>{}end</div>", "wide ".repeat(30)));
+    let (place, about) = (s.find(&selected), s.find("wide wide"));
+    assert!(about.0 > place.0 + 100.0);
+    let lines = s.lines();
+    let right = lines.iter().filter(|l| l.2.contains("wide")).map(|l| l.0 + l.2.len() as f32 * 10.0);
+    let right = right.fold(0.0, f32::max);
+    let glyphs = &s.ui.scene.instances;
+    let w =
+        |i: &&remex_ui::scene::Instance| i.shape[2] == kind::GLYPH && i.rect[2] == 'w' as u32 as f32 / 1000.0;
+    let clip = glyphs.iter().filter(w).map(|i| i.clip[2]).fold(f32::MAX, f32::min);
+    assert!(right <= clip + 11.0, "{right} {clip}");
+    s.t.app.completions.about = None;
     let list = s.lines().iter().filter(|l| l.2.contains("elephant")).map(|l| l.1).fold(f32::MAX, f32::min);
     assert!(list < line, "the list is not above");
     assert!(popup(&mut s, text.len()) > line);

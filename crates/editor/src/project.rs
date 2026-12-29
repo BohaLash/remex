@@ -6,7 +6,7 @@ use crate::plugin::Event;
 use crate::region::{Region, Selection};
 use crate::sidebar::Folder;
 use crate::view::ViewId;
-use crate::window::{Focus, Layout, WindowId};
+use crate::window::{Focus, Group, Layout, WindowId};
 use remex_config::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -130,17 +130,24 @@ impl App {
     fn window_state(&self, w: WindowId) -> Value {
         let Some(w) = self.window(w) else { return Value::Null };
         let mut m = Map::new();
-        let groups = w.groups.iter().map(|g| {
+        let kept = |g: &Group| -> Vec<ViewId> {
+            g.tabs.iter().copied().filter(|v| !self.buffer(*v).scratch).collect()
+        };
+        // Half of the window would be empty without a preview that was there.
+        let is_lost = |g: &&Group| !g.tabs.is_empty() && kept(g).is_empty();
+        let single = w.groups.len() == 2 && w.groups.iter().filter(is_lost).count() == 1;
+        let used = w.groups.iter().filter(|g| !(single && is_lost(g)));
+        let groups = used.map(|g| {
             let mut out = Map::new();
-            let keep: Vec<ViewId> = g.tabs.iter().copied().filter(|v| !self.buffer(*v).scratch).collect();
+            let keep = kept(g);
             let active = g.active.and_then(|a| keep.iter().position(|v| *v == a));
             out.insert("views", Value::Array(keep.iter().map(|v| self.view_state(*v)).collect()));
             out.insert("active", active.map_or(0, |i| i as i64));
             Value::Object(out)
         });
         m.insert("groups", Value::Array(groups.collect()));
-        m.insert("active_group", w.active_group as i64);
-        m.insert("layout", w.layout.to_value());
+        m.insert("active_group", if single { 0 } else { w.active_group as i64 });
+        m.insert("layout", if single { Layout::default().to_value() } else { w.layout.to_value() });
         m.insert("folders", Value::Array(w.side_bar.folders.iter().map(Folder::to_value).collect()));
         m.insert("open_folders", path_list(&w.side_bar.open.keys().cloned().collect::<Vec<_>>()));
         m.insert("side_bar_visible", w.side_bar_visible);

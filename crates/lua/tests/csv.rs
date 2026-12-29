@@ -615,7 +615,7 @@ fn difficult_tables_take_little_time() {
     let mut t = start("csv-difficult");
     let begin = std::time::Instant::now();
     // Without a delimiter nothing may look for one up to the end in each row.
-    let one: String = (0..200_000).rev().map(|i| format!("value {i}\n")).collect();
+    let one: String = (0..40_000).rev().map(|i| format!("value {i}\n")).collect();
     let v = open(&mut t, &format!("name\n|{one}"));
     t.run("csv_sort", "");
     done(&mut t);

@@ -207,12 +207,12 @@ function View:changes()
   return list
 end
 
--- Options: at, max_width, max_height, on_navigate, on_hide.
+-- Options: at, above, max_width, max_height, on_navigate, on_hide.
 function View:show_popup(html, o)
   o = o or {}
   replace_group("popup", function(g)
     call("view.show_popup", self.id, html, o.at, o.max_width, o.max_height,
-      callback(o.on_navigate, g), callback(o.on_hide, g))
+      callback(o.on_navigate, g), callback(o.on_hide, g), o.above == true)
   end)
 end
 
@@ -309,7 +309,7 @@ for _, name in ipairs {
   "version", "platform", "arch", "packages_path", "installed_packages_path", "cache_path", "run_command",
   "status_message", "get_clipboard", "set_clipboard", "open_url", "score_selector", "find_resources",
   "load_resource", "packages", "package_files", "encode_value", "decode_value", "list_syntaxes",
-  "find_syntax_for_file", "expand_variables", "ui_info", "log",
+  "find_syntax_for_file", "expand_variables", "ui_info", "log", "trash", "create_file", "move_file",
 } do
   local full = "app." .. name
   remex[name] = function(...) return call(full, ...) end
@@ -380,6 +380,7 @@ remex.open_flags = { position = 1, transient = 4, side_by_side = 16, new_view = 
 remex.region_flags = {
   draw_empty = 1, hide_on_minimap = 2, draw_empty_as_overwrite = 4, persistent = 16, no_fill = 32,
   hidden = 128, no_outline = 256, solid_underline = 512, stippled_underline = 1024, squiggly_underline = 2048,
+  color_text = 4096,
 }
 
 -- Commands and events
@@ -407,6 +408,7 @@ function remex.on(event, options, f)
   listeners[event] = listeners[event] or {}
   -- Who follows changes comes first, as others may change the text again.
   if options.changes then call("app.want_changes") end
+  if event == "files_changed" then call("app.want_files") end
   table.insert(listeners[event], options.changes and 1 or #listeners[event] + 1, { f = f, selector = options.selector, plugin = current })
 end
 
@@ -449,6 +451,10 @@ function host.event(event, target, a, b)
   local all = listeners[event]
   if not all then return end
   if event == "modified" then each(to_change)(a) end
+  if event == "files_changed" then
+    for _, l in ipairs(all) do guarded(l.plugin, l.f, a) end
+    return
+  end
   local subject = (window_events[event] and to_window or to_view)(target)
   for _, l in ipairs(all) do
     if window_events[event] or applies(l.selector, subject) then guarded(l.plugin, l.f, subject, a, b) end

@@ -199,6 +199,30 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             app.effects.push(crate::Effect::Trash(a.str(0)?.into()));
             Value::Null
         }
+        // An empty file. Returns what is wrong, if anything.
+        "create_file" => {
+            let path = Path::new(a.str(0)?);
+            let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+            match made.and_then(|()| std::fs::File::create_new(path)) {
+                Ok(_) => Value::Null,
+                Err(e) => format!("{}: {e}", path.display()).as_str().into(),
+            }
+        }
+        // Views of the file follow it. Returns what is wrong, if anything.
+        "move_file" => {
+            let (old, new) = (Path::new(a.str(0)?), Path::new(a.str(1)?));
+            if new.symlink_metadata().is_ok() {
+                return Ok(format!("{} exists already", new.display()).as_str().into());
+            }
+            let made = new.parent().map_or(Ok(()), std::fs::create_dir_all);
+            match made.and_then(|()| std::fs::rename(old, new)) {
+                Ok(()) => {
+                    app.follow_file(old, new);
+                    Value::Null
+                }
+                Err(e) => format!("{}: {e}", old.display()).as_str().into(),
+            }
+        }
         "executable_path" => std::env::current_exe().map_or(Value::Null, |p| path_value(&p)),
         "active_window" => id_of_window(app.active_window),
         "windows" => list(&app.windows, |w| (w.id.0 as i64).into()),
@@ -213,6 +237,10 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
         }
         "want_changes" => {
             app.plugins.wants_changes = true;
+            Value::Null
+        }
+        "want_files" => {
+            app.plugins.wants_files = true;
             Value::Null
         }
         // The number of the question, a list or nothing, and options.
@@ -1584,6 +1612,7 @@ fn view_call(app: &mut App, back: &Rc<dyn Callbacks>, v: ViewId, method: &str, a
                 html: a.text(0).to_owned(),
                 max_width: size(2, 320.0),
                 max_height: size(3, 240.0),
+                above: a.bool(6, false),
                 on_navigate: navigate
                     .map(|f| Rc::new(move |app: &mut App, href: &str| f(app, vec![href.into()])) as _),
                 on_hide: hide.map(|f| Rc::new(move |app: &mut App| f(app, vec![])) as _),

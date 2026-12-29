@@ -120,6 +120,8 @@ pub struct Popup {
     pub html: String,
     pub max_width: f32,
     pub max_height: f32,
+    /// Is it above the text rather than below, where completions are?
+    pub above: bool,
     pub on_navigate: Option<Rc<dyn Fn(&mut App, &str)>>,
     pub on_hide: Option<Rc<dyn Fn(&mut App)>>,
 }

@@ -7,6 +7,15 @@ use crate::window::WindowId;
 use remex_text::source::Stamp;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// The system only tells that something happened to a file.
+fn what_happened(path: &Path) -> &'static str {
+    let Ok(data) = path.symlink_metadata() else { return "deleted" };
+    let age = data.created().ok().and_then(|t| t.elapsed().ok());
+    if age.is_some_and(|a| a < Duration::from_secs(3)) { "created" } else { "changed" }
+}
 
 impl App {
     /// The window started or stopped to get the keyboard input.
@@ -76,6 +85,10 @@ impl App {
             }
         }
         self.git_changed(paths);
+        if self.plugins.wants_files && !paths.is_empty() {
+            let files = paths.iter().map(|p| (p.clone(), what_happened(p))).collect();
+            self.emit(Event::FilesChanged(Rc::new(files)));
+        }
         let packages = [self.prefs.paths.packages(), self.prefs.paths.installed()];
         for p in paths.iter().filter(|p| packages.iter().any(|d| p.starts_with(d))) {
             let now = Stamp::read(p).ok();

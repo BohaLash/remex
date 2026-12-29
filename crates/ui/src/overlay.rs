@@ -18,8 +18,8 @@ pub fn cover(ui: &Ui, _app: &App) -> Option<Rect> {
 
 pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     ui.covers.clear();
-    completions(ui, p, app);
-    popup(ui, p, app);
+    let taken = completions(ui, p, app);
+    popup(ui, p, app, taken);
     list(ui, p, app);
 }
 
@@ -227,9 +227,10 @@ pub fn tip(ui: &Ui, p: &mut Painter, about: Rect, text: &str) {
     });
 }
 
-fn completions(ui: &mut Ui, p: &mut Painter, app: &mut App) {
-    let Some(v) = app.completions.view().filter(|v| app.window_of(*v) == Some(ui.window)) else { return };
-    let Some(caret) = ui.caret_rect(app) else { return };
+/// Returns where the list is.
+fn completions(ui: &mut Ui, p: &mut Painter, app: &mut App) -> Option<Rect> {
+    let v = app.completions.view().filter(|v| app.window_of(*v) == Some(ui.window))?;
+    let caret = ui.caret_rect(app)?;
     let selected = app.completions.selected;
     let all = &app.completions.shown;
     let rows = all.len().min(12);
@@ -305,9 +306,10 @@ fn completions(ui: &mut Ui, p: &mut Painter, app: &mut App) {
             }
         });
     });
+    Some(r)
 }
 
-fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
+fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App, list: Option<Rect>) {
     let Some(pop) = &app.popup else { return };
     let v = pop.view;
     if app.window_of(v) != Some(ui.window) || !app.views.contains_key(&v) {
@@ -332,7 +334,13 @@ fn popup(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     };
     let doc = html::layout(p, &source, &scheme, &base);
     let (w, h) = (doc.width + 20.0, (doc.height + 12.0).min(height.max(60.0)));
-    let r = beside(ui, place, w.ceil(), h.ceil());
+    let mut r = beside(ui, place, w.ceil(), h.ceil());
+    if pop.above {
+        // Completions are above if there is no room below.
+        let taken = list.is_some_and(|l| l.y < place.y);
+        let fits = place.y > r.h + 4.0;
+        r.y = if fits && !taken { place.y - r.h - 3.0 } else { place.bottom() + 3.0 }.round();
+    }
     ui.covers.push(r);
     ui.hit(r, Target::Popup);
     p.on_top(|p| {

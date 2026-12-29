@@ -6,6 +6,7 @@ mod common;
 use common::Test;
 use remex_config::{Value, json};
 use remex_editor::keymap::mods;
+use remex_editor::view::region_flags as rf;
 use remex_editor::{Region, ViewId};
 use remex_theme::Image;
 use remex_ui::scene::kind;
@@ -410,6 +411,7 @@ fn completions_and_popups() {
     assert!(s.t.app.text(v).starts_with("elephant elegant ele"));
     let html = "<body><h1>Title</h1><p>Some <b>bold</b> text</p><a href='https://x.y'>link</a></body>";
     let popup = remex_editor::app::Popup {
+        above: false,
         view: v,
         at: 0,
         html: html.into(),
@@ -427,6 +429,71 @@ fn completions_and_popups() {
     let opened =
         |e: &remex_editor::Effect| matches!(e, remex_editor::Effect::OpenUrl(u) if u == "https://x.y");
     assert!(s.t.app.effects.iter().any(opened));
+    // One about the call that is typed leaves the place below to completions.
+    let popup = |s: &mut Screen, at: usize| {
+        let popup = remex_editor::app::Popup {
+            above: true,
+            view: v,
+            at,
+            html: "Parameters".into(),
+            max_width: 300.0,
+            max_height: 200.0,
+            on_navigate: None,
+            on_hide: None,
+        };
+        s.t.app.popup = Some(popup);
+        s.find("Parameters").1
+    };
+    let text = "\n".repeat(20) + "elephant\nele";
+    s.t.app.set_text(v, &text);
+    s.t.app.select(v, vec![Region::caret(text.len())]);
+    let line = s.find("elephant").1;
+    assert!(popup(&mut s, text.len()) < line);
+    // In the first line there is no room for it.
+    assert!(popup(&mut s, 0) > 0.0);
+    // If they are above, as at the bottom of a window, it is below.
+    s.ui.size.1 = line + 60.0;
+    s.t.run("auto_complete", "");
+    s.t.settle();
+    assert!(s.t.app.completions.is_visible(v));
+    let list = s.lines().iter().filter(|l| l.2.contains("elephant")).map(|l| l.1).fold(f32::MAX, f32::min);
+    assert!(list < line, "the list is not above");
+    assert!(popup(&mut s, text.len()) > line);
+}
+
+/// Only scopes that the color scheme knows change something.
+#[test]
+fn regions_color_the_text() {
+    let mut s = Screen::new("ui-colors");
+    s.t.file(
+        "Packages/User/own.sublime-color-scheme",
+        r##"{"globals": {"foreground": "#111111"}, "rules": [{"scope": "string", "foreground": "#ff0000"}]}"##,
+    );
+    s.t.app.reload_packages();
+    let v = s.t.open("", "abc def ghi");
+    s.t.app.view_mut(v).settings.set("color_scheme", "own.sublime-color-scheme".into());
+    let color = |s: &mut Screen, letter: char| {
+        s.draw();
+        let is = |i: &&remex_ui::scene::Instance| {
+            // The tab has the same letters above.
+            let in_text = i.shape[2] == kind::GLYPH && i.rect[1] > 45.0;
+            in_text && (i.rect[2] * 1000.0).round() as u32 == letter as u32
+        };
+        s.ui.scene.instances.iter().find(is).unwrap().color
+    };
+    let plain = color(&mut s, 'd');
+    let set = |scope: &str, r: Region| remex_editor::view::RegionSet {
+        regions: vec![r],
+        scope: scope.into(),
+        flags: rf::COLOR_TEXT | rf::DRAW_NO_FILL | rf::DRAW_NO_OUTLINE,
+        ..Default::default()
+    };
+    let regions = &mut s.t.app.view_mut(v).regions;
+    regions.insert("a".into(), set("string", Region::new(4, 7)));
+    regions.insert("b".into(), set("no.such.scope", Region::new(8, 11)));
+    let (before, inside, unknown) = (color(&mut s, 'c'), color(&mut s, 'd'), color(&mut s, 'g'));
+    assert!(before == plain && unknown == plain && inside != plain);
+    assert_eq!(color(&mut s, 'f'), inside);
 }
 
 #[test]

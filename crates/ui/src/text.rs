@@ -243,6 +243,9 @@ const NOWHERE: Range<usize> = usize::MAX..0;
 
 /// Colors of a line while going through it.
 struct Colors<'a> {
+    /// What plugins color, in order.
+    own: Vec<(Range<usize>, Rc<Style>)>,
+    own_next: usize,
     highlighter: &'a mut Highlighter,
     scheme: &'a ColorScheme,
     rope: &'a Rope,
@@ -258,6 +261,8 @@ impl<'a> Colors<'a> {
     fn new(highlighter: &'a mut Highlighter, scheme: &'a ColorScheme, rope: &'a Rope) -> Colors<'a> {
         let root = scheme.style(highlighter.root_scope());
         Colors {
+            own: Vec::new(),
+            own_next: 0,
             highlighter,
             scheme,
             rope,
@@ -292,8 +297,32 @@ impl<'a> Colors<'a> {
                 }
             }
         }
-        &self.style
+        while self.own.get(self.own_next).is_some_and(|o| o.0.end <= at) {
+            self.own_next += 1;
+        }
+        match self.own.get(self.own_next) {
+            Some((r, style)) if r.start <= at => style,
+            _ => &self.style,
+        }
     }
+}
+
+/// The regions of plugins that color the text between two places, in order.
+/// Scopes without a color leave it as it is.
+fn own_colors(app: &App, v: ViewId, s: &ColorScheme, rows: &[Row]) -> Vec<(Range<usize>, Rc<Style>)> {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return vec![] };
+    let mut out = Vec::new();
+    for set in app.view(v).regions.values().filter(|s| s.flags & rf::COLOR_TEXT != 0) {
+        let style = s.style(remex_syntax::ScopeStack::parse(&set.scope));
+        if style.fg == s.foreground() && !style.bold && !style.italic {
+            continue;
+        }
+        let from = set.regions.partition_point(|r| r.end() <= first.range.start);
+        let seen = set.regions[from..].iter().take_while(|r| r.begin() < last.range.end);
+        out.extend(seen.filter(|r| !r.is_empty()).map(|r| (r.range(), style.clone())));
+    }
+    out.sort_by_key(|o: &(Range<usize>, _)| o.0.start);
+    out
 }
 
 /// One row on the screen.
@@ -433,7 +462,8 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App, w: WindowId, v: ViewId,
             matches(p, app, w, v, &scheme, &rows, x0, h, em, &rope);
         }
         selection(p, app, v, &scheme, &rows, x0, h, em, look.focused);
-        glyphs(p, &mut app.buffer_mut(v).highlighter, &scheme, &rows, &rope, &fonts, x0, h);
+        let own = own_colors(app, v, &scheme, &rows);
+        glyphs(p, &mut app.buffer_mut(v).highlighter, &scheme, &rows, &rope, &fonts, x0, h, own);
         old_text(ui, p, app, v, &scheme, &old, &fonts, x0, h);
         if spell::is_on(app, v) {
             misspellings(p, app, v, &scheme, &rows, &fonts, x0, h, em);
@@ -642,9 +672,13 @@ fn regions(
         if set.flags & rf::HIDDEN != 0 || (set.scope.is_empty() && name != "find") {
             continue;
         }
-        let color = scope_color(s, &set.scope);
         let under = set.flags
             & (rf::DRAW_SOLID_UNDERLINE | rf::DRAW_STIPPLED_UNDERLINE | rf::DRAW_SQUIGGLY_UNDERLINE);
+        let unseen = rf::DRAW_NO_FILL | rf::DRAW_NO_OUTLINE;
+        if under == 0 && set.flags & unseen == unseen {
+            continue;
+        }
+        let color = scope_color(s, &set.scope);
         for r in set.regions.iter().filter(|r| r.end() >= *visible.start() && r.begin() <= *visible.end()) {
             if r.is_empty() {
                 if lines && set.flags & rf::DRAW_EMPTY != 0 {
@@ -764,6 +798,7 @@ fn glyphs(
     fonts: &Fonts,
     x: f32,
     h: f32,
+    own: Vec<(Range<usize>, Rc<Style>)>,
 ) {
     let clip = p.clip();
     let m = p.backend.metrics(fonts.variants[0]);
@@ -771,6 +806,7 @@ fn glyphs(
     let fold = s.global("fold_marker").unwrap_or(s.foreground());
     let dim = s.global("invisibles").unwrap_or(s.foreground().fade(0.4));
     let mut colors = Colors::new(highlighter, s, rope);
+    colors.own = own;
     for row in rows {
         let sub = if row.layout.giant.is_some() { 0 } else { row.sub };
         let glyphs = row.layout.row_glyphs(sub);
@@ -1297,7 +1333,7 @@ fn old_text(
         ui.moving = true;
     }
     for (_, row) in old {
-        glyphs(p, highlighter, s, std::slice::from_ref(row), &rope, fonts, x, h);
+        glyphs(p, highlighter, s, std::slice::from_ref(row), &rope, fonts, x, h, vec![]);
     }
 }
 

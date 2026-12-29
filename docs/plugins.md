@@ -56,6 +56,8 @@ scope at the first cursor has to match (text commands only).
 - `post_command(view, name, args)` after a command that the user ran. `view` is
   `nil` if there was none.
 - With a window: `new_window`, `pre_close_window`.
+- `files_changed(files)`: files in opened folders were changed, also by other
+  programs. Each has a `path` and a `kind`: `created`, `changed` or `deleted`.
 - `query_completions(view, prefix, points, answer)` returns a list of
   completions, as in a `.sublime-completions` file, and `true` to hide all
   others. If it takes longer, return `nil` and call `answer(items, options)`
@@ -94,7 +96,8 @@ The methods of views and windows have the names of the API of Sublime Text:
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:changes()` lists the changes that the gutter shows: `region` has the
   lines, and is empty where some were deleted. `old` is the text from before.
-- `view:show_popup(html, { at, max_width, max_height, on_navigate, on_hide })`
+- `view:show_popup(html, { at, above, max_width, max_height, on_navigate, on_hide })`.
+  With `above = true` it leaves the place below the line to completions.
 - `view:set_phantoms(key, { { region, html, place, on_navigate }, ... })` shows
   HTML in the text. `place` is `"inline"`, `"below"` or `"block"`. They replace
   the earlier ones with this key; `view:erase_phantoms(key)` removes them.
@@ -159,6 +162,8 @@ from packages (`res://`), the disk (`file://`) and `data:`, never from the web.
 | `remex.spawn(command, { cwd, input, env }, f)` | runs a program in the background and passes `{code, stdout, stderr}`. Input and output are bytes that nothing changes. In `env`, `false` removes a variable |
 | `remex.start(command, options)` | starts a program that [keeps running](#programs-that-keep-running) |
 | `remex.find_program(name, { outside }, f)` | passes the whole path of a program, or `nil`. It is looked up like in your terminal, but not in the folders of the list `outside`. Without `f` it is returned, which can take a moment after the start. Use it for programs that run in an opened folder, as a bare name can lead to one in there |
+| `remex.create_file(path)`, `move_file(old, new)` | never replace a file, and create folders that are missing. Tabs follow a file that is moved. They return what is wrong, or `nil` |
+| `remex.trash(path)` | moves a file to the trash |
 | `remex.ask(text, buttons, f)` | passes the number of the button |
 | `remex.file_dialog(options, f)` | |
 | `remex.run_command`, `status_message`, `get_clipboard`, `set_clipboard`, `open_url`, `find_resources`, `load_resource`, `encode_value`, `decode_value`, … | as in `sublime` |

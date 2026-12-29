@@ -5,6 +5,7 @@ use crate::keymap::Condition;
 use crate::view::ViewId;
 use crate::window::WindowId;
 use remex_config::Value;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +25,9 @@ pub enum Event {
     PreCloseWindow(WindowId),
     PostCommand(Option<ViewId>, String, Value),
     PackagesChanged,
+    /// Files that were created, changed or deleted, also by other programs.
+    /// Only if a plugin wants to know.
+    FilesChanged(Rc<Vec<(PathBuf, &'static str)>>),
     /// Of one view, or of files.
     SettingsChanged(Option<ViewId>),
     Exit,
@@ -48,6 +52,7 @@ impl Event {
             Event::PreCloseWindow(_) => "on_pre_close_window",
             Event::PostCommand(..) => "on_post_command",
             Event::PackagesChanged => "on_packages_changed",
+            Event::FilesChanged(_) => "on_files_changed",
             Event::SettingsChanged(_) => "on_settings_changed",
             Event::Exit => "on_exit",
         }
@@ -114,6 +119,8 @@ pub struct Plugins {
     pub status: Option<String>,
     /// Buffers have to keep what changes, for [`crate::buffer::Buffer::take_changes`].
     pub wants_changes: bool,
+    /// Plugins follow files on the disk.
+    pub wants_files: bool,
     /// What changed, during [`Event::Modified`].
     pub changes: Rc<Vec<Value>>,
 }

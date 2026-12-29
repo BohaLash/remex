@@ -7,7 +7,7 @@ mod process;
 
 use mlua::{Function, Lua, MultiValue, Table, Value as LuaValue, Variadic};
 use process::Process;
-use remex_config::{Map, Value};
+use remex_config::{Map, Value, map};
 use remex_editor::api::{self, Callbacks};
 use remex_editor::keymap::{Condition, Op};
 use remex_editor::plugin::{Event, PluginHost};
@@ -325,6 +325,12 @@ impl PluginHost for Host {
                 (LuaValue::Integer(at as i64), LuaValue::Integer((*zone).into()))
             }
             Event::PostCommand(_, command, args) => (self.args(&command.as_str().into()), self.args(args)),
+            Event::FilesChanged(files) => {
+                let file = |(path, what): &(std::path::PathBuf, &str)| {
+                    map! { "path" => path.to_string_lossy().as_ref(), "kind" => *what }.into()
+                };
+                (self.args(&Value::Array(files.iter().map(file).collect())), LuaValue::Nil)
+            }
             Event::Modified(_) => (self.args(&Value::Array((*app.plugins.changes).clone())), LuaValue::Nil),
             _ => (LuaValue::Nil, LuaValue::Nil),
         };

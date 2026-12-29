@@ -43,6 +43,8 @@ pub mod region_flags {
     pub const DRAW_SOLID_UNDERLINE: u32 = 512;
     pub const DRAW_STIPPLED_UNDERLINE: u32 = 1024;
     pub const DRAW_SQUIGGLY_UNDERLINE: u32 = 2048;
+    /// The text gets the color of the scope, if the color scheme has one.
+    pub const COLOR_TEXT: u32 = 4096;
 }
 
 /// Options read from the settings once instead of on every use.

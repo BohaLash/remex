@@ -852,6 +852,7 @@ command("csv_filter", function(view, args)
   end
   local typed = 0
   view:window():show_input_panel("Show rows where " .. name .. " has:", query, function(text)
+    typed = typed + 1
     set_filter(s, i, name, text)
     filter(view)
   end, view:size() < LARGE and function(text)

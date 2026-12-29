@@ -407,6 +407,10 @@ fn filters() {
     done(&mut t);
     assert_eq!(ids(&t), "id 3  ");
     t.run("csv_show_all", "");
+    // What was typed does not come back later.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    t.settle();
+    assert_eq!(ids(&t), "id 1 2 3 4  ");
     t.app.select(v, vec![Region::caret(12)]);
     t.run("csv_filter", r#"{"this": true}"#);
     done(&mut t);

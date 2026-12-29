@@ -261,7 +261,9 @@ fn texts_and_problems() {
         // Saving, and a file that another program changed.
         l.t.app.save(v);
         l.logged(r#""saved": "é𝒳a\n𝒳 = bad"#);
-        let path = l.t.file("p/a.py", "other 𝒳");
+        l.t.file("p/a.py", "other 𝒳");
+        // The system tells the real path, without links.
+        let path = l.dir.join("a.py");
         l.t.app.files_changed(&[path]);
         l.logged(r#""text": "other 𝒳""#);
         l.t.app.select(v, vec![Region::caret(0)]);
@@ -363,6 +365,17 @@ fn shows_and_goes() {
     l.t.type_("n");
     assert!(l.t.app.popup.is_none());
     l.run("undo", "null");
+    // Nor do long lines keep the editor busy.
+    let begin = Instant::now();
+    l.t.app.emit(Event::Hover(v, 9, 1));
+    l.until("popup", |t, _| t.app.popup.is_some());
+    let html = l.t.app.popup.as_ref().unwrap().html.clone();
+    assert!(
+        html.contains("<p><a href=\"https://x.y/c_(d)\">x</a> ---") && html.contains(" [a](aaa"),
+        "{html}"
+    );
+    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
+    l.run("hide_popup", "null");
 
     l.go(v, "on");
     l.t.keys("alt+f12");

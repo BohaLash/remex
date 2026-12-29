@@ -1,6 +1,8 @@
 -- Turns what servers say into HTML for popups. All of it is text that nobody
 -- checked: nothing of it may become a tag, and links only lead to the web.
 
+local text = require "Remex LSP.lib.text"
+
 local M = {}
 
 local MAX = 20000
@@ -16,7 +18,8 @@ local marks = {
   { "^\\(%p)", function(c) return M.escape(c) end },
   { "^``%s?(.-)%s?``", function(t) return "<code>" .. M.escape(t) .. "</code>" end },
   { "^`([^`]+)`", function(t) return "<code>" .. M.escape(t) .. "</code>" end },
-  { "^!?%[([^%[%]]*)%]%(<?([^%s()<>]*[^%s<>)]*)>?[^()]*%)", function(t, link)
+  { "^!?%[([^%[%]]*)%](%b())", function(t, link)
+    link = link:sub(2, -2):match("^<?([^%s<>]*)")
     if not M.is_web(link) then return M.inline(t) end
     return '<a href="' .. M.escape(link) .. '">' .. M.inline(t) .. "</a>"
   end },
@@ -57,13 +60,20 @@ function M.plain(text) return (M.escape(text):gsub("\n", "<br>")) end
 
 function M.code(text) return '<div class="code">' .. M.escape(text) .. "</div>" end
 
-function M.markdown(text)
+-- Patterns with several repetitions take forever on long lines, and nothing can
+-- stop them.
+local function is_rule(line)
+  local marks = line:gsub("%s+", "")
+  return #marks >= 3 and not marks:find("[^-*_]")
+end
+
+function M.markdown(source)
   local out, block, fence, code = {}, {}, nil, {}
   local function finish()
     if #block > 0 then out[#out + 1] = "<p>" .. table.concat(block, " ") .. "</p>" end
     block = {}
   end
-  for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+  for line in (source .. "\n"):gmatch("(.-)\r?\n") do
     local mark = line:match("^%s*(```+)") or line:match("^%s*(~~~+)")
     if fence then
       if mark and mark:sub(1, #fence) == fence then
@@ -76,7 +86,7 @@ function M.markdown(text)
       fence = mark
     elseif line:match("^%s*$") then
       finish()
-    elseif line:match("^%s*[-*_][-*_%s]*[-*_][-*_%s]*[-*_]%s*$") then
+    elseif is_rule(line) then
       finish()
       out[#out + 1] = "<hr>"
     elseif line:match("^#+%s") then
@@ -87,7 +97,7 @@ function M.markdown(text)
       out[#out + 1] = "<div>• " .. M.inline(line:gsub("^%s*[-*+]%s+", "")) .. "</div>"
     else
       local hard = line:match("  $") and "<br>" or ""
-      block[#block + 1] = M.inline(line:match("^%s*(.-)%s*$")) .. hard
+      block[#block + 1] = M.inline(text.trim(line)) .. hard
     end
   end
   finish()

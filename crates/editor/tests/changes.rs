@@ -102,3 +102,48 @@ fn glued_changes_are_like_one() {
     assert_eq!(results[0], results[1]);
     assert_eq!(results[0], results[2]);
 }
+
+/// Plugins that follow changes get the place of each in several units, also if
+/// many are in one line.
+#[test]
+fn places_of_changes() {
+    let mut t = Test::new("change-places");
+    t.app.plugins.wants_changes = true;
+    let text = "é🐢ab\n\nżółw 𝒳𝒳 cd\n".repeat(30) + &"🐢é x".repeat(200);
+    let v = t.open("", &text);
+    let chars: Vec<usize> = text.char_indices().map(|c| c.0).collect();
+    let changes: Vec<_> =
+        chars.chunks(7).map(|c| (c[0]..*c.get(2).unwrap_or(&c[0]), "ü\n".as_bytes().to_vec())).collect();
+    let mut got = vec![];
+    t.app.step(v, "", &Value::Null, |app| {
+        app.buffer_mut(v).take_changes();
+        app.edit_all(v, &changes);
+        got = app.buffer_mut(v).take_changes();
+        true
+    });
+    let place = |at: usize| {
+        let before = &text[..at];
+        let line = before.rsplit('\n').next().unwrap();
+        let numbers = [
+            before.chars().count(),
+            before.matches('\n').count(),
+            line.chars().count(),
+            line.encode_utf16().count(),
+            line.len(),
+        ];
+        Value::Array(numbers.into_iter().map(Value::from).collect())
+    };
+    let expected: Vec<Value> = changes
+        .iter()
+        .rev()
+        .map(|(r, new)| {
+            let old = &text[r.clone()];
+            let new = std::str::from_utf8(new).unwrap();
+            let sizes = [Value::from(old.len()), Value::from(old.encode_utf16().count())];
+            let [len8, len16] = sizes;
+            vec![place(r.start), place(r.end), len8, len16, new.into()].into()
+        })
+        .collect();
+    assert!(got.len() > 100);
+    assert!(got == expected);
+}

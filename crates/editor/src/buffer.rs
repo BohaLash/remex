@@ -105,22 +105,35 @@ impl Batch {
         self.edits.is_empty()
     }
 
-    /// Both as one, if `next` only changed text before all that this one did.
-    fn join(&mut self, next: &Batch) -> bool {
-        let (Some(first), Some(last)) = (self.edits.first(), next.edits.last()) else { return false };
-        // Two at the same place would have to keep their order.
-        if last.old_end > first.start || last.start == first.start {
-            return false;
+    /// Whether this one, which came later, only changed text before all that the
+    /// other one did.
+    fn is_before(&self, other: &Batch) -> bool {
+        match (self.edits.last(), other.edits.first()) {
+            // Two at the same place would have to keep their order.
+            (Some(last), Some(first)) => last.old_end <= first.start && last.start < first.start,
+            _ => false,
         }
-        let shift = last.new_end as isize - last.old_end as isize;
-        let lines: isize = next.edits.iter().map(|e| e.added as isize - e.removed as isize).sum();
-        for e in &mut self.edits {
-            e.new_start = (e.new_start as isize + shift) as usize;
-            e.new_end = (e.new_end as isize + shift) as usize;
-            e.line = (e.line as isize + lines) as usize;
+    }
+
+    /// Several as one, each of which is before the one that came earlier.
+    fn join(run: &[Batch]) -> Batch {
+        let mut edits = Vec::with_capacity(run.iter().map(|b| b.edits.len()).sum());
+        let (mut shift, mut lines) = (0, 0);
+        for b in run.iter().rev() {
+            // The places in a batch count what is before them in it already.
+            let (by, down) = (shift, lines);
+            for e in &b.edits {
+                shift = by + e.new_end as isize - e.old_end as isize;
+                lines += e.added as isize - e.removed as isize;
+                edits.push(BatchEdit {
+                    new_start: (e.new_start as isize + by) as usize,
+                    new_end: (e.new_end as isize + by) as usize,
+                    line: (e.line as isize + down) as usize,
+                    ..*e
+                });
+            }
         }
-        self.edits.splice(0..0, next.edits.iter().copied());
-        true
+        Batch { edits }
     }
 
     /// Lines with edits: the first one, and how many line breaks were removed
@@ -457,27 +470,38 @@ impl Buffer {
     }
 
     fn record_in(&mut self, rope: &Rope, changes: &[(Range<usize>, Vec<u8>)]) {
-        let place = |at: usize| {
-            let start = rope.line_start(at);
-            let before = rope.text(start..at);
-            let col = before.chars().count();
-            let numbers = [
-                rope.byte_to_char(at),
-                rope.byte_to_line(at),
-                col,
-                before.encode_utf16().count(),
-                at - start,
-            ];
+        // Lines may be very long, so none is read again for each change: the last
+        // place, the start of its line, and its columns in characters and UTF-16.
+        let (mut last, mut start, mut col, mut wide) = (usize::MAX, 0, 0, 0);
+        let mut place = |at: usize| {
+            if at < last {
+                start = rope.line_start(at);
+                (last, col, wide) = (start, 0, 0);
+            }
+            rope.visit(last..at, &mut |bytes| {
+                let mut rest = bytes;
+                if let Some(i) = bytes.iter().rposition(|b| *b == b'\n') {
+                    rest = &bytes[i + 1..];
+                    (start, col, wide) = (last + i + 1, 0, 0);
+                }
+                let chars = rest.iter().filter(|b| **b & 0xC0 != 0x80).count();
+                col += chars;
+                wide += chars + rest.iter().filter(|b| **b >= 0xF0).count();
+                last += bytes.len();
+                true
+            });
+            let numbers = [rope.byte_to_char(at), rope.byte_to_line(at), col, wide, at - start];
             Value::Array(numbers.into_iter().map(Value::from).collect())
         };
+        let places: Vec<_> = changes.iter().map(|(r, _)| [place(r.start), place(r.end)]).collect();
         // From the end to the start, so that each is right for the text that
         // the ones before it left.
-        for (range, new) in changes.iter().rev() {
+        for ((range, new), [from, to]) in changes.iter().zip(places).rev() {
             let old = rope.text(range.clone());
             let new = String::from_utf8_lossy(new).into_owned();
             let sizes = [Value::from(old.len()), Value::from(old.encode_utf16().count())];
             let [len8, len16] = sizes;
-            self.changes.push(vec![place(range.start), place(range.end), len8, len16, new.into()].into());
+            self.changes.push(vec![from, to, len8, len16, new.into()].into());
         }
     }
 
@@ -602,16 +626,14 @@ impl Buffer {
         let mut commands = vec![Value::Array(vec![all.command.into(), all.args])];
         for s in steps {
             all.after = s.after;
-            // Each takes a moment when it is undone, which counts if there are many.
-            for b in s.batches {
-                if !all.batches.last_mut().is_some_and(|last| last.join(&b)) {
-                    all.batches.push(b);
-                }
-            }
+            all.batches.extend(s.batches);
             all.sel_after = s.sel_after;
             all.revisions.1 = s.revisions.1;
             commands.push(Value::Array(vec![s.command.into(), s.args]));
         }
+        // Each takes a moment when it is undone, which counts if there are many.
+        let runs = all.batches.chunk_by(|a, b| b.is_before(a));
+        all.batches = runs.map(Batch::join).collect();
         all.command = "sequence".into();
         all.args = Value::Object([("commands".to_owned(), Value::Array(commands))].into_iter().collect());
         all.repeat = 1;

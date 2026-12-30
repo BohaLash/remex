@@ -77,7 +77,7 @@ local function run(view, label, f, cancel)
       if not shown then remex.status_message("") end
       shown = percent
       local full = percent // 5
-      view:set_status("json", ("%s %s%s %d%%"):format(label, ("█"):rep(full), ("░"):rep(20 - full), percent))
+      view:set_status("json", ("%s %s%s %d%%"):format(label, ("■"):rep(full), ("□"):rep(20 - full), percent))
     end
     remex.set_timeout(function()
       stop = os.clock() + SLICE

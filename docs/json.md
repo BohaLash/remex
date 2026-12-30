@@ -30,7 +30,7 @@ come twice, wrong escapes and line breaks in quotes are not reported.
 What takes longer runs in small steps, and the status bar shows how far it is:
 
 ```
-Formatting ████████████░░░░░░░░ 61%
+Formatting ■■■■■■■■■■■■□□□□□□□□ 61%
 ```
 
 You can go on working meanwhile. If you change this text, the command stops.

@@ -290,7 +290,7 @@ fn large_files_are_done_in_slices() {
     // Only a part is done, and none of it can be seen.
     let bar = &t.app.view(v).status["json"];
     assert!(bar.starts_with("Formatting ") && bar.ends_with('%'), "{bar}");
-    assert_eq!(bar.chars().filter(|c| "█░".contains(*c)).count(), 20, "{bar}");
+    assert_eq!(bar.chars().filter(|c| "■□".contains(*c)).count(), 20, "{bar}");
     assert!(t.app.text(v) == text);
     assert_eq!(message(&t), "", "this would hide the bar");
     // Typing goes on, and stops it.

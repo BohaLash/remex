@@ -446,9 +446,13 @@ fn runs(pid: &str) -> bool {
 }
 
 fn until_gone(pid: &str) {
+    gone_within(pid, Duration::from_secs(5));
+}
+
+fn gone_within(pid: &str, limit: Duration) {
     let begin = Instant::now();
     while runs(pid) {
-        assert!(begin.elapsed() < Duration::from_secs(5), "{pid} still runs");
+        assert!(begin.elapsed() < limit, "{pid} still runs");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -544,7 +548,9 @@ fn programs_end_with_their_plugin() {
     let pids = sleeper(&mut t);
     t.app.quit();
     assert!(t.app.console.iter().any(|l| l == "exit"));
-    pids.iter().for_each(|p| assert!(!runs(p), "{p} still runs"));
+    // They were killed by now, which the system may need a moment for. Whatever else
+    // stops programs would come much later.
+    pids.iter().for_each(|p| gone_within(p, Duration::from_millis(500)));
     assert!(!t.app.console.iter().any(|l| l == "wrong"));
 }
 

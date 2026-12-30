@@ -22,6 +22,11 @@ impl Metrics {
     pub fn estimate(bytes: usize, avg_line: usize) -> Self {
         Metrics { bytes, chars: bytes, newlines: bytes / avg_line.max(1), unindexed: bytes }
     }
+
+    /// Whether it is known that the text does not have this byte.
+    pub fn lacks(&self, byte: u8) -> bool {
+        byte == b'\n' && self.newlines == 0 && self.unindexed == 0
+    }
 }
 
 impl std::ops::Add for Metrics {

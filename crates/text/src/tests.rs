@@ -209,3 +209,48 @@ fn saving_refuses_to_lose_characters() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "snowman ☃\r\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Searches in both directions, with line breaks that are rare or far apart.
+#[test]
+fn bytes_are_found_from_anywhere() {
+    let find = |rope: &Rope, model: &[u8], rng: &mut Rng| {
+        let near = |b: u8| model.iter().enumerate().filter(move |x| *x.1 == b).map(|x| x.0);
+        let mut places = vec![0, 1, model.len(), model.len() + 9];
+        places.extend((0..200).map(|_| rng.next(model.len() + 1)));
+        // At, before and behind each of them.
+        places.extend(near(b'\n').take(50).flat_map(|i| [i.saturating_sub(1), i, i + 1, i + 2]));
+        for byte in *b"\nz" {
+            let all: Vec<usize> = near(byte).collect();
+            for &at in &places {
+                let next = all.partition_point(|i| *i < at);
+                assert_eq!(rope.find_byte(byte, at), all.get(next).copied(), "{byte} from {at}");
+                let last = next.checked_sub(1).map(|i| all[i]);
+                assert_eq!(rope.rfind_byte(byte, at), last, "{byte} before {at}");
+            }
+        }
+    };
+    let mut rng = Rng(9);
+    let far = |n: usize| "word 🦀 ".repeat(20_000) + &"\n".repeat(n);
+    for text in ["", "\n", "z", &far(0), &far(1), &(far(2) + &far(0) + "z\n"), &"a\nz\n".repeat(9000)] {
+        let (rope, model) = (Rope::from(text), text.as_bytes().to_vec());
+        find(&rope, &model, &mut rng);
+        let (rope, model) = random_edits(rope, model, &mut rng, 60);
+        find(&rope, &model, &mut rng);
+    }
+    // A file on the disk, of which the number of line breaks is only a guess at first.
+    let path = dir("find").join("long.txt");
+    let text = "one long line žluť ".repeat(150_000) + "\nz" + &"another one ".repeat(20);
+    std::fs::write(&path, &text).unwrap();
+    let source = FileSource::open(&path).unwrap();
+    let (mut rope, mut model) = (Rope::from_file(source.clone()), text.into_bytes());
+    assert!(!rope.is_indexed() && rope.line_count() != 2, "the guess has to be wrong here");
+    find(&rope, &model, &mut rng);
+    rope.replace(700_000..700_003, b"\n\n");
+    model.splice(700_000..700_003, *b"\n\n");
+    find(&rope, &model, &mut rng);
+    let all = Mutex::new(HashMap::new());
+    index_file(&source, &AtomicBool::new(false), &|m| all.lock().unwrap().extend(m));
+    rope.apply_index(&all.into_inner().unwrap());
+    assert!(rope.is_indexed());
+    find(&rope, &model, &mut rng);
+}

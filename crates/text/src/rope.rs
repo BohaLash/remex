@@ -600,39 +600,73 @@ impl Rope {
         self.find_byte(b'\n', at).unwrap_or(self.len())
     }
 
+    /// First occurrence of `byte` from `from` on. Parts without line breaks are
+    /// passed over when looking for one, as a line may be as long as the text.
     pub fn find_byte(&self, byte: u8, from: usize) -> Option<usize> {
-        let mut pos = from;
-        let mut found = None;
-        self.visit(from..self.len(), &mut |b| {
-            found = memchr(byte, b).map(|i| pos + i);
-            pos += b.len();
-            found.is_none()
-        });
-        found
+        fn go(t: &Tree, byte: u8, from: usize) -> Option<usize> {
+            let n = t.as_ref()?;
+            if from >= n.m.bytes || n.m.lacks(byte) {
+                return None;
+            }
+            let start = metrics(&n.left).bytes;
+            let end = start + n.leaf.m.bytes;
+            if from < start
+                && let Some(i) = go(&n.left, byte, from)
+            {
+                return Some(i);
+            }
+            if from < end && !n.leaf.m.lacks(byte) {
+                let mut pos = from.max(start);
+                let mut found = None;
+                n.leaf.visit(pos - start..n.leaf.m.bytes, &mut |b| {
+                    found = memchr(byte, b).map(|i| pos + i);
+                    pos += b.len();
+                    found.is_none()
+                });
+                if found.is_some() {
+                    return found;
+                }
+            }
+            go(&n.right, byte, from.saturating_sub(end)).map(|i| end + i)
+        }
+        go(&self.root, byte, from)
     }
 
     /// Last occurrence of `byte` before `to`.
     pub fn rfind_byte(&self, byte: u8, to: usize) -> Option<usize> {
-        let mut end = to.min(self.len());
-        while end > 0 {
-            let (base, leaf) = self.leaf_at(end - 1)?;
-            // Walk large disk leaves in small steps from the back.
-            let start = base.max(end.saturating_sub(4096));
-            let mut pos = start;
-            let mut found = None;
-            leaf.visit(start - base..end - base, &mut |b| {
-                if let Some(i) = memrchr(byte, b) {
-                    found = Some(pos + i);
-                }
-                pos += b.len();
-                true
-            });
-            if found.is_some() {
-                return found;
+        fn go(t: &Tree, byte: u8, to: usize) -> Option<usize> {
+            let n = t.as_ref()?;
+            if to == 0 || n.m.lacks(byte) {
+                return None;
             }
-            end = start;
+            let start = metrics(&n.left).bytes;
+            let end = start + n.leaf.m.bytes;
+            if to > end
+                && let Some(i) = go(&n.right, byte, to - end)
+            {
+                return Some(end + i);
+            }
+            if to > start && !n.leaf.m.lacks(byte) {
+                // Walk large disk leaves in small steps from the back.
+                let mut to = to.min(end) - start;
+                while to > 0 {
+                    let from = to.saturating_sub(4096);
+                    let mut pos = from;
+                    let mut found = None;
+                    n.leaf.visit(from..to, &mut |b| {
+                        found = memrchr(byte, b).map(|i| pos + i).or(found);
+                        pos += b.len();
+                        true
+                    });
+                    if let Some(i) = found {
+                        return Some(start + i);
+                    }
+                    to = from;
+                }
+            }
+            go(&n.left, byte, to)
         }
-        None
+        go(&self.root, byte, to)
     }
 
     /// First leaf at or after byte `from` whose counts are estimates, as

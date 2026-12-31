@@ -20,22 +20,29 @@ local function unquote(name)
   end))
 end
 
+-- What is shown of a commit. All that Git tells would stay in memory.
+local wanted = { author = true, ["author-mail"] = true, ["author-time"] = true, summary = true, filename = true }
+
 -- Reads the porcelain format: a commit for each row, counted from 0.
 local function parse(text)
-  local commits, rows, commit = {}, {}, nil
-  for line in text:gmatch("([^\n]*)\n") do
-    if line:sub(1, 1) ~= "\t" then
+  local commits, rows, commit, at = {}, {}, nil, 1
+  while true do
+    local stop = text:find("\n", at, true)
+    if not stop then return rows end
+    -- The lines of the file itself, which begin with a tab, are not needed.
+    if text:byte(at) ~= 9 then
+      local line = text:sub(at, stop - 1)
       local id, row = line:match("^(%x+) %d+ (%d+)")
       if id and #id >= 40 then
         commit = commits[id] or { id = id, is_new = not id:find("[^0]") }
         commits[id], rows[tonumber(row) - 1] = commit, commit
       elseif commit then
         local key, value = line:match("^(%S+) (.*)$")
-        if key then commit[key] = value end
+        if wanted[key] then commit[key] = value end
       end
     end
+    at = stop + 1
   end
-  return rows
 end
 
 local units = { { 365 * 86400, "year" }, { 30 * 86400, "month" }, { 7 * 86400, "week" }, { 86400, "day" },

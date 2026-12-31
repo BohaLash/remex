@@ -7,9 +7,9 @@ local M = {}
 
 local MAX = 20000
 
-function M.escape(text)
-  return (text:gsub("[&<>\"']", { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&#39;" }))
-end
+local entities = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&#39;" }
+
+function M.escape(text) return (text:gsub("[&<>\"']", entities)) end
 
 function M.is_web(link) return link:match("^https?://[^%s]+$") ~= nil end
 

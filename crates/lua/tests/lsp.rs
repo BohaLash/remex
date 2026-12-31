@@ -1004,3 +1004,34 @@ fn servers_share_the_work() {
     assert!(l.log().contains("\"format\"") && !read().contains("\"format\""));
     assert_eq!(l.log().matches("\"init\"").count(), 1);
 }
+
+/// Answers may come in any pieces, and thousands of them at once.
+#[test]
+fn many_messages_at_once() {
+    let code = r##"
+        local rpc = require "Remex LSP.lib.rpc"
+        remex.app_command("check", function()
+          local all, got = {}, {}
+          for i = 1, 20000 do all[i] = rpc.pack { n = i, text = ("é"):rep(i % 50) } end
+          local whole = table.concat(all)
+          local read = rpc.reader(function(m) got[#got + 1] = m.n end)
+          assert(read(whole) == nil)
+          for at = 1, 5000, 7 do assert(read(whole:sub(at, math.min(at + 6, 5000))) == nil) end
+          assert(read(whole:sub(5001)) == nil)
+          assert(#got == 40000)
+          for i, n in ipairs(got) do assert(n == (i - 1) % 20000 + 1) end
+          -- What came before something wrong still counts.
+          got = {}
+          read = rpc.reader(function(m) got[#got + 1] = m.n end)
+          assert(read(all[1] .. all[2] .. "Length: 1\r\n\r\n1"):find "without a length")
+          assert(#got == 2)
+          assert(rpc.reader(print)(("x"):rep(100000)):find "end of its header")
+          print "done"
+        end)
+    "##;
+    let mut l = with("lsp-many", "utf-16", "", &[("../Packages/Tool/tool.lua", code)]);
+    let since = Instant::now();
+    l.t.app.run("check", &Value::Null);
+    assert_eq!(l.t.app.console.last().map(String::as_str), Some("done"), "{:#?}", l.t.app.console);
+    assert!(since.elapsed().as_secs() < 5, "{:?}", since.elapsed());
+}

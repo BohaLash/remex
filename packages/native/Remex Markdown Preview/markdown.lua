@@ -10,9 +10,8 @@ local M = {}
 local byte, sub, find, match, rep = string.byte, string.sub, string.find, string.match, string.rep
 local TAB, SPACE = 9, 32
 
-local function escape(s)
-  return (s:gsub('[&<>"]', { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }))
-end
+local special = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }
+local function escape(s) return (s:gsub('[&<>"]', special)) end
 M.escape = escape
 
 local function entity(s)
@@ -74,15 +73,22 @@ end
 
 -- Blocks
 
+-- Which blocks have lines of text, and which have other blocks.
+local has_lines = { paragraph = true, code = true, html = true, table = true }
+local has_blocks = { document = true, quote = true, list = true, item = true }
+
+-- For all that have none. Nothing is ever put into it.
+local NOTHING = {}
+
 local function new_node(t, line)
-  return { t = t, open = true, line = line, children = {}, text = {} }
+  return {
+    t = t, open = true, line = line, children = has_blocks[t] and {} or NOTHING, text = has_lines[t] and {} or NOTHING,
+  }
 end
 
 local Blocks = {}
 Blocks.__index = Blocks
 
--- Which blocks have lines of text, and which have other blocks.
-local has_lines = { paragraph = true, code = true, html = true, table = true }
 local function can_contain(parent, child)
   if parent == "list" then return child == "item" end
   return (parent == "document" or parent == "quote" or parent == "item") and child ~= "item"
@@ -115,9 +121,9 @@ end
 
 -- Finds the first character of the line that is not blank.
 function Blocks:look()
-  local at, column = self.at, self.column
+  local text, at, column = self.text, self.at, self.column
   while true do
-    local c = byte(self.text, at)
+    local c = byte(text, at)
     if c == SPACE then
       at, column = at + 1, column + 1
     elseif c == TAB then
@@ -167,6 +173,7 @@ end
 
 -- Takes definitions of links from the beginning of a paragraph.
 function Blocks:take_references(node)
+  if byte(node.text[1] or "") ~= 91 then return #node.text > 0 end
   local text = table.concat(node.text, "\n")
   local found = false
   while byte(text) == 91 do
@@ -365,8 +372,8 @@ local function html_ends_in(s, kind)
 end
 
 local function list_marker(self, container)
+  if self.indent >= 4 or not find(self.text, "^[*+%d-]", self.next) then return nil end
   local rest = sub(self.text, self.next)
-  if self.indent >= 4 then return nil end
   local data = { offset = self.indent }
   local marker = match(rest, "^[*+-]")
   if marker then
@@ -537,6 +544,13 @@ local starts = {
 }
 
 function Blocks:add(text)
+  local tip = self.tip
+  -- Most lines are more words of a paragraph that is in nothing else.
+  if tip.t == "paragraph" and tip.parent == self.root and find(text, "^[%a\128-\255]") then
+    self.line = self.line + 1
+    tip.text[#tip.text + 1] = text
+    return
+  end
   self.text, self.at, self.column, self.in_tab, self.blank = text, 1, 0, false, false
   self.line = self.line + 1
   self.old_tip = self.tip
@@ -657,20 +671,21 @@ function Inlines:put(t, text)
   return node
 end
 
+-- The pattern has to begin with `^`.
 function Inlines:take(pattern)
-  local s = match(self.s, "^" .. pattern, self.at)
+  local s = match(self.s, pattern, self.at)
   if s then self.at = self.at + #s end
   return s
 end
 
 -- Blanks with at most one line break.
 function Inlines:spaces()
-  self:take("[ \t]*\n?[ \t]*")
+  self:take("^[ \t]*\n?[ \t]*")
   return true
 end
 
 function Inlines:code()
-  local ticks = self:take("`+")
+  local ticks = self:take("^`+")
   local from = self.at
   -- Once none of a length was found, there is none further on.
   if (self.no_ticks[#ticks] or math.huge) > from then
@@ -693,9 +708,11 @@ function Inlines:code()
   self:put("text", ticks)
 end
 
+local runs = { ["*"] = "^%*+", _ = "^_+", ["~"] = "^~+" }
+
 function Inlines:delimiter(c)
   local s, from = self.s, self.at
-  local run = self:take((c == "*" and "%*" or c) .. "+")
+  local run = self:take(runs[c])
   local before, after = code_before(s, from), code_at(s, self.at)
   local space_after, mark_after = is_space(after), after and is_punctuation(after)
   local space_before, mark_before = is_space(before), before and is_punctuation(before)
@@ -945,7 +962,12 @@ end
 function Inlines:parse()
   local s = self.s
   while self.at <= #s do
-    local c = sub(s, self.at, self.at)
+    local stop = find(s, "[\n\\`*_~%[%]!<&]", self.at) or #s + 1
+    if stop > self.at then
+      self:put("text", sub(s, self.at, stop - 1))
+      self.at = stop
+    end
+    local c = sub(s, stop, stop)
     if c == "\n" then
       self.at = self.at + 1
       local last = self.root.last
@@ -955,13 +977,13 @@ function Inlines:parse()
         last.text = match(last.text, "^.*[^ ]") or ""
       end
       self:put(hard and "break" or "newline")
-      self:take(" *")
+      self:take("^ *")
     elseif c == "\\" then
       local after = sub(s, self.at + 1, self.at + 1)
       if after == "\n" then
         self:put("break")
         self.at = self.at + 2
-        self:take(" *")
+        self:take("^ *")
       elseif match(after, ESCAPABLE) then
         self:put("text", after).fixed = true
         self.at = self.at + 2
@@ -978,7 +1000,7 @@ function Inlines:parse()
       self:bracket(false)
     elseif c == "!" then
       self.at = self.at + 1
-      if self:take("%[") then self:bracket(true) else self:put("text", "!") end
+      if self:take("^%[") then self:bracket(true) else self:put("text", "!") end
     elseif c == "]" then
       self:close_bracket()
     elseif c == "<" then
@@ -987,8 +1009,6 @@ function Inlines:parse()
       local e = match(s, "^&#?%w+;", self.at)
       self:put("text", e and entity(e) or e or "&")
       self.at = self.at + (e and #e or 1)
-    else
-      self:put("text", self:take("[^\n\\`*_~%[%]!<&]+"))
     end
   end
   self:emphasis(nil)
@@ -1016,11 +1036,11 @@ function M.reference(text, references)
   p:spaces()
   if p.at ~= before then title = p:title() end
   if not title then p.at = before end
-  local ends = p:take("[ \t]*\n") or p.at + #match(text, "^[ \t]*", p.at) > #text and p:take("[ \t]*")
+  local ends = p:take("^[ \t]*\n") or p.at + #match(text, "^[ \t]*", p.at) > #text and p:take("^[ \t]*")
   if not ends and title then
     -- What looked like a title is on a line of its own.
     title, p.at = nil, before
-    ends = p:take("[ \t]*\n")
+    ends = p:take("^[ \t]*\n")
   end
   if not ends then return nil end
   references[label] = references[label] or { target = target, title = title }
@@ -1032,12 +1052,24 @@ end
 local Writer = {}
 Writer.__index = Writer
 
-function Writer:put(...)
-  for _, s in ipairs { ... } do self.out[#self.out + 1] = s end
+-- Most calls have few strings, and this one is called more than any other.
+function Writer:put(a, b, c, ...)
+  local out, n = self.out, self.n + 1
+  out[n] = a
+  if b then
+    n = n + 1
+    out[n] = b
+    if c then
+      n = n + 1
+      out[n] = c
+    end
+  end
+  self.n = n
+  if ... then return self:put(...) end
 end
 
 function Writer:line()
-  local last = self.out[#self.out]
+  local last = self.out[self.n]
   if last and sub(last, -1) ~= "\n" then self:put("\n") end
 end
 
@@ -1081,6 +1113,9 @@ end
 
 -- Text with its bare links, as on GitHub.
 function Writer:bare(text)
+  if not find(text, "://", 1, true) and not find(text, "www.", 1, true) and not find(text, "@", 1, true) then
+    return self:put(escape(text))
+  end
   local at, found = 1, { {}, {}, {} }
   while true do
     local first
@@ -1124,12 +1159,15 @@ function Writer:inline(parent, in_link)
   while node do
     local t = node.t
     if t == "text" then
-      local parts = { node.text }
-      while node.next and node.next.t == "text" do
-        node = node.next
-        parts[#parts + 1] = node.text
+      local text = node.text
+      if node.next and node.next.t == "text" then
+        local parts = { text }
+        repeat
+          node = node.next
+          parts[#parts + 1] = node.text
+        until not node.next or node.next.t ~= "text"
+        text = table.concat(parts)
       end
-      local text = table.concat(parts)
       if in_link or self.o.strict then self:put(escape(text)) else self:bare(text) end
     elseif t == "newline" then
       self:put("\n")
@@ -1176,8 +1214,8 @@ function Writer:open(tag, node, more)
 end
 
 -- The name of a heading in links, as on GitHub.
-function Writer:slug(node, text)
-  local s = lower(plain(inlines(text, self.references):parse()))
+function Writer:slug(node, content)
+  local s = lower(plain(content))
   s = s:gsub("[%z\1-\31!-,./:-@%[-^`{-\127]", ""):gsub("\u{2019}", ""):gsub(" ", "-")
   local n = self.used[s]
   self.used[s] = (n or 0) + 1
@@ -1204,11 +1242,11 @@ end
 
 function write.heading(self, node)
   self:line()
-  local text = table.concat(node.text, "\n")
-  self:slug(node, text)
+  local content = inlines(table.concat(node.text, "\n"), self.references):parse()
+  self:slug(node, content)
   local tag = "h" .. node.level
   self:open(tag, node)
-  self:text(text)
+  self:inline(content, false)
   self:put("</", tag, ">\n")
 end
 
@@ -1328,7 +1366,7 @@ function M.render(text, options)
   end
   while b.tip do b:finalize(b.tip) end
   local w = setmetatable({
-    out = {}, o = options, references = b.references, lines = {}, anchors = {}, used = {},
+    out = {}, n = 0, o = options, references = b.references, lines = {}, anchors = {}, used = {},
   }, Writer)
   w:block(root)
   return table.concat(w.out), w.lines, w.anchors

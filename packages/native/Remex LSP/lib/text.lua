@@ -63,21 +63,24 @@ end
 
 -- Edits of a server for a view, as `view:edit` wants them, or what is wrong.
 function M.to_edits(view, edits, encoding)
-  local out = {}
+  local list, order, from, to = {}, {}, {}, {}
   for i, e in ipairs(edits) do
     if type(e) ~= "table" or not M.is_range(e.range) or type(e.newText) ~= "string" then
       return nil, "one of its changes makes no sense"
     end
-    out[i] = { M.to_region(view, e.range, encoding), (e.newText:gsub("\r\n?", "\n")), i }
+    local region, new = M.to_region(view, e.range, encoding), e.newText
+    if new:find("\r", 1, true) then new = new:gsub("\r\n?", "\n") end
+    list[i], order[i], from[i], to[i] = { region, new }, i, region:from(), region:to()
   end
-  table.sort(out, function(a, b)
-    if a[1]:from() ~= b[1]:from() then return a[1]:from() < b[1]:from() end
-    if a[1]:to() ~= b[1]:to() then return a[1]:to() < b[1]:to() end
-    return a[3] < b[3]
+  table.sort(order, function(a, b)
+    if from[a] ~= from[b] then return from[a] < from[b] end
+    if to[a] ~= to[b] then return to[a] < to[b] end
+    return a < b
   end)
-  for i, e in ipairs(out) do
-    if i > 1 and out[i - 1][1]:to() > e[1]:from() then return nil, "its changes overlap" end
-    e[3] = nil
+  local out = {}
+  for n, i in ipairs(order) do
+    if n > 1 and to[order[n - 1]] > from[i] then return nil, "its changes overlap" end
+    out[n] = list[i]
   end
   return out
 end

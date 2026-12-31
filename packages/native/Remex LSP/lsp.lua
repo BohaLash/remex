@@ -398,6 +398,7 @@ end)
 remex.on("close", function(view)
   local buffer = view:buffer_id()
   local file, other = files[buffer], view:clones()[1]
+  complete.closed(view)
   if not other then return detach(buffer) end
   -- The text lives on in another tab.
   if file and file.view == view then

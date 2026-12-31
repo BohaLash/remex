@@ -16,18 +16,24 @@ function M.reader(on_message)
   return function(bytes)
     parts[#parts + 1], size = bytes, size + #bytes
     -- Putting the parts together only pays if a message may be complete.
-    while size > 0 and (not need or size >= need) do
-      local all = table.concat(parts)
-      parts = { all }
+    if size == 0 or need and size < need then return nil end
+    local all, at = #parts == 1 and parts[1] or table.concat(parts), 1
+    -- There may be thousands of messages, so the rest is only cut off once.
+    while at <= #all do
       if not need then
-        local _, last = all:find("\r\n\r\n", 1, true)
-        if not last then return size > MAX_HEADER and "a message without an end of its header" or nil end
-        need = tonumber(("\n" .. all:sub(1, last)):lower():match("\ncontent%-length: *(%d+)\r"))
+        local _, last = all:find("\r\n\r\n", at, true)
+        if not last then
+          if #all - at + 1 > MAX_HEADER then return "a message without an end of its header" end
+          break
+        end
+        need = tonumber(("\n" .. all:sub(at, last)):lower():match("\ncontent%-length: *(%d+)\r"))
         if not need or need > MAX_LENGTH then return "a message without a length" end
-        parts, size = { all:sub(last + 1) }, size - last
+        at = last + 1
+      elseif #all - at + 1 < need then
+        break
       else
-        local body = all:sub(1, need)
-        parts, size, need = { all:sub(need + 1) }, size - need, nil
+        local body = all:sub(at, at + need - 1)
+        at, need = at + need, nil
         local good, message = pcall(remex.decode_value, body)
         if not good or type(message) ~= "table" then return "a message that is no JSON" end
         -- One that is not expected must not keep the others away.
@@ -35,6 +41,8 @@ function M.reader(on_message)
         if not done then remex.log("LSP: " .. tostring(problem)) end
       end
     end
+    parts = { all:sub(at) }
+    size = #parts[1]
   end
 end
 

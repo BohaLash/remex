@@ -13,7 +13,7 @@ rest is loaded when it is needed, and Remex goes on without it:
 |---|---|
 | `harfbuzz` | Ligatures, and scripts whose signs join, such as Devanagari |
 | `cairo` | Emoji in color, in the newer kinds of fonts for them |
-| `gdk-pixbuf` | Pictures: in tabs, and in Markdown previews |
+| `gdk-pixbuf` | Pictures of themes, and in Markdown previews |
 | `hunspell` and a dictionary, such as `hunspell-en-us` | `"spell_check": true` |
 | `xkbcommon-x11` | Dead keys, Compose and other layouts than the first, with X11 |
 | A desktop portal | File dialogs, and dark mode as in the desktop |

@@ -1215,7 +1215,9 @@ impl Ui {
             }
             Drag::Text { view, moved } if app.views.contains_key(view) => {
                 *moved |= !app.view(*view).selection.iter().any(|r| r.contains(self.text_at(app, *view, at)));
-                if *moved {
+                if !self.is_text(*view, at) {
+                    app.view_mut(*view).regions.remove("drop_target");
+                } else if *moved {
                     let pos = self.text_at(app, *view, at);
                     let caret = remex_editor::view::RegionSet {
                         regions: vec![Region::caret(pos)],
@@ -1479,6 +1481,21 @@ impl Ui {
         !inside
     }
 
+    fn is_text(&self, view: ViewId, at: (f32, f32)) -> bool {
+        self.target(at).is_some_and(|t| t.1 == Target::Text(view))
+    }
+
+    /// Lets go of text that is dragged. Returns whether there was some.
+    pub fn cancel_text(&mut self, app: &mut App) -> bool {
+        let Some(Drag::Text { view, .. }) = self.drag else { return false };
+        self.drag = None;
+        if app.views.contains_key(&view) {
+            app.view_mut(view).regions.remove("drop_target");
+        }
+        app.redraw = true;
+        true
+    }
+
     pub fn mouse_up(&mut self, app: &mut App, at: (f32, f32), copy: bool) {
         self.mouse = Some(at);
         app.redraw = true;
@@ -1494,12 +1511,14 @@ impl Ui {
         {
             self.use_control(app, *c);
         }
-        if let Some(Drag::Text { view, moved }) = self.drag.take() {
+        if let Some(Drag::Text { view, moved }) = self.drag.take()
+            && app.views.contains_key(&view)
+        {
             app.view_mut(view).regions.remove("drop_target");
             let to = self.text_at(app, view, at);
-            if moved {
+            if moved && self.is_text(view, at) {
                 self.move_text(app, view, to, copy)
-            } else {
+            } else if !moved {
                 app.select(view, vec![Region::caret(to)])
             }
         }

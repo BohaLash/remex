@@ -15,7 +15,8 @@ use remex_editor::layout::Measure;
 use remex_editor::prefs::Prefs;
 use remex_editor::preload::Preloaded;
 use remex_editor::spell::Checked;
-use remex_editor::{App, Effect, Platform, ViewId, WindowId, quick};
+use remex_editor::window::{Focus, Window};
+use remex_editor::{App, Effect, Platform, Region, ViewId, WindowId, quick};
 use remex_raster::Raster;
 use remex_ui::controls::{Control, Controls};
 use remex_ui::scene::FontSpec;
@@ -76,6 +77,8 @@ const PAUSE: Duration = Duration::from_secs(2);
 /// Height of the title bar, which has the tabs in it.
 const TITLE_BAR: f32 = 34.0;
 /// Clicks that come so close are counted together.
+/// Questions so soon after a command or click are the answer to it.
+const ANSWERS: Duration = Duration::from_millis(1500);
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 pub(crate) type Screen = Rc<RefCell<Box<dyn Display>>>;
@@ -91,6 +94,8 @@ pub(crate) struct Shell {
     is_gnome: bool,
     local: PathBuf,
     watcher: Option<Watcher>,
+    /// The last click or command, if nothing was typed since.
+    acted: Option<Instant>,
     /// What to do with the files of dialogs that are open.
     dialogs: HashMap<u32, (WindowId, FileDialog, PathsDone)>,
     pub tab_drag: Option<TabDrag>,
@@ -301,6 +306,7 @@ pub fn run(o: Options) {
         is_gnome: std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|n| n == "GNOME")),
         local: o.local,
         watcher: None,
+        acted: None,
         dialogs: HashMap::new(),
         tab_drag: None,
         quitting: false,
@@ -570,6 +576,7 @@ impl Shell {
             // One question about what is not saved is enough.
             Event::Close(id) if self.window(id).is_some_and(|w| w.ui.has_question()) => {}
             Event::Close(id) => {
+                self.acted = Some(Instant::now());
                 // Questions are shown in this window.
                 self.app.active_window = Some(id);
                 self.app.run_in(Some(id), None, "close_window", &Value::Null);
@@ -740,6 +747,7 @@ impl Shell {
     }
 
     fn pressed(&mut self, id: WindowId, at: Point, button: Button, held: u8) {
+        self.acted = Some(Instant::now());
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
         if app.window(id).and_then(|w| w.focused_view()).is_some_and(|v| app.composing(v).is_some()) {
@@ -794,6 +802,17 @@ impl Shell {
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
         w.ui.by_mouse = false;
+        if p.key.name == "escape" && w.ui.cancel_text(app) {
+            return;
+        }
+        // Typing leads to no questions, but commands do.
+        let is_command = |w: &Window| {
+            let is_f = p.key.name.len() > 1 && p.key.name.starts_with('f');
+            let held = p.key.mods & (mods::CTRL | mods::SUPER | mods::ALT) != 0;
+            held || is_f || w.overlay.is_some() || w.focus != Focus::Tabs
+        };
+        let is_command = w.ui.takes_keys() || app.window(id).is_some_and(is_command);
+        self.acted = is_command.then(Instant::now);
         if w.ui.takes_keys() && w.ui.key(app, p) {
             return;
         }
@@ -818,9 +837,6 @@ impl Shell {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let Some(v) = self.app.window(id).and_then(|w| w.focused_view()) else { return };
         let regions = &self.app.view(v).selection;
-        if !regions.has_text() {
-            return;
-        }
         // It would be copied with every key otherwise.
         const MOST: usize = 4 << 20;
         let len: usize = regions.iter().map(|r| r.end() - r.begin()).sum();
@@ -829,10 +845,15 @@ impl Shell {
         self.app.buffer(v).change_count.hash(&mut hash);
         let new = Some((v, hash.finish()));
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        // What a field or another tab had selected before is nothing new.
+        let is_other = w.told.is_some_and(|t| t.0 != v);
         if len > MOST || w.told == new {
             return;
         }
         w.told = new;
+        if is_other || len == 0 {
+            return;
+        }
         if let Some(text) = self.app.shared_selection(id) {
             self.display.borrow_mut().set_text(Board::Selection, &text);
         }
@@ -916,7 +937,8 @@ impl Shell {
                     self.windows.iter().position(|w| Some(w.id) == id).or(self.windows.len().checked_sub(1));
                 match w {
                     Some(i) => {
-                        self.windows[i].ui.ask(app, &text, buttons, done);
+                        let sudden = self.acted.is_none_or(|t| t.elapsed() > ANSWERS);
+                        self.windows[i].ui.ask(app, &text, buttons, sudden, done);
                         let id = self.windows[i].id;
                         if self.focus != Some(id) {
                             self.display.borrow_mut().activate(id, None);
@@ -1082,7 +1104,11 @@ impl Shell {
             FileDialog::Save { directory, name } => ("Path to save to", directory, &name[..]),
         };
         let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let mut text = directory.clone().unwrap_or_else(home).join(name).to_string_lossy().into_owned();
+        let folder = directory.clone().unwrap_or_else(home);
+        let mut text = folder.join(name).to_string_lossy().into_owned();
+        // Mostly only the name is another one.
+        let end = text.len() - name.rfind('.').filter(|i| *i > 0).map_or(0, |i| name.len() - i);
+        let selected = Region::new(text.len() - name.len(), end);
         if name.is_empty() && !text.ends_with('/') {
             text.push('/');
         }
@@ -1090,11 +1116,17 @@ impl Shell {
         let done = Rc::new(Cell::new(Some(done)));
         let cancel = done.clone();
         let enter = move |app: &mut App, text: String| {
-            let path = match text.strip_prefix("~/") {
-                Some(rest) => home().join(rest),
-                None => PathBuf::from(text),
-            };
             let Some(done) = done.take() else { return };
+            let path = match text.strip_prefix("~/") {
+                _ if text.trim().is_empty() => return done(app, vec![]),
+                Some(rest) => home().join(rest),
+                None => folder.join(text),
+            };
+            if is_new && path.is_dir() {
+                done(app, vec![]);
+                let text = format!("{} is a folder.", path.display());
+                return app.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {})));
+            }
             if !is_new || !path.exists() {
                 return done(app, vec![path]);
             }
@@ -1110,6 +1142,9 @@ impl Shell {
             }
         };
         quick::input(&mut self.app, window, caption, &text, Box::new(enter), Some(Box::new(cancel)));
+        if let Some(v) = self.app.window(window).and_then(|w| w.focused_view()).filter(|_| is_new) {
+            self.app.select(v, vec![selected]);
+        }
     }
 
     /// Shows all fonts for code in a list, and the text in the one that is

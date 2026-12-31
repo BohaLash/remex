@@ -225,6 +225,18 @@ fn drags_in_text() {
     s.drag(to);
     s.release(to);
     s.t.expect("one two\n four\nfive «three»six");
+    // Not if it leaves the text, or after escape.
+    let at = s.find("three");
+    s.press((at.0 + 10.0, at.1), 1, 0);
+    s.drag(s.ui.size);
+    s.release((s.ui.size.0 - 1.0, s.ui.size.1 - 1.0));
+    s.t.expect("one two\n four\nfive «three»six");
+    s.press((at.0 + 10.0, at.1), 1, 0);
+    let to = s.find("one");
+    s.drag(to);
+    assert!(s.ui.cancel_text(&mut s.t.app) && !s.ui.cancel_text(&mut s.t.app));
+    s.release(to);
+    s.t.expect("one two\n four\nfive «three»six");
 }
 
 #[test]
@@ -1530,7 +1542,7 @@ fn questions() {
         let to = answers.clone();
         let done = move |_: &mut App, i: usize| to.borrow_mut().push(i);
         let text = "Save changes to “a file with a long name” before closing? They are lost otherwise.";
-        s.ui.ask(&mut s.t.app, text, buttons, Box::new(done));
+        s.ui.ask(&mut s.t.app, text, buttons, false, Box::new(done));
     };
     ask(&mut s);
     assert!(s.sees("They are lost") && s.ui.takes_keys());
@@ -1556,6 +1568,25 @@ fn questions() {
     assert!(s.ui.takes_keys());
     s.ui.cancel_questions(&mut s.t.app);
     assert_eq!(answers.borrow()[5..], [0, 2]);
+}
+
+/// Somebody who types does not see the question that comes between.
+#[test]
+fn typing_does_not_answer() {
+    let mut s = own_buttons("ui-sudden");
+    s.t.open("", "abc|");
+    let answers = Rc::new(RefCell::new(vec![]));
+    let to = answers.clone();
+    let done = move |_: &mut App, i: usize| to.borrow_mut().push(i);
+    let buttons = ["Reload", "Keep My Changes"].map(str::to_owned).to_vec();
+    s.ui.ask(&mut s.t.app, "Load it again?", buttons, true, Box::new(done));
+    for key in ["r", "enter", "space", "k"] {
+        press_key(&mut s, key);
+    }
+    assert!(s.ui.has_question() && answers.borrow().is_empty());
+    std::thread::sleep(Duration::from_millis(650));
+    press_key(&mut s, "enter");
+    assert_eq!(*answers.borrow(), [1]);
 }
 
 #[test]

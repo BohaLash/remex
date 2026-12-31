@@ -826,8 +826,7 @@ impl App {
         }
         let b = self.buffer_mut(view);
         let new = b.file.is_none();
-        b.file = Some(path.to_owned());
-        b.scratch = false;
+        let old = (b.file.replace(path.to_owned()), std::mem::take(&mut b.scratch));
         let file = path.to_owned();
         let next = move |app: &mut App, ok| {
             if ok && app.views.contains_key(&view) {
@@ -835,6 +834,10 @@ impl App {
                     app.detect_syntax(view);
                 }
                 app.remember_file(&file);
+            } else if !ok && app.views.contains_key(&view) {
+                // It still is what it was.
+                let b = app.buffer_mut(view);
+                (b.file, b.scratch) = old;
             }
             then(app, ok);
         };
@@ -919,6 +922,9 @@ impl App {
             return self.load_file(view, None);
         }
         let Ok(new) = load(&path, encoding, Some(encoding), u64::MAX) else { return };
+        if self.completions.is_visible(view) {
+            self.completions.hide();
+        }
         // Only what differs is replaced, so undo and cursors survive.
         let (old, len) = (self.rope(view), new.rope.len());
         let a = old.bytes(0..old.len());

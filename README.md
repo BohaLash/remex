@@ -32,6 +32,8 @@ Security**. Up to macOS 14, a right click on the app and **Open** does the same.
 
 ### Linux
 
+![Remex on Linux, with its menu open](assets/linux.png)
+
 | | Debian, Ubuntu, Mint… | Any other |
 |---|---|---|
 | Intel and AMD | [.deb](https://github.com/BohaLash/remex/releases/latest/download/Remex-linux-x86_64.deb) | [.tar.gz](https://github.com/BohaLash/remex/releases/latest/download/Remex-linux-x86_64.tar.gz) |

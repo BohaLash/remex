@@ -920,3 +920,17 @@ fn sessions_keep_names_that_are_no_text() {
     assert_eq!(t.app.buffer(last).file.as_ref(), Some(&file));
     assert_eq!(t.app.text(last), "text");
 }
+
+#[test]
+fn a_file_that_cannot_be_written_elsewhere_stays_what_it_is() {
+    let mut t = Test::new("save-as-fails");
+    let file = t.file("a.txt", "text");
+    let v = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.settle();
+    t.app.save_to(v, &file.join("no-folder.txt"));
+    t.settle();
+    assert_eq!(t.app.buffer(v).file.as_ref(), Some(&file));
+    t.app.save_to(v, &file.with_file_name("b.txt"));
+    t.settle();
+    assert!(t.app.buffer(v).file.as_ref().unwrap().ends_with("b.txt"));
+}

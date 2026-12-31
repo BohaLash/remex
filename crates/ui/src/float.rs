@@ -57,8 +57,13 @@ pub(crate) struct Question {
     text: String,
     buttons: Vec<String>,
     selected: usize,
+    /// Until then keys are meant for the text that somebody is typing.
+    calm: Option<Instant>,
     done: ChoiceDone,
 }
+
+/// How long nothing may be typed before keys answer a sudden question.
+const CALM: Duration = Duration::from_millis(600);
 
 impl Level {
     fn new(items: Vec<MenuItem>, anchor: Anchor, from: usize) -> Level {
@@ -186,12 +191,16 @@ impl Ui {
         }
     }
 
-    /// Asks something in a dialog. The keys belong to it until it is answered.
-    pub fn ask(&mut self, app: &mut App, text: &str, buttons: Vec<String>, done: ChoiceDone) {
+    /// Asks something in a dialog. The keys belong to it until it is answered. If
+    /// it is `sudden`, nobody waits for it: then typing on does not answer it, and
+    /// the return key does nothing that cannot be undone.
+    pub fn ask(&mut self, app: &mut App, text: &str, buttons: Vec<String>, sudden: bool, done: ChoiceDone) {
         self.close_menu(app);
         let (title, rest) = split_title(text);
         let (title, text) = (title.to_owned(), rest.to_owned());
-        self.questions.push(Question { title, text, buttons, selected: 0, done });
+        let selected = if sudden { buttons.len().saturating_sub(1) } else { 0 };
+        let calm = sudden.then(|| Instant::now() + CALM);
+        self.questions.push(Question { title, text, buttons, selected, calm, done });
         app.redraw = true;
     }
 
@@ -263,6 +272,11 @@ impl Ui {
         let Some(m) = &mut self.menu else {
             let q = &mut self.questions[0];
             let n = q.buttons.len();
+            let answers = letter.is_some() || matches!(name, "enter" | "keypad_enter" | "space" | " ");
+            if answers && q.calm.is_some_and(|t| Instant::now() < t) {
+                q.calm = Some(Instant::now() + CALM);
+                return true;
+            }
             match name {
                 "escape" => self.answer(app, n - 1),
                 "enter" | "keypad_enter" | "space" | " " => {

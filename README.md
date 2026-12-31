@@ -214,9 +214,9 @@ The memory is the proportional share (PSS), in which what the desktop uses as we
 such as the pictures, counts only in part; without such sharing it is 19 to 57 MB.
 
 \* For any single processor architecture: 4.7 MB for Apple silicon and 4.8 MB for
-Intel; 4.96 MB on Linux for x86_64 and 4.6 MB for ARM, as downloads 2.3 to 2.9 MB. A build for several architectures contains the program once for each, so
-it can exceed that: the one for both kinds of Mac takes 8.6 MB, and 4.7 MB as a
-download.
+Intel; 4.96 MB on Linux for x86_64 and 4.6 MB for ARM, as downloads 2.3 to 2.9 MB.
+A build for several architectures contains the program once for each, so it can
+exceed that: the one for both kinds of Mac takes 8.6 MB, and 4.7 MB as a download.
 
 ## Building
 

@@ -598,6 +598,7 @@ dependencies = [
 name = "remex-raster"
 version = "0.2.0"
 dependencies = [
+ "remex-theme",
  "remex-ui",
 ]
 

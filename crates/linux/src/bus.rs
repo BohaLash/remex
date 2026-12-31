@@ -631,9 +631,9 @@ mod tests {
                 o.u32(5);
             });
             o.entry("list", "as", |o| {
-                drop(o.list(4, |o| {
+                o.list(4, |o| {
                     o.text("p").text("q");
-                }))
+                });
             });
             o.entry("empty", "a{sv}", |o| {
                 o.list(8, |_| ());

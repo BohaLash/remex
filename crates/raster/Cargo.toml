@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 remex-ui.workspace = true
+
+[dev-dependencies]
+remex-theme.workspace = true

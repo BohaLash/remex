@@ -788,7 +788,8 @@ impl Fonts {
         let other = known.unwrap_or_else(|| {
             let one = first.to_string();
             let wanted = if key.3 { cluster } else { &one[..] };
-            let found = self.find([&font.spec.family, "monospace"], font.spec.bold, font.spec.italic, Some(wanted));
+            let found =
+                self.find([&font.spec.family, "monospace"], font.spec.bold, font.spec.italic, Some(wanted));
             let found = found.filter(|f| f.glyph_index(first) != 0);
             self.others.borrow_mut().insert(key, found.clone());
             found

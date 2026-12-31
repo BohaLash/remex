@@ -33,8 +33,9 @@ window, or out into a new one.
 desktop instead. Window managers that tile windows, such as i3 and Sway, get
 windows without shadows and round corners.
 
-A middle click pastes what is selected in any program. `"font_face": "monospace"`
-is what the desktop calls so; **Preferences › Font…** lists the others.
+A middle click pastes what is selected in any program. The text is in the font that
+the desktop uses for `monospace`; the setting `font_face` takes the name of any
+other.
 
 ## Keys
 

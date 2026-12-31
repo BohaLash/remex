@@ -186,6 +186,18 @@ unsafe extern "C-unwind" fn stop(state: *mut ffi::lua_State, _: *mut ffi::lua_De
     }
 }
 
+/// Does a coroutine wait for the one that runs? Then it cannot be resumed or
+/// closed, and the error of `close` would leave it noted as the one that runs.
+unsafe fn waits(state: *mut ffi::lua_State, co: *mut ffi::lua_State) -> bool {
+    let mut about = std::mem::MaybeUninit::<ffi::lua_Debug>::uninit();
+    // SAFETY: this only looks whether a function is active in `co`.
+    unsafe {
+        co != state
+            && ffi::lua_status(co) == ffi::LUA_OK
+            && ffi::lua_getstack(co, 0, about.as_mut_ptr().cast()) != 0
+    }
+}
+
 /// `coroutine.resume` or `coroutine.close`, which is its upvalue, and remembers
 /// what runs meanwhile.
 unsafe extern "C-unwind" fn resume(state: *mut ffi::lua_State) -> c_int {
@@ -195,7 +207,7 @@ unsafe extern "C-unwind" fn resume(state: *mut ffi::lua_State) -> c_int {
     unsafe {
         let Some(original) = ffi::lua_tocfunction(state, ffi::lua_upvalueindex(1)) else { return 0 };
         let co = ffi::lua_tothread(state, 1);
-        if let Some(shared) = current().filter(|_| !co.is_null()) {
+        if let Some(shared) = current().filter(|_| !co.is_null() && !waits(state, co)) {
             shared.running.store(co, SeqCst);
         }
         let results = original(state);

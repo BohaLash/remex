@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use watch::Watch;
 
 /// Garbage is collected once no plugin did anything for this time, if there may
-/// be as many bytes of it. It takes so long at once, and nobody notices that.
+/// be as many bytes of it. It takes about so long at once. Only the first step can
+/// take longer, some 0.7 ms for each MB, as Lua drops the newest garbage as a whole.
 const IDLE: Duration = Duration::from_secs(2);
 const GARBAGE: usize = 1 << 20;
 const SLICE: Duration = Duration::from_millis(4);

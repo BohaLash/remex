@@ -424,6 +424,15 @@ fn endless_plugins_are_stopped() {
             coroutine.wrap(function() end)()
             return coroutine.resume(coroutine.create(spin))
           end)())
+          local outer
+          outer = coroutine.create(function()
+            return coroutine.resume(coroutine.create(function()
+              -- This fails, as that one waits for this one.
+              assert(not pcall(coroutine.close, outer))
+              spin()
+            end))
+          end)
+          print("outer", select(2, coroutine.resume(outer)))
           print("pcall", pcall(spin))
           spin()
         end)
@@ -439,12 +448,14 @@ fn endless_plugins_are_stopped() {
     assert!(begin.elapsed() > Duration::from_secs(10));
     let console = std::mem::take(&mut t.app.console);
     let stopped = |l: &String| l.contains("tool.lua:2: stopped, because it blocked the editor for too long");
-    assert_eq!(console.len(), 5, "{console:?}");
+    assert_eq!(console.len(), 6, "{console:?}");
     assert!(console.iter().all(stopped), "{console:?}");
-    for (line, what) in console.iter().zip(["resume\tfalse", "wrap\tfalse", "inner\tfalse", "pcall\tfalse"]) {
+    for (line, what) in
+        console.iter().zip(["resume\tfalse", "wrap\tfalse", "inner\tfalse", "outer\tfalse", "pcall\tfalse"])
+    {
         assert!(line.starts_with(what), "{line}");
     }
-    assert!(console[4].contains("stack traceback"), "{console:?}");
+    assert!(console[5].contains("stack traceback"), "{console:?}");
     // The next one has all of its time again.
     run(&mut t, "count", "null");
     assert_eq!(t.app.console, ["counted\t3000000"]);

@@ -1,6 +1,6 @@
 {
 	"name": "Remex Git",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Shows who changed a line, stages single changes and commits them",
 	"remex": "0.1.0"
 }

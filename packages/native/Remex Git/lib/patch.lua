@@ -4,57 +4,82 @@
 -- index still is what they were made from, and there is no guessing of places.
 local M = {}
 
--- Reads what `git diff` tells about one file. `groups` are changes: lines that
--- go away (`minus`) and come (`plus`), and the numbers of the lines from 0
--- where they are before (`old`) and after (`new`).
+local byte, find, sub = string.byte, string.find, string.sub
+
+local BARE = "\\ No newline at end of file\n"
+
+-- Reads what `git diff` tells about one file. The `parts` of it are of two kinds:
+--   lines that stay  how many there are (`count`), and all of them as they are in the
+--                    patch (`text`). Most files have many, so there is no table for each
+--   changes          lines that go away (`minus`) and come (`plus`), and the numbers of
+--                    the lines from 0 where they are before (`old`) and after (`new`)
+-- The last line of a side may have no end (`bare`, `bare_minus` and `bare_plus`).
 function M.parse(text)
   local p = { header = {}, parts = {}, old = 0, new = 0 }
-  local group, in_header = nil, true
-  -- The last line, also of each side.
-  local last, last_old, last_new
-  for line in text:gmatch("([^\n]*)\n") do
-    local sign = line:sub(1, 1)
+  local group, in_header, at = nil, true, 1
+  -- Where the lines begin that stay, and how many there are.
+  local from, count = nil, 0
+  -- Whether the last line of each side has no end, and the sign of the last line.
+  local bare_old, bare_new, last = false, false, nil
+  local function stay(to)
+    if count > 0 then p.parts[#p.parts + 1] = { count = count, text = sub(text, from, to) } end
+    from, count = nil, 0
+  end
+  while true do
+    local stop = find(text, "\n", at, true)
+    if not stop then break end
+    local sign = byte(text, at)
     if in_header then
-      if line:find("^Binary files ") or line == "GIT binary patch" then p.is_binary = true end
-      if line:find("^new file mode ") then p.is_new = true end
-      if line:find("^deleted file mode ") then p.is_deleted = true end
-      if line:find("^new file mode 120000") then p.is_link = true end
-      if line:find("^@@ ") then
+      local line = sub(text, at, stop - 1)
+      if find(line, "^Binary files ") or line == "GIT binary patch" then p.is_binary = true end
+      if find(line, "^new file mode ") then p.is_new = true end
+      if find(line, "^deleted file mode ") then p.is_deleted = true end
+      if find(line, "^new file mode 120000") then p.is_link = true end
+      if find(line, "^@@ ") then
         in_header = false
-      elseif not line:find("^index ") and not line:find("^old mode ") and not line:find("^new mode ") then
+      elseif not find(line, "^index ") and not find(line, "^old mode ") and not find(line, "^new mode ") then
         table.insert(p.header, line)
       end
-    elseif sign == "\\" then
-      last.bare = true
-    elseif sign == " " then
-      group, last = nil, { text = line:sub(2) }
-      last_old, last_new = last, last
-      table.insert(p.parts, last)
+    elseif sign == 32 then
+      group, last, from, count = nil, sign, from or at, count + 1
+      bare_old, bare_new = false, false
       p.old, p.new = p.old + 1, p.new + 1
-    elseif sign == "+" or sign == "-" then
+    elseif sign == 43 or sign == 45 then -- + -
+      stay(at - 1)
       if not group then
         group = { minus = {}, plus = {}, old = p.old, new = p.new }
-        table.insert(p.parts, group)
+        p.parts[#p.parts + 1] = group
       end
-      last = { text = line:sub(2) }
-      if sign == "+" then
-        table.insert(group.plus, last)
-        last_new = last
-        p.new = p.new + 1
+      last = sign
+      local line = sub(text, at + 1, stop - 1)
+      if sign == 43 then
+        group.plus[#group.plus + 1] = line
+        p.new, bare_new = p.new + 1, false
       else
-        table.insert(group.minus, last)
-        last_old = last
-        p.old = p.old + 1
+        group.minus[#group.minus + 1] = line
+        p.old, bare_old = p.old + 1, false
+      end
+    elseif sign == 92 then -- \
+      if last == 32 then
+        stay(at - 1)
+        p.parts[#p.parts].bare = true
+        bare_old, bare_new = true, true
+      elseif last == 43 then
+        group.bare_plus, bare_new = true, true
+      else
+        group.bare_minus, bare_old = true, true
       end
     else
       -- Such as a file that became a link, which has two patches.
       p.is_binary = true
       break
     end
+    at = stop + 1
   end
+  stay(at - 1)
   -- How many lines an editor shows. After the end of a line is another one.
-  p.old_rows = p.old + (last_old and last_old.bare and 0 or 1)
-  p.new_rows = p.new + (last_new and last_new.bare and 0 or 1)
+  p.old_rows = p.old + (bare_old and 0 or 1)
+  p.new_rows = p.new + (bare_new and 0 or 1)
   return p
 end
 
@@ -74,47 +99,57 @@ end
 -- go, and the old rows that go.
 function M.pick(p, side, rows, by_line)
   local out, gone, old, new, added, removed = {}, {}, 0, 0, 0, 0
+  -- The last line of the new side if it has no end: its place in `out`, its text,
+  -- and whether it stays.
   local is_all, open = true, nil
-  local function put(sign, line)
-    if sign ~= "-" and open then
-      -- A line without an end cannot be followed by another one.
-      if open.sign == "+" then
-        open.bare = false
-      else
-        open.sign = "-"
-        table.insert(out, { sign = "+", text = open.text })
-      end
-      open = nil
+  -- A line without an end cannot be followed by another one.
+  local function close()
+    if not open then return end
+    if open.stays then
+      out[open.at] = "-" .. open.text .. "\n"
+      out[#out + 1] = "+" .. open.text .. "\n"
+    else
+      out[open.at + 1] = ""
     end
-    local entry = { sign = sign, text = line.text, bare = line.bare }
-    table.insert(out, entry)
-    if sign ~= "-" then
-      new = new + 1
-      if line.bare then open = entry end
+    open = nil
+  end
+  local function put(sign, line, bare)
+    if sign ~= "-" then close() end
+    local at = #out + 1
+    out[at] = sign .. line .. "\n"
+    if bare then
+      out[at + 1] = BARE
+      if sign ~= "-" then open = { at = at, text = line, stays = sign == " " } end
     end
+    if sign ~= "-" then new = new + 1 end
     if sign ~= "+" then old = old + 1 end
   end
   for _, part in ipairs(p.parts) do
     if part.text then
-      put(" ", part)
+      -- What has no end here is the last line of both sides.
+      close()
+      out[#out + 1] = part.text
+      if part.bare then out[#out + 1] = BARE end
+      old, new = old + part.count, new + part.count
     else
-      local own = side == "new" and part.plus or part.minus
+      local minus, plus = part.minus, part.plus
+      local own = side == "new" and plus or minus
       local first, count = part[side], p[side]
       local whole = is_touched(part, own, first, count, rows)
-      for i = 1, math.max(#part.minus, #part.plus) do
-        local minus, plus = part.minus[i], part.plus[i]
+      for i = 1, math.max(#minus, #plus) do
         local wanted = whole
         if by_line and #own > 0 then wanted = rows[first + math.min(i, #own) - 1] end
+        local bare = part.bare_minus and i == #minus
         if wanted then
-          if minus then
-            put("-", minus)
+          if minus[i] then
+            put("-", minus[i], bare)
             gone[part.old + i - 1] = true
           end
-          if plus then put("+", plus) end
-          removed, added = removed + (minus and 1 or 0), added + (plus and 1 or 0)
+          if plus[i] then put("+", plus[i], part.bare_plus and i == #plus) end
+          removed, added = removed + (minus[i] and 1 or 0), added + (plus[i] and 1 or 0)
         else
           is_all = false
-          if minus then put(" ", minus) end
+          if minus[i] then put(" ", minus[i], bare) end
         end
       end
     end
@@ -137,11 +172,7 @@ function M.pick(p, side, rows, by_line)
   if #out > 0 then
     text[#text + 1] = ("@@ -%d,%d +%d,%d @@"):format(math.min(old, 1), old, math.min(new, 1), new)
   end
-  for _, line in ipairs(out) do
-    text[#text + 1] = line.sign .. line.text
-    if line.bare then text[#text + 1] = "\\ No newline at end of file" end
-  end
-  return table.concat(text, "\n") .. "\n", added, removed, gone
+  return table.concat(text, "\n") .. "\n" .. table.concat(out), added, removed, gone
 end
 
 -- Are some of these old rows different in the new text?
@@ -160,8 +191,10 @@ function M.back(p, rows)
   local out, old, new = {}, 0, 0
   for _, part in ipairs(p.parts) do
     if part.text then
-      if rows[new] then out[old] = true end
-      old, new = old + 1, new + 1
+      for i = 0, part.count - 1 do
+        if rows[new + i] then out[old + i] = true end
+      end
+      old, new = old + part.count, new + part.count
     else
       local lost, come = #part.minus, #part.plus
       local whole = is_touched(part, part.plus, new, p.new, rows)

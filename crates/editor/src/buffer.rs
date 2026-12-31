@@ -220,6 +220,8 @@ pub struct Buffer {
     pub name: String,
     /// File state the text was read from or written to.
     pub stamp: Option<Stamp>,
+    /// There was no file yet when this was opened.
+    pub is_new: bool,
     pub encoding: Encoding,
     pub line_ending: LineEnding,
     pub highlighter: Highlighter,
@@ -287,6 +289,7 @@ impl Buffer {
             file: None,
             name: String::new(),
             stamp: None,
+            is_new: false,
             encoding: Encoding::Utf8,
             line_ending: LineEnding::Unix,
             highlighter,

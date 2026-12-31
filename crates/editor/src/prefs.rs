@@ -86,8 +86,10 @@ pub struct Prefs {
     themes: RefCell<HashMap<String, Rc<Theme>>>,
     /// Is the system in dark mode? Decides what `auto` stands for.
     pub dark: bool,
-    /// Problems found while loading, for the console.
-    pub errors: RefCell<Vec<String>>,
+    /// Problems of settings, until the user is told.
+    pub(crate) errors: RefCell<Vec<String>>,
+    /// The settings of the user as they were before there was a mistake in them.
+    good: RefCell<HashMap<String, Map>>,
     /// Settings of files that plugins set or erased without saving them.
     unsaved: RefCell<HashMap<String, HashMap<String, Option<Value>>>>,
 }
@@ -126,6 +128,7 @@ impl Prefs {
             themes: RefCell::default(),
             dark: false,
             errors: RefCell::default(),
+            good: RefCell::default(),
             unsaved: RefCell::default(),
         }
     }
@@ -139,6 +142,8 @@ impl Prefs {
             keymap: self.keymap,
             mousemap: self.mousemap,
             files: self.files.into_inner(),
+            errors: self.errors.into_inner(),
+            good: self.good.into_inner(),
             session,
         }
     }
@@ -156,7 +161,8 @@ impl Prefs {
             schemes: RefCell::default(),
             themes: RefCell::default(),
             dark: false,
-            errors: RefCell::default(),
+            errors: RefCell::new(p.errors),
+            good: RefCell::new(p.good),
             unsaved: RefCell::default(),
         }
     }
@@ -186,6 +192,12 @@ impl Prefs {
 
     pub fn keep_unsaved(&self, before: &Prefs) {
         self.unsaved.swap(&before.unsaved);
+        for (path, map) in before.good.take() {
+            self.good.borrow_mut().entry(path).or_insert(map);
+        }
+        if !self.errors.borrow().is_empty() {
+            self.files.borrow_mut().clear();
+        }
     }
 
     /// Changes a setting of a file until the app quits, or erases it. With
@@ -213,9 +225,21 @@ impl Prefs {
         for path in paths.into_iter().filter(|p| wanted(p)) {
             let Some(text) = self.packages.read_text(&path) else { continue };
             match remex_config::json::parse(&text) {
-                Ok(Value::Object(m)) => all.extend(m),
+                Ok(Value::Object(m)) => {
+                    if path.starts_with("Packages/User/") {
+                        self.good.borrow_mut().insert(path, m.clone());
+                    }
+                    all.extend(m);
+                }
                 Ok(_) => {}
-                Err(e) => self.errors.borrow_mut().push(format!("{path}: {e}")),
+                Err(e) => {
+                    let mut errors = self.errors.borrow_mut();
+                    let text = format!("{path} has a mistake: {e}");
+                    if !errors.contains(&text) {
+                        errors.push(text);
+                    }
+                    all.extend(self.good.borrow().get(&path).cloned().unwrap_or_default());
+                }
             }
         }
         all
@@ -260,8 +284,9 @@ impl Prefs {
 
     pub fn scheme(&self, settings: &Settings) -> Rc<ColorScheme> {
         let name = self.resolve_auto(settings, "color_scheme");
+        let usual = if self.dark { "Remex Dark" } else { "Remex Light" };
         self.scheme_named(&name)
-            .or_else(|| self.scheme_named("Remex Dark.sublime-color-scheme"))
+            .or_else(|| self.scheme_named(&format!("{usual}.sublime-color-scheme")))
             .unwrap_or_else(|| Rc::new(ColorScheme::from_value(&Value::Null, "Fallback")))
     }
 

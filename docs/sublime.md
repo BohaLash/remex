@@ -37,7 +37,7 @@ It changes nothing in Sublime Text and overwrites nothing in Remex.
 
 Plugins in Python are called *legacy* in Remex. They need Python 3.14, which is
 **not part of the app**. **Preferences › Legacy Plugins › Install Support…**
-downloads it (24 MB, 66 MB on the disk) from
+downloads it (24 MB, 66 MB on the disk; for Linux 33 MB and 101 MB) from
 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
 and checks that it is the expected file. *Remove Support* deletes it again.
 

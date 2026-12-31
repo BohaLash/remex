@@ -391,6 +391,9 @@ impl App {
         view.element = element.map(str::to_owned);
         self.views.insert(id, view);
         self.syntax_changed(id);
+        // The text may be there already.
+        let (v, b) = self.both(id);
+        v.relayout(&b.rope, None);
         id
     }
 
@@ -483,6 +486,18 @@ impl App {
         }
         self.effects.push(Effect::ThemeChanged);
         self.emit(Event::SettingsChanged(None));
+        self.tell_mistakes();
+    }
+
+    /// Tells about settings that could not be read.
+    pub fn tell_mistakes(&mut self) {
+        // They are only read when they are needed.
+        self.prefs.global();
+        let all = self.prefs.errors.take();
+        all.iter().for_each(|e| self.log(e));
+        if let Some(e) = all.first() {
+            self.status(None, e);
+        }
     }
 
     /// A plugin sets or erases a setting of a file. That counts at once, even
@@ -958,7 +973,8 @@ impl App {
     }
 
     pub fn status(&mut self, window: Option<WindowId>, text: &str) {
-        if let Some(w) = window.or(self.active_window).and_then(|w| self.window_mut(w)) {
+        let front = self.active_window.or(self.windows.first().map(|w| w.id));
+        if let Some(w) = window.or(front).and_then(|w| self.window_mut(w)) {
             w.show_message(text);
         }
         self.redraw = true;

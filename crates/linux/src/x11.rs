@@ -742,6 +742,11 @@ impl X11 {
             X::KeyRelease(e) => {
                 self.time = e.time;
                 self.forward(&e);
+                if let Some(id) =
+                    self.focus.filter(|_| self.keys.as_ref().is_some_and(|k| k.is_control(e.detail as u32)))
+                {
+                    self.out.push(Event::ControlUp(id));
+                }
             }
             X::MappingNotify(_) | X::XkbNewKeyboardNotify(_) | X::XkbMapNotify(_) => self.stale_keys = true,
             X::XinputButtonPress(e) => {

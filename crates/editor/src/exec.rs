@@ -353,6 +353,7 @@ pub fn exec(app: &mut App, w: WindowId, args: &Value) {
                         format!("Build finished with {n} error{}", if n == 1 { "" } else { "s" })
                     }
                     (true, _) => "Build finished".into(),
+                    _ if code.is_none() => "Build cancelled".into(),
                     _ => "Build failed".into(),
                 },
             );

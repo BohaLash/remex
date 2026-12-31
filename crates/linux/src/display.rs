@@ -185,6 +185,8 @@ pub enum Event {
     /// By points to the right and down, as the contents move.
     Scrolled(WindowId, Point, (f32, f32), u8),
     Key(WindowId, KeyPress),
+    /// The control key went up.
+    ControlUp(WindowId),
     /// Unfinished text of an input method, and what of it is selected.
     Composed(WindowId, String, Range<usize>),
     Committed(WindowId, String),

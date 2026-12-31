@@ -1406,8 +1406,11 @@ on!(wl_keyboard::WlKeyboard, (), |i, _, e, _| {
                     i.repeating = Some((code, Instant::now() + i.repeat.0));
                 }
                 i.key_down(code);
-            } else if i.repeating.is_some_and(|r| r.0 == code) {
-                i.repeating = None;
+            } else {
+                i.repeating.take_if(|r| r.0 == code);
+                if let Some(id) = i.focus.filter(|_| i.keys.as_ref().is_some_and(|k| k.is_control(code))) {
+                    i.events.push(Event::ControlUp(id));
+                }
             }
         }
         E::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {

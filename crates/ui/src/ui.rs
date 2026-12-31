@@ -243,6 +243,8 @@ pub struct Ui {
     held: Option<(Button, u8)>,
     /// The mouse was used after the keyboard.
     pub by_mouse: bool,
+    /// The group and place of a tab before it was dragged.
+    tab_from: Option<(usize, usize)>,
     /// What was selected in the side bar when it was drawn.
     pub(crate) side_shown: Option<std::path::PathBuf>,
     /// What runs when the button goes up.
@@ -305,6 +307,7 @@ impl Ui {
             drag: None,
             held: None,
             by_mouse: false,
+            tab_from: None,
             side_shown: None,
             on_release: None,
             wheel: 0.0,
@@ -850,6 +853,10 @@ impl Ui {
                         self.keep(app, v);
                     }
                     let grab = (at.0 - area.x, at.1 - area.y);
+                    self.tab_from = app.window(w).and_then(|w| {
+                        let g = w.group_of(v)?;
+                        Some((g, w.groups[g].tabs.iter().position(|t| *t == v)?))
+                    });
                     self.drag = Some(Drag::Tab(DraggedTab { view: v, grab, start: at, moved: false }));
                 }
                 Button::Middle => app.close_views(vec![v], Box::new(|_| {})),
@@ -1485,8 +1492,16 @@ impl Ui {
         self.target(at).is_some_and(|t| t.1 == Target::Text(view))
     }
 
-    /// Lets go of text that is dragged. Returns whether there was some.
-    pub fn cancel_text(&mut self, app: &mut App) -> bool {
+    /// Lets go of text or a tab that is dragged. Returns whether there was some.
+    pub fn cancel_drag(&mut self, app: &mut App) -> bool {
+        if let Some(Drag::Tab(d)) = self.drag {
+            self.drag = None;
+            if let Some((g, i)) = self.tab_from.filter(|_| d.moved && app.views.contains_key(&d.view)) {
+                self.remember_tabs();
+                app.move_tab(d.view, self.window, g, i);
+            }
+            return true;
+        }
         let Some(Drag::Text { view, .. }) = self.drag else { return false };
         self.drag = None;
         if app.views.contains_key(&view) {

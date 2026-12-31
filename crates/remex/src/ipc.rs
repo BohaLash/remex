@@ -113,7 +113,7 @@ pub fn listen(app: &mut App, paths: &Paths) {
                         let mut stream = stream.try_clone().expect("the connection is open");
                         Box::new(move || drop(stream.write_all(b"ok\n")))
                     });
-                    Request(v).run(app, closed);
+                    Request(v).run(app, false, closed);
                     if !wait {
                         drop(stream.write_all(b"ok\n"));
                     }

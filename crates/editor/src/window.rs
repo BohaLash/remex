@@ -216,6 +216,7 @@ impl Window {
             g.selected = vec![view];
         }
         self.focus = Focus::Tabs;
+        self.stack_at = 0;
         self.stack.retain(|v| *v != view);
         self.stack.insert(0, view);
     }
@@ -250,6 +251,7 @@ impl Window {
 
     pub fn set_layout(&mut self, layout: Layout) {
         let count = layout.cells.len();
+        let focused = self.active_view().filter(|_| self.active_group >= count);
         while self.groups.len() > count {
             let last = self.groups.pop().expect("more groups than cells");
             let to = &mut self.groups[count - 1];
@@ -260,6 +262,10 @@ impl Window {
         self.groups.resize_with(count, Group::default);
         self.active_group = self.active_group.min(count - 1);
         self.layout = layout;
+        if let Some(v) = focused {
+            self.groups[count - 1].active = Some(v);
+            self.groups[count - 1].selected = vec![v];
+        }
     }
 
     pub fn show_message(&mut self, text: &str) {

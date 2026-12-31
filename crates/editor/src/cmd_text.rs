@@ -225,11 +225,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         }
         "set_encoding" => {
             if let Some(e) = args.str("encoding").and_then(remex_text::Encoding::from_name) {
-                let b = app.buffer_mut(v);
-                if b.encoding != e && b.huge.is_none() {
-                    b.encoding = e;
-                    b.mark_unsaved();
-                }
+                app.set_encoding(v, e);
             }
         }
         "detect_indentation" => app.detect_indentation(v, true),

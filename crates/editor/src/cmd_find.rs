@@ -797,7 +797,9 @@ fn replace_in_files(app: &mut App, w: WindowId) {
             }
         }
         app.find.in_selection = in_selection;
-        app.status(Some(w), &format!("Replaced {total} occurrences in {count} files"));
+        let s = |n| if n == 1 { "" } else { "s" };
+        let text = format!("Replaced {total} occurrence{} in {count} file{}", s(total), s(count));
+        app.status(Some(w), &text);
     };
     app.effects.push(crate::app::Effect::Ask(text, vec!["Replace".into(), "Cancel".into()], Box::new(done)));
 }

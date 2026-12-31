@@ -340,6 +340,7 @@ impl App {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // A new file: it is created when saved.
                 self.detect_syntax(view);
+                self.buffer_mut(view).is_new = true;
                 return;
             }
             Err(e) => {
@@ -816,6 +817,15 @@ impl App {
         self.effects.push(Effect::Dialog(window, FileDialog::Save { directory, name }, Box::new(finish)));
     }
 
+    /// The file gets another encoding when it is saved.
+    pub(crate) fn set_encoding(&mut self, view: ViewId, encoding: Encoding) {
+        let b = self.buffer_mut(view);
+        if b.encoding != encoding && b.huge.is_none() {
+            b.encoding = encoding;
+            b.mark_unsaved();
+        }
+    }
+
     pub fn save_to(&mut self, view: ViewId, path: &Path) {
         self.save_to_then(view, path, Box::new(|_, _| {}));
     }
@@ -864,8 +874,12 @@ impl App {
             return;
         }
         let Some(path) = &b.file else { return };
-        // A new file has none, and another program may make it meanwhile.
+        // Another program may make a new file meanwhile. Others have no stamp
+        // because they are still being loaded.
         let stamp = b.stamp;
+        if stamp.is_none() && !b.is_new {
+            return;
+        }
         let now = Stamp::read(path);
         let missing =
             stamp.is_some() && now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);

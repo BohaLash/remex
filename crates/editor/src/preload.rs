@@ -25,6 +25,8 @@ pub struct Preloaded {
     pub(crate) keymap: Keymap,
     pub(crate) mousemap: Mousemap,
     pub(crate) files: HashMap<String, Arc<Map>>,
+    pub(crate) errors: Vec<String>,
+    pub(crate) good: HashMap<String, Map>,
     pub session: Option<Value>,
 }
 

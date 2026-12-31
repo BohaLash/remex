@@ -934,3 +934,81 @@ fn a_file_that_cannot_be_written_elsewhere_stays_what_it_is() {
     t.settle();
     assert!(t.app.buffer(v).file.as_ref().unwrap().ends_with("b.txt"));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn huge_files_are_not_read_whole() {
+    let mut t = Test::new("huge-read");
+    let path = t.file("big.log", &"0123456789 abcdefghij klmnopqrst\n".repeat(1000));
+    // The rest takes no place on the disk.
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(300 << 20).unwrap();
+    // What this thread read so far.
+    let read = || -> usize {
+        let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+        io.lines().next().unwrap().strip_prefix("rchar: ").unwrap().parse().unwrap()
+    };
+    let before = read();
+    t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    let whole = std::fs::metadata(&path).unwrap().len() as usize;
+    let read = read() - before;
+    assert!(read < whole / 4, "{read} of {whole}");
+}
+
+#[test]
+fn another_view_has_all_lines() {
+    let mut t = Test::new("views");
+    let file = t.file("a.rs", "one\ntwo\nthree\nfour\n");
+    let v = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.settle();
+    let rows = t.app.view(v).row_count();
+    assert_eq!(rows, 5);
+    t.run("clone_file", "null");
+    let new = t.app.focused_view().unwrap();
+    assert!(new != v);
+    assert_eq!(t.app.view(new).row_count(), rows);
+}
+
+#[test]
+fn saves_with_another_encoding() {
+    let mut t = Test::new("save-encoding");
+    let file = t.file("a.txt", "h\u{e9}");
+    t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.settle();
+    t.run("save", r#"{"encoding": "utf-16 le with bom"}"#);
+    t.settle();
+    assert_eq!(std::fs::read(&file).unwrap(), [0xFF, 0xFE, b'h', 0, 0xE9, 0]);
+}
+
+#[test]
+fn tabs_in_the_order_of_their_use() {
+    let mut t = Test::new("stack");
+    let [a, b, c] = ["a", "b", "c"].map(|n| {
+        let file = t.file(&format!("{n}.txt"), n);
+        t.app.open_file(t.w, &file, Default::default()).unwrap()
+    });
+    let mut next = |times: usize| {
+        (0..times).for_each(|_| t.run("next_view_in_stack", "null"));
+        t.app.control_released(t.w);
+        t.app.focused_view().unwrap()
+    };
+    // Again and again it leads back and forth.
+    assert_eq!([next(1), next(1), next(1), next(2), next(1)], [b, c, b, a, b]);
+}
+
+#[test]
+fn a_mistake_in_the_settings_keeps_the_last_ones() {
+    let mut t = Test::new("mistake");
+    let name = "Packages/User/Preferences.sublime-settings";
+    let size = |t: &Test| t.app.prefs.global().int("tab_size", 4);
+    t.file(name, r#"{"tab_size": 3}"#);
+    t.app.reload_packages();
+    assert_eq!(size(&t), 3);
+    t.file(name, r#"{"tab_size": 5, , }"#);
+    t.app.reload_settings();
+    assert_eq!(size(&t), 3);
+    let shown = t.app.window(t.w).unwrap().message.clone().unwrap().0;
+    assert!(shown.starts_with(name) && shown.contains("line 1"), "{shown}");
+    t.file(name, r#"{"tab_size": 5}"#);
+    t.app.reload_settings();
+    assert_eq!(size(&t), 5);
+}

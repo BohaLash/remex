@@ -266,6 +266,12 @@ pub const NAMES: &[&str] = &[
 ];
 
 /// Commands of plugins may rely on a file that is saved when they go on.
+/// Where something new goes: into a folder, or beside a file.
+fn target_folder(app: &App, w: WindowId, args: &Value) -> Option<PathBuf> {
+    let path = target_paths(app, w, args).into_iter().next()?;
+    Some(if path.is_dir() { path } else { path.parent()?.to_owned() })
+}
+
 fn save(app: &mut App, v: ViewId) {
     if app.is_from_user() {
         app.save_when_ready(v);
@@ -291,11 +297,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             app.view_mut(v).settings.set("default_dir", dir.into());
         }
         "new_file_at" => {
-            let dir = target_paths(app, w, args).into_iter().next();
-            let Some(dir) = dir.map(|d| if d.is_dir() { d } else { d.parent().unwrap_or(&d).to_owned() })
-            else {
-                return true;
-            };
+            let Some(dir) = target_folder(app, w, args) else { return true };
             quick::input(
                 app,
                 w,
@@ -316,7 +318,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             );
         }
         "new_folder" => {
-            let Some(dir) = target_paths(app, w, args).into_iter().next() else { return true };
+            let Some(dir) = target_folder(app, w, args) else { return true };
             quick::input(
                 app,
                 w,
@@ -454,6 +456,9 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         }
         "save" => {
             if let Some(v) = text {
+                if let Some(e) = args.str("encoding").and_then(remex_text::Encoding::from_name) {
+                    app.set_encoding(v, e);
+                }
                 save(app, v);
             }
         }
@@ -592,9 +597,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             }
         }
         "commit_view_stack" => {
-            if let Some(x) = app.window_mut(w).filter(|x| x.stack_at > 0) {
-                x.stack_at = 0;
-            }
+            // This sorts them.
             if let Some(v) = active {
                 app.activate(w, v);
             }
@@ -1260,6 +1263,12 @@ fn edit_settings(app: &mut App, w: WindowId, args: &Value) {
     }
     if let Some(b) = &base {
         open_resource(app, new, b);
+        // Most keys are only for one system.
+        let own = b.strip_suffix(".sublime-keymap");
+        let own = own.map(|n| format!("{n} ({}).sublime-keymap", crate::keymap::platform_name()));
+        if let Some(own) = own.filter(|o| app.prefs.packages.contains(o)) {
+            open_resource(app, new, &own);
+        }
     }
     if let Some(x) = app.window_mut(new) {
         x.active_group = 1;

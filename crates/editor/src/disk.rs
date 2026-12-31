@@ -19,6 +19,13 @@ fn what_happened(path: &Path) -> &'static str {
 
 impl App {
     /// The window started or stopped to get the keyboard input.
+    /// The tab that was found with ctrl+tab becomes the last one used.
+    pub fn control_released(&mut self, window: WindowId) {
+        if self.window(window).is_some_and(|w| w.stack_at > 0) {
+            self.run_in(Some(window), None, "commit_view_stack", &remex_config::Value::Null);
+        }
+    }
+
     pub fn window_focused(&mut self, window: WindowId, on: bool) {
         let view = self.window(window).and_then(|w| w.active_view());
         if on {
@@ -29,6 +36,7 @@ impl App {
             }
             return;
         }
+        self.control_released(window);
         let views: Vec<_> = self.window(window).map_or(vec![], |w| w.tabs().collect());
         for v in views {
             let b = self.buffer(v);

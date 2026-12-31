@@ -91,7 +91,7 @@ fn start(paths: Paths, args: Args, is_waited_for: bool) -> ExitCode {
         preloaded: remex_editor::preload::start(paths, bundle, open, !args.fresh),
         open: Box::new(move |app| {
             app.keeps_session = !args.fresh;
-            request.run(app, None);
+            request.run(app, true, None);
         }),
         plugins: Box::new(move |app| {
             if is_waited_for {

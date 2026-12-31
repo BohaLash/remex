@@ -3,10 +3,15 @@
 # For everyone: sudo ./install.sh /usr/local
 # To remove it: ./install.sh --remove [/usr/local]
 set -eu
-cd "$(dirname "$0")"
 remove=
 if [ "${1:-}" = --remove ]; then remove=1; shift; fi
 to=${1:-$HOME/.local}
+case $to in
+	/*) ;;
+	-*) sed -n 's/^# //p' "$0"; exit 2 ;;
+	*) to=$PWD/${to#./} ;;
+esac
+cd "$(dirname "$0")"
 
 (cd files && find . -type f) | while read -r file; do
 	if [ "$remove" ]; then

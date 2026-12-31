@@ -234,7 +234,7 @@ fn drags_in_text() {
     s.press((at.0 + 10.0, at.1), 1, 0);
     let to = s.find("one");
     s.drag(to);
-    assert!(s.ui.cancel_text(&mut s.t.app) && !s.ui.cancel_text(&mut s.t.app));
+    assert!(s.ui.cancel_drag(&mut s.t.app) && !s.ui.cancel_drag(&mut s.t.app));
     s.release(to);
     s.t.expect("one two\n four\nfive «three»six");
 }
@@ -340,6 +340,24 @@ fn tabs() {
     s.ui.mouse_move(&mut s.t.app, at);
     s.click((at.0 + 90.0, at.1), 1, 0);
     assert!(!s.sees("beta.txt"));
+}
+
+#[test]
+fn escape_puts_a_tab_back() {
+    let mut s = Screen::new("ui-tab-escape");
+    for name in ["alpha.txt", "beta.txt"] {
+        let file = s.t.file(name, name);
+        s.t.app.open_file(s.t.w, &file, Default::default());
+    }
+    s.t.settle();
+    let first = |s: &Screen| s.t.app.window(s.t.w).unwrap().tabs().next() == s.t.app.focused_view();
+    let (from, to) = (s.find("beta.txt"), s.find("alpha.txt"));
+    s.press(from, 1, 0);
+    s.drag((to.0 - 30.0, to.1));
+    assert!(first(&s));
+    assert!(s.ui.cancel_drag(&mut s.t.app) && !s.ui.cancel_drag(&mut s.t.app));
+    s.release(to);
+    assert!(!first(&s));
 }
 
 trait EmptyTab {

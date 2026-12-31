@@ -538,6 +538,8 @@ impl Shell {
         let handle = self.app.handle();
         self.watcher
             .get_or_insert_with(|| {
+                // What is not there would be noticed late.
+                drop(std::fs::create_dir_all(self.app.prefs.paths.user()));
                 Watcher::new(Box::new(move |p| handle.post(move |app| app.files_changed(&p))))
             })
             .watch(Folders { deep, flat });
@@ -598,6 +600,7 @@ impl Shell {
                 }
             }
             Event::Key(id, p) => self.key(id, &p),
+            Event::ControlUp(id) => self.app.control_released(id),
             Event::Composed(id, text, range) => {
                 if let Some(v) = self.app.window(id).and_then(|w| w.focused_view()) {
                     self.app.compose(v, &text, range);
@@ -802,7 +805,7 @@ impl Shell {
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
         w.ui.by_mouse = false;
-        if p.key.name == "escape" && w.ui.cancel_text(app) {
+        if p.key.name == "escape" && w.ui.cancel_drag(app) {
             return;
         }
         // Typing leads to no questions, but commands do.

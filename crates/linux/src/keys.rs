@@ -266,6 +266,11 @@ impl Keyboard {
         }
     }
 
+    pub fn is_control(&self, code: u32) -> bool {
+        let sym = || unsafe { self.xkb.xkb_state_key_get_one_sym(self.state, code) };
+        self.is_ready() && matches!(sym(), 0xFFE3 | 0xFFE4)
+    }
+
     /// Drops the first keys of a letter that needs several.
     pub fn forget_partial(&mut self) {
         if !self.compose.is_null() {

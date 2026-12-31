@@ -96,14 +96,19 @@ impl Args {
                     a.input = Some(input);
                 }
                 "--" => only_files = true,
-                // The first window of a new process is a new one as well.
                 "-n" | "--new-window" | "--launch-or-new-window" => a.new_window = true,
                 // Known to `subl`: we never switch back to the terminal.
                 "-s" | "--stay" => {}
                 "-a" | "--add" => a.add = true,
                 "-w" | "--wait" => a.wait = true,
                 "-b" | "--background" => a.background = true,
-                "--command" => a.commands.push(value("--command")?.to_string_lossy().into_owned()),
+                "--command" => {
+                    let command = value("--command")?.to_string_lossy().into_owned();
+                    if let Some((_, args)) = command.trim().split_once(char::is_whitespace) {
+                        json::parse(args).map_err(|e| format!("{args}: {e}"))?;
+                    }
+                    a.commands.push(command);
+                }
                 "--project" => {
                     a.open.push((project_of(&absolute(Path::new(&value("--project")?))), None));
                 }
@@ -148,13 +153,17 @@ impl Args {
 impl Request {
     /// Does what was asked for. `closed` is called when all files that were
     /// opened are closed again.
-    pub fn run(&self, app: &mut App, closed: Option<Box<dyn FnOnce()>>) {
+    /// `first` if this is what the program was started for.
+    pub fn run(&self, app: &mut App, first: bool, closed: Option<Box<dyn FnOnce()>>) {
         let v = &self.0;
         let get = |k: &str| v.bool(k).unwrap_or(false);
         let open = v.get("open").map_or(&[][..], Value::items);
         let front = app.active_window.filter(|w| app.window(*w).is_some());
+        // The first window of a new process is a new one as well.
+        let is_unused =
+            |w| app.window(w).is_some_and(|w| w.tabs().next().is_none() && w.side_bar.folders.is_empty());
         let mut window = match front {
-            Some(w) if !get("new_window") => w,
+            Some(w) if !get("new_window") || first && is_unused(w) => w,
             _ => app.new_window(),
         };
         let mut views: Vec<ViewId> = vec![];
@@ -179,6 +188,9 @@ impl Request {
         if !get("background") && !(open.is_empty() && front.is_none()) {
             app.activation = v.str("token").map(str::to_owned);
             app.effects.push(Effect::BringToFront(window));
+        }
+        if first {
+            app.tell_mistakes();
         }
         if let Some(closed) = closed {
             app.when_closed(views, closed);

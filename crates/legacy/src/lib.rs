@@ -252,8 +252,8 @@ impl Host {
         let own = self.python.borrow().clone();
         let Some(python) = own.or_else(|| python(app)) else {
             app.log(format!(
-                "{} need Python, which is optional. Run “Legacy Plugins: Install Support” from the command \
-                 palette to use them.",
+                "Python, which is optional, is not there for {}. Run “Legacy Plugins: Install Support” from the \
+                 command palette to use it.",
                 names.join(", ")
             ));
             app.plugins.status = Some(format!("{count} off"));

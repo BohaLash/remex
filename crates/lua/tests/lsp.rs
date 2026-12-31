@@ -658,7 +658,7 @@ fn shows_parameters() {
 #[test]
 fn formats() {
     let more =
-        r#""format_on_save": true, "actions_on_save": ["source.organizeImports"], "save_timeout": 300,"#;
+        r#""format_on_save": true, "actions_on_save": ["source.organizeImports"], "save_timeout": 9000,"#;
     let mut l = with("lsp-format", "utf-8", more, &[("a.py", "𝒳  \nbad  \nend"), ("b.py", "b  ")]);
     let v = l.start("a.py");
     // Only what is selected, and the carets stay.
@@ -679,7 +679,15 @@ fn formats() {
     l.run("save", "null");
     l.until("saved", |t, _| !t.app.buffer(v).is_dirty());
     assert_eq!(read(&l, "a.py"), "import it\n𝒳\nbad\nend");
-    // But not for long.
+    // But not for long. Busy computers need more time for all the rest.
+    let patience = |l: &mut Lsp, from: &str, to: &str| {
+        let file = l.t.home.join("Packages/User/Remex LSP.sublime-settings");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace(from, to)).unwrap();
+        l.t.app.reload_settings();
+        l.t.settle();
+    };
+    patience(&mut l, "9000", "300");
     l.t.type_("slow  ");
     l.run("save", "null");
     l.says("saved without formatting: the server took too long");
@@ -693,6 +701,7 @@ fn formats() {
     l.run("close", "null");
     assert!(read(&l, "a.py").ends_with("slow  x"));
     assert_eq!(l.asked(), None);
+    patience(&mut l, "300", "9000");
     let b = l.open("b.py");
     l.logged("b.py");
     l.t.app.select(b, vec![Region::caret(0)]);

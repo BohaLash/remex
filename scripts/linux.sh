@@ -1,11 +1,13 @@
 #!/bin/sh
 # Makes the downloads for Linux: target/dist/Remex-linux-<processor>.tar.gz and
 # .deb. They work where glibc is at least as new as here.
+# scripts/linux.sh [processor], such as x86_64 or aarch64. Another one than that
+# of this computer needs a compiler and a Rust target for it.
 set -eu
 cd "$(dirname "$0")/.."
 id=io.github.bohalash.remex
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-processor=$(uname -m)
+processor=${1:-$(uname -m)}
 target=$processor-unknown-linux-gnu
 dist=$PWD/target/dist
 all=$dist/remex-$version
@@ -16,10 +18,14 @@ files=$all/files
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 small() { echo "--config profile.release.package.$1.opt-level=\"s\""; }
 flags="-Clink-arg=-Wl,--no-eh-frame-hdr,-T,$PWD/scripts/linux.ld"
-case $processor in x86_64) flags="$flags -Cllvm-args=-inline-threshold=50 -Clink-arg=-Wl,--icf=all" ;; esac
+case $processor in
+	x86_64) deb=amd64 flags="$flags -Cllvm-args=-inline-threshold=50 -Clink-arg=-Wl,--icf=all" ;;
+	aarch64) deb=arm64 ;;
+	*) deb=$processor ;;
+esac
 # shellcheck disable=SC2046
 RUSTFLAGS="${RUSTFLAGS:-} $flags" cargo build --release -p remex --target "$target" \
-	$(small remex-editor) $(small remex-ui)
+	$(small remex-editor) $(small remex-ui) $(small remex-theme)
 
 rm -rf "$all" "$dist/deb"
 share=$files/share
@@ -44,7 +50,7 @@ if command -v dpkg-deb > /dev/null; then
 	cat > "$dist/deb/DEBIAN/control" <<-END
 		Package: remex
 		Version: $version
-		Architecture: $(dpkg --print-architecture)
+		Architecture: $deb
 		Maintainer: BohaLash <BohaLash@users.noreply.github.com>
 		Installed-Size: $(du -sk "$dist/deb/usr" | cut -f1)
 		Depends: libc6 (>= ${libc#GLIBC_}), libgcc-s1, libfontconfig1, libfreetype6, libxkbcommon0
@@ -66,5 +72,5 @@ check() {
 	echo "$(basename "$1"): $(wc -c < "$1") bytes"
 	[ "$(wc -c < "$1")" -lt "$2" ] || { echo "That is more than $2 bytes." >&2; exit 1; }
 }
-check "$files/bin/remex" 5500000
+check "$files/bin/remex" 5000000
 for file in "$dist"/Remex-linux-*; do check "$file" 3500000; done

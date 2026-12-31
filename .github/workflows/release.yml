@@ -9,8 +9,24 @@ permissions:
   contents: write
 
 jobs:
+  linux:
+    strategy:
+      matrix:
+        # The oldest ones, as programs need a glibc that is as new as the one
+        # they were made with.
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh scripts/linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          path: target/dist/Remex-linux-*
+
   release:
     runs-on: macos-latest
+    needs: linux
     steps:
       - uses: actions/checkout@v7
       - name: The tag, the version and the notes fit together
@@ -20,10 +36,15 @@ jobs:
       - run: cargo test --workspace
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: sh scripts/release.sh
+      - uses: actions/download-artifact@v7
+        with:
+          path: target/linux
+          merge-multiple: true
       - run: >
           gh release create "$GITHUB_REF_NAME" --verify-tag
           --title "Remex ${GITHUB_REF_NAME#v}"
           --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
           target/dist/Remex-apple.zip target/dist/Remex-intel.zip target/dist/Remex-universal.zip
+          target/linux/Remex-linux-*
         env:
           GH_TOKEN: ${{ github.token }}

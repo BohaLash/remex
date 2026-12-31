@@ -25,6 +25,10 @@ remex-theme = { path = "crates/theme" }
 remex-text = { path = "crates/text" }
 remex-ui = { path = "crates/ui" }
 
+# Without the tables for old character sets, see `crates/ctext`.
+[patch.crates-io]
+xim-ctext = { path = "crates/ctext" }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

@@ -32,6 +32,7 @@ fn main() {
         })
         .collect();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    std::fs::write(out.join("syntaxes.json"), index_to_json(&infos)).unwrap();
+    let index = [("syntaxes.json".to_owned(), index_to_json(&infos).into_bytes())];
+    std::fs::write(out.join("syntaxes.pack"), remex_config::zip::pack(&index)).unwrap();
     remex_config::zip::save_pack(&files, "packages.pack");
 }

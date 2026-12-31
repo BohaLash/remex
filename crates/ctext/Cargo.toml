@@ -1,0 +1,14 @@
+# Takes the place of the crate with this name, see `[patch.crates-io]` in the
+# workspace.
+[package]
+name = "xim-ctext"
+version = "0.5.1"
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

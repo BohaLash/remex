@@ -442,10 +442,11 @@ fn settings_apply_in_layers() {
     let b = t.open("Rust", "");
     assert_eq!(t.app.view(a).options.tab_size, 3);
     assert_eq!(t.app.view(b).options.tab_size, 5);
+    let size = t.app.view(a).settings.float("font_size", 0.0);
     t.run("increase_font_size", "");
     let file = std::fs::read_to_string(t.home.join("Packages/User/Preferences.sublime-settings")).unwrap();
-    assert!(file.contains("// Mine") && file.contains("\"font_size\": 13"), "{file}");
-    assert_eq!(t.app.view(a).settings.float("font_size", 0.0), 13.0);
+    assert!(file.contains("// Mine") && file.contains(&format!("\"font_size\": {}", size + 1.0)), "{file}");
+    assert_eq!(t.app.view(a).settings.float("font_size", 0.0), size + 1.0);
 }
 
 #[test]

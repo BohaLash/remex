@@ -86,6 +86,11 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
                 paste(app, v, &text, true);
             }
         }
+        "paste_selection_clipboard" => {
+            if let Some(text) = app.platform.selected_elsewhere() {
+                paste(app, v, &text, false);
+            }
+        }
         "paste_text" => paste(app, v, args.str("text").unwrap_or(""), false),
         "indent" | "unindent" => crate::cmd_lines::shift(app, v, name == "indent"),
         "reindent" => crate::indent::reindent(app, v, flag("force_indent", true), flag("single_line", true)),
@@ -220,11 +225,7 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
         }
         "set_encoding" => {
             if let Some(e) = args.str("encoding").and_then(remex_text::Encoding::from_name) {
-                let b = app.buffer_mut(v);
-                if b.encoding != e && b.huge.is_none() {
-                    b.encoding = e;
-                    b.mark_unsaved();
-                }
+                app.set_encoding(v, e);
             }
         }
         "detect_indentation" => app.detect_indentation(v, true),
@@ -386,7 +387,9 @@ fn append(app: &mut App, v: ViewId, args: &Value) {
     }
     if follows {
         let (view, b) = app.both(v);
+        let x = view.scroll.0;
         view.show(&b.rope, end, false);
+        view.scroll.0 = x;
     }
 }
 

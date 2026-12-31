@@ -9,7 +9,7 @@ pub mod package;
 
 use link::{Found, Link, Refs};
 use package::{Installed, MAX_SIZE, Package, Source, title};
-use remex_config::{Value, json, sha256};
+use remex_config::{CURL, Value, json, sha256};
 use remex_editor::app::FileDialog;
 use remex_editor::plugin::{Event, PluginHost};
 use remex_editor::quick::{self, Item};
@@ -34,10 +34,10 @@ pub type Get = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 /// A package together with where it came from.
 type Origin = (Package, Source);
 
-/// Downloads with the program that every Mac has.
+/// Downloads with the program for that.
 pub fn download(address: &str) -> Result<Vec<u8>, String> {
-    let problem = |e: std::io::Error| format!("curl: {e}");
-    let mut child = Command::new("/usr/bin/curl")
+    let problem = |e: std::io::Error| remex_config::not_started(CURL, &e);
+    let mut child = Command::new(CURL)
         .args(["-gfsSL", "--proto", "=https", "--connect-timeout", "20"])
         // Gives up when nothing comes for a while, not after a fixed time.
         .args(["--speed-limit", "1", "--speed-time", "30", "--", address])

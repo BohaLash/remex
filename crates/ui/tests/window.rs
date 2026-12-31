@@ -5,12 +5,16 @@ mod common;
 
 use common::Test;
 use remex_config::{Value, json};
-use remex_editor::keymap::mods;
+use remex_editor::context::KeyPress;
+use remex_editor::keymap::{Key, mods};
 use remex_editor::view::region_flags as rf;
-use remex_editor::{Region, ViewId};
+use remex_editor::{App, Effect, Region, ViewId};
 use remex_theme::Image;
+use remex_ui::controls::{Control, Controls};
 use remex_ui::scene::kind;
 use remex_ui::{Backend, Button, Cursor, FontId, FontMetrics, FontSpec, Rect, Sprite, Ui, menu};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Every character is ten points wide, like the measure of the views.
@@ -221,6 +225,18 @@ fn drags_in_text() {
     s.drag(to);
     s.release(to);
     s.t.expect("one two\n four\nfive «three»six");
+    // Not if it leaves the text, or after escape.
+    let at = s.find("three");
+    s.press((at.0 + 10.0, at.1), 1, 0);
+    s.drag(s.ui.size);
+    s.release((s.ui.size.0 - 1.0, s.ui.size.1 - 1.0));
+    s.t.expect("one two\n four\nfive «three»six");
+    s.press((at.0 + 10.0, at.1), 1, 0);
+    let to = s.find("one");
+    s.drag(to);
+    assert!(s.ui.cancel_drag(&mut s.t.app) && !s.ui.cancel_drag(&mut s.t.app));
+    s.release(to);
+    s.t.expect("one two\n four\nfive «three»six");
 }
 
 #[test]
@@ -324,6 +340,24 @@ fn tabs() {
     s.ui.mouse_move(&mut s.t.app, at);
     s.click((at.0 + 90.0, at.1), 1, 0);
     assert!(!s.sees("beta.txt"));
+}
+
+#[test]
+fn escape_puts_a_tab_back() {
+    let mut s = Screen::new("ui-tab-escape");
+    for name in ["alpha.txt", "beta.txt"] {
+        let file = s.t.file(name, name);
+        s.t.app.open_file(s.t.w, &file, Default::default());
+    }
+    s.t.settle();
+    let first = |s: &Screen| s.t.app.window(s.t.w).unwrap().tabs().next() == s.t.app.focused_view();
+    let (from, to) = (s.find("beta.txt"), s.find("alpha.txt"));
+    s.press(from, 1, 0);
+    s.drag((to.0 - 30.0, to.1));
+    assert!(first(&s));
+    assert!(s.ui.cancel_drag(&mut s.t.app) && !s.ui.cancel_drag(&mut s.t.app));
+    s.release(to);
+    assert!(!first(&s));
 }
 
 trait EmptyTab {
@@ -710,6 +744,8 @@ fn status_bar_below_a_long_side_bar() {
     assert!(!w.side_bar_visible && w.groups[0].tabs.len() == tabs);
 }
 
+const REVEAL: &str = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Open Containing Folder" };
+
 #[test]
 fn menu_of_a_tab() {
     let mut s = Screen::new("ui-tab-menu");
@@ -719,13 +755,13 @@ fn menu_of_a_tab() {
     };
     // Without a file there is nothing to reveal.
     s.t.open("", "text");
-    assert!(!on(&mut s, "Copy File Path") && !on(&mut s, "Reveal in Finder"));
+    assert!(!on(&mut s, "Copy File Path") && !on(&mut s, REVEAL));
     assert!(!on(&mut s, "Reveal in Side Bar") && on(&mut s, "Close"));
     // The side bar only has files of its folders.
     let file = s.t.file("in/one.txt", "text");
     s.t.app.open_file(s.t.w, &file, Default::default());
     s.t.settle();
-    assert!(on(&mut s, "Copy File Path") && on(&mut s, "Reveal in Finder"));
+    assert!(on(&mut s, "Copy File Path") && on(&mut s, REVEAL));
     assert!(!on(&mut s, "Reveal in Side Bar"));
     s.t.app.add_folder(s.t.w, file.parent().unwrap());
     assert!(on(&mut s, "Reveal in Side Bar"));
@@ -1359,4 +1395,259 @@ fn hidden_lines_and_columns() {
     // A click below the text and one on a cell.
     s.click(w, 1, 0);
     assert_eq!(s.t.app.view(v).selection.first().b, 20);
+}
+
+fn own_buttons(name: &str) -> Screen {
+    let mut s = Screen::new(name);
+    let controls = Controls {
+        left: vec![Control::Menu],
+        right: vec![Control::Minimize, Control::Maximize, Control::Close],
+        maximized: false,
+    };
+    s.ui.set_controls(34.0, controls);
+    s
+}
+
+fn press_key(s: &mut Screen, name: &str) {
+    let text = if name.chars().count() == 1 { name } else { "" };
+    let press = KeyPress { key: Key::new(0, name), text: text.to_owned(), digit: None };
+    assert!(s.ui.key(&mut s.t.app, &press), "nothing wants {name}");
+    s.t.settle();
+    s.draw();
+}
+
+fn main_menu(s: &mut Screen, letter: Option<char>) {
+    s.draw();
+    assert!(s.ui.open_main_menu(&mut s.t.app, letter));
+    s.draw();
+}
+
+#[test]
+fn menus_with_the_mouse() {
+    let mut s = own_buttons("ui-menu-mouse");
+    let v = s.t.open("", "«abc»");
+    s.click((20.0, 17.0), 1, 0);
+    // The letters are wide here, so the menus lie on top of each other.
+    let edit = s.find("Edit");
+    s.click(edit, 1, 0);
+    assert!(s.ui.has_menu() && s.sees("Undo"));
+    s.click_on("Convert Case");
+    s.click_on("Upper Case");
+    assert!(!s.ui.has_menu());
+    assert_eq!(s.t.app.text(v), "ABC");
+    // A click elsewhere closes the menu, and does nothing else.
+    s.click((20.0, 17.0), 1, 0);
+    assert!(s.sees("Selection"));
+    let before = s.t.app.view(v).selection.clone();
+    s.click((980.0, 600.0), 1, 0);
+    assert!(!s.ui.has_menu() && s.t.app.view(v).selection == before);
+    // Menus follow the mouse after a moment.
+    s.click((20.0, 17.0), 1, 0);
+    let file = s.find("File");
+    s.drag(file);
+    assert!(!s.sees("New File"));
+    std::thread::sleep(Duration::from_millis(160));
+    s.draw();
+    assert!(s.sees("New File"));
+}
+
+/// Keys and clicks may come faster than the screen is drawn.
+#[test]
+fn menus_that_are_gone_are_not_clicked() {
+    let mut s = own_buttons("ui-menu-gone");
+    s.t.open("", "«abc»");
+    let escape = KeyPress { key: Key::new(0, "escape"), text: String::new(), digit: None };
+    for keys in 1..4 {
+        s.click((20.0, 17.0), 1, 0);
+        s.click_on("Edit");
+        let last = s.find("Convert Case");
+        s.press(last, 1, 0);
+        for _ in 0..keys {
+            s.ui.key(&mut s.t.app, &escape);
+        }
+        s.ui.mouse_up(&mut s.t.app, last, false);
+        s.ui.close_menu(&mut s.t.app);
+    }
+    assert_eq!(s.t.app.text(s.t.app.focused_view().unwrap()), "abc");
+}
+
+#[test]
+fn context_menus_choose_on_release() {
+    let mut s = own_buttons("ui-menu-release");
+    let v = s.t.open("", "«abc» def");
+    s.draw();
+    let (x, y, _) = s.lines().into_iter().find(|l| l.1 > 34.0 && l.2.starts_with("abc")).unwrap();
+    let at = (x + 5.0, y - 3.0);
+    s.ui.mouse_down(&mut s.t.app, at, Button::Right, 1, 0);
+    let name = s.t.app.effects.iter().find_map(|e| match e {
+        Effect::ContextMenu(_, name) => Some(name.clone()),
+        _ => None,
+    });
+    // The button may be up again before the menu opens.
+    s.ui.mouse_up(&mut s.t.app, at, false);
+    s.ui.open_context_menu(&mut s.t.app, &name.unwrap());
+    assert!(s.ui.by_mouse);
+    s.draw();
+    assert!(s.ui.has_menu(), "a click leaves the menu open");
+    let cut = s.find("Cut");
+    s.ui.mouse_move(&mut s.t.app, cut);
+    std::thread::sleep(Duration::from_millis(400));
+    s.release(cut);
+    assert!(!s.ui.has_menu());
+    assert_eq!(s.t.app.text(v), " def");
+}
+
+#[test]
+fn menus_with_the_keyboard() {
+    let mut s = own_buttons("ui-menu-keys");
+    let v = s.t.open("", "«abc»");
+    assert!(!s.ui.open_main_menu(&mut s.t.app, Some('x')));
+    main_menu(&mut s, Some('e'));
+    assert!(s.sees("Undo"));
+    press_key(&mut s, "escape");
+    assert!(s.ui.has_menu() && !s.sees("Undo"));
+    press_key(&mut s, "right");
+    press_key(&mut s, "end");
+    press_key(&mut s, "up");
+    press_key(&mut s, "home");
+    // Letters go through the items, and choose the only one in a submenu.
+    let found = (1..12).any(|n| {
+        main_menu(&mut s, Some('e'));
+        (0..n).for_each(|_| press_key(&mut s, "c"));
+        press_key(&mut s, "right");
+        s.sees("Upper Case")
+    });
+    assert!(found);
+    press_key(&mut s, "u");
+    assert!(!s.ui.has_menu());
+    assert_eq!(s.t.app.text(v), "ABC");
+    main_menu(&mut s, None);
+    for _ in 0..3 {
+        press_key(&mut s, "escape");
+        if !s.ui.has_menu() {
+            break;
+        }
+    }
+    assert!(!s.ui.takes_keys());
+}
+
+/// Long menus stay inside of the window and scroll.
+#[test]
+fn menus_in_small_windows() {
+    let mut s = own_buttons("ui-menu-small");
+    s.ui.size = (420.0, 200.0);
+    s.t.open("", "abc|");
+    let all = menu::load(&mut s.t.app, "Main");
+    let last = all.iter().rfind(|m| !m.children.is_empty()).unwrap();
+    let below = last.children.iter().find(|m| !m.separator).unwrap().caption.clone();
+    main_menu(&mut s, None);
+    assert!(!s.sees(&below));
+    press_key(&mut s, "end");
+    assert!(s.sees(&last.caption));
+    press_key(&mut s, "enter");
+    assert!(s.sees(&below));
+    let inside = |i: &remex_ui::Instance| i.clip[0] >= 0.0 && i.clip[3] <= 200.0;
+    assert!(s.ui.scene.instances.iter().all(inside));
+    // Macs have this in a menu of the system.
+    if cfg!(not(target_os = "macos")) {
+        assert!(last.caption == "Help" && s.sees("About Remex"));
+        press_key(&mut s, "a");
+        let asks = |e: &Effect| matches!(e, Effect::Ask(t, ..) if t.starts_with("Remex "));
+        assert!(s.t.app.effects.iter().any(asks));
+    }
+}
+
+#[test]
+fn questions() {
+    let mut s = own_buttons("ui-questions");
+    let v = s.t.open("", "abc|");
+    let answers = Rc::new(RefCell::new(vec![]));
+    let ask = |s: &mut Screen| {
+        let buttons = ["Save", "Don't Save", "Cancel"].map(str::to_owned).to_vec();
+        let to = answers.clone();
+        let done = move |_: &mut App, i: usize| to.borrow_mut().push(i);
+        let text = "Save changes to “a file with a long name” before closing? They are lost otherwise.";
+        s.ui.ask(&mut s.t.app, text, buttons, false, Box::new(done));
+    };
+    ask(&mut s);
+    assert!(s.sees("They are lost") && s.ui.takes_keys());
+    // Nothing below gets the mouse.
+    let text = s.find("abc");
+    s.click(text, 2, 0);
+    assert!(answers.borrow().is_empty() && s.t.app.view(v).selection.first().is_empty());
+    s.click_on("Don't Save");
+    ask(&mut s);
+    press_key(&mut s, "escape");
+    ask(&mut s);
+    press_key(&mut s, "enter");
+    ask(&mut s);
+    press_key(&mut s, "d");
+    ask(&mut s);
+    press_key(&mut s, "left");
+    press_key(&mut s, "enter");
+    assert_eq!(*answers.borrow(), [1, 2, 0, 1, 1]);
+    // Two at once are asked one after the other.
+    ask(&mut s);
+    ask(&mut s);
+    press_key(&mut s, "enter");
+    assert!(s.ui.takes_keys());
+    s.ui.cancel_questions(&mut s.t.app);
+    assert_eq!(answers.borrow()[5..], [0, 2]);
+}
+
+/// Somebody who types does not see the question that comes between.
+#[test]
+fn typing_does_not_answer() {
+    let mut s = own_buttons("ui-sudden");
+    s.t.open("", "abc|");
+    let answers = Rc::new(RefCell::new(vec![]));
+    let to = answers.clone();
+    let done = move |_: &mut App, i: usize| to.borrow_mut().push(i);
+    let buttons = ["Reload", "Keep My Changes"].map(str::to_owned).to_vec();
+    s.ui.ask(&mut s.t.app, "Load it again?", buttons, true, Box::new(done));
+    for key in ["r", "enter", "space", "k"] {
+        press_key(&mut s, key);
+    }
+    assert!(s.ui.has_question() && answers.borrow().is_empty());
+    std::thread::sleep(Duration::from_millis(650));
+    press_key(&mut s, "enter");
+    assert_eq!(*answers.borrow(), [1]);
+}
+
+#[test]
+fn titles_of_dialogs() {
+    use remex_ui::float::split_title;
+    assert_eq!(split_title("Quit?"), ("Quit?", ""));
+    assert_eq!(split_title("It is there. Remove it."), ("It is there.", "Remove it."));
+    assert_eq!(
+        split_title("Install “x” 1.0?\n\nFrom y. Not z.\n\nA. B"),
+        ("Install “x” 1.0?", "From y. Not z.\n\nA. B")
+    );
+}
+
+#[test]
+fn buttons_of_the_window() {
+    let mut s = own_buttons("ui-controls");
+    s.t.app.window_mut(s.t.w).unwrap().side_bar_visible = false;
+    for i in 0..12 {
+        let file = s.t.file(&format!("tab-number-{i}.txt"), "text");
+        s.t.app.open_file(s.t.w, &file, Default::default());
+    }
+    s.t.settle();
+    s.draw();
+    // Tabs leave the buttons and some room to move the window alone.
+    let place = s.ui.tab_place(s.t.app.window(s.t.w).unwrap().active_view().unwrap()).unwrap();
+    assert!(place.right() <= 1000.0 - 3.0 * 34.0 - 32.0, "{place:?}");
+    assert!(s.ui.is_title_bar((1000.0 - 3.0 * 34.0 - 16.0, 10.0)) && !s.ui.is_title_bar((985.0, 10.0)));
+    let count = |s: &Screen, f: fn(&Effect) -> bool| s.t.app.effects.iter().filter(|e| f(e)).count();
+    s.click((900.0, 10.0), 1, 0);
+    s.click((950.0, 10.0), 1, 0);
+    assert_eq!(count(&s, |e| matches!(e, Effect::Minimize(_))), 1);
+    assert_eq!(count(&s, |e| matches!(e, Effect::Maximize(_))), 1);
+    // Whoever moves away before letting go changed their mind.
+    s.press((985.0, 10.0), 1, 0);
+    s.release((900.0, 100.0));
+    assert_eq!(s.t.app.windows.len(), 1);
+    s.click((985.0, 10.0), 1, 0);
+    assert!(s.t.app.windows.is_empty());
 }

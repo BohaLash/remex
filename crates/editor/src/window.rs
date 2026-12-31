@@ -100,6 +100,7 @@ pub struct Window {
     pub tabs_visible: bool,
     pub distraction_free: bool,
     pub full_screen: bool,
+    pub maximized: bool,
     /// Name of the open panel: `find`, `console`, `output.exec`…
     pub panel: Option<String>,
     pub panel_height: f32,
@@ -157,6 +158,7 @@ impl Window {
             tabs_visible: true,
             distraction_free: false,
             full_screen: false,
+            maximized: false,
             panel: None,
             panel_height: 200.0,
             widgets: HashMap::new(),
@@ -214,6 +216,7 @@ impl Window {
             g.selected = vec![view];
         }
         self.focus = Focus::Tabs;
+        self.stack_at = 0;
         self.stack.retain(|v| *v != view);
         self.stack.insert(0, view);
     }
@@ -236,7 +239,7 @@ impl Window {
             g.tabs.remove(i);
             if g.active == Some(view) {
                 let at = if next_to_right { i } else { i.saturating_sub(1) };
-                g.active = g.tabs.get(at.min(g.tabs.len().saturating_sub(1))).copied();
+                g.active = g.tabs.get(at.min(g.tabs.len().saturating_sub(1))).copied().or(g.transient);
             }
         }
         if let Some(a) = g.active
@@ -248,6 +251,7 @@ impl Window {
 
     pub fn set_layout(&mut self, layout: Layout) {
         let count = layout.cells.len();
+        let focused = self.active_view().filter(|_| self.active_group >= count);
         while self.groups.len() > count {
             let last = self.groups.pop().expect("more groups than cells");
             let to = &mut self.groups[count - 1];
@@ -258,6 +262,10 @@ impl Window {
         self.groups.resize_with(count, Group::default);
         self.active_group = self.active_group.min(count - 1);
         self.layout = layout;
+        if let Some(v) = focused {
+            self.groups[count - 1].active = Some(v);
+            self.groups[count - 1].selected = vec![v];
+        }
     }
 
     pub fn show_message(&mut self, text: &str) {

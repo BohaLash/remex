@@ -18,6 +18,13 @@ fn what_happened(path: &Path) -> &'static str {
 }
 
 impl App {
+    /// The tab that was found with ctrl+tab becomes the last one used.
+    pub fn control_released(&mut self, window: WindowId) {
+        if self.window(window).is_some_and(|w| w.stack_at > 0) {
+            self.run_in(Some(window), None, "commit_view_stack", &remex_config::Value::Null);
+        }
+    }
+
     /// The window started or stopped to get the keyboard input.
     pub fn window_focused(&mut self, window: WindowId, on: bool) {
         let view = self.window(window).and_then(|w| w.active_view());
@@ -29,6 +36,7 @@ impl App {
             }
             return;
         }
+        self.control_released(window);
         let views: Vec<_> = self.window(window).map_or(vec![], |w| w.tabs().collect());
         for v in views {
             let b = self.buffer(v);
@@ -45,18 +53,18 @@ impl App {
     /// Folders whose changes matter: packages, open folders, and the folders
     /// of open files.
     pub fn watched(&self) -> BTreeSet<PathBuf> {
-        let mut out = BTreeSet::new();
-        out.insert(self.prefs.paths.packages());
-        out.insert(self.prefs.paths.installed());
-        for w in &self.windows {
-            out.extend(w.side_bar.folders.iter().map(|f| f.path.clone()));
-            out.extend(w.project_file.as_ref().and_then(|p| p.parent()).map(Path::to_owned));
-        }
+        let mut out: BTreeSet<_> = [self.prefs.paths.packages(), self.prefs.paths.installed()].into();
+        out.extend(self.windows.iter().flat_map(|w| &w.side_bar.folders).map(|f| f.path.clone()));
+        // Only of these all that is below them is watched on every system.
+        let deep = out.clone();
+        let projects = self.windows.iter().filter_map(|w| w.project_file.as_ref()?.parent());
+        out.extend(projects.map(Path::to_owned));
         let files = self.buffers.values().filter_map(|b| b.file.as_ref()?.parent().map(Path::to_owned));
         let git = self.buffers.values().filter_map(|b| b.git.dir().map(Path::to_owned));
         let files: BTreeSet<PathBuf> = files.chain(git).collect();
         for dir in files {
-            if !out.iter().any(|d| dir.starts_with(d)) {
+            let above = if cfg!(target_os = "macos") { &out } else { &deep };
+            if !above.iter().any(|d| dir.starts_with(d)) {
                 out.insert(dir);
             }
         }

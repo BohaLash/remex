@@ -13,8 +13,6 @@ jobs:
         include:
           - os: macos-latest
             packages: --workspace
-          # There is no user interface for Linux yet, but everything below it
-          # has to keep working there.
           - os: ubuntu-latest
             packages: --workspace --exclude remex-mac
     runs-on: ${{ matrix.os }}
@@ -44,4 +42,31 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           path: target/dist/Remex-intel.zip
+          archive: false
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            processor: x86_64
+          - os: ubuntu-22.04-arm
+            processor: aarch64
+    # The oldest system there is, as programs need a glibc that is as new as the
+    # one they were made with.
+    runs-on: ${{ matrix.os }}
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      # Fails if the program is over 5 MB.
+      - run: sh scripts/linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/dist/Remex-linux-${{ matrix.processor }}.tar.gz
+          archive: false
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/dist/Remex-linux-${{ matrix.processor }}.deb
           archive: false

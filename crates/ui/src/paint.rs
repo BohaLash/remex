@@ -488,6 +488,18 @@ pub fn chevron_down(p: &mut Painter, r: Rect, c: Color) {
     p.line((r.x + 4.0, r.bottom()), (r.right(), r.y), 1.25, c);
 }
 
+pub fn chevron_up(p: &mut Painter, r: Rect, c: Color) {
+    let r = r.center(8.0, 4.0);
+    p.line((r.x, r.bottom()), (r.x + 4.0, r.y), 1.25, c);
+    p.line((r.x + 4.0, r.y), (r.right(), r.bottom()), 1.25, c);
+}
+
+pub fn check(p: &mut Painter, r: Rect, c: Color) {
+    let r = r.center(9.0, 7.0);
+    p.line((r.x, r.y + 3.5), (r.x + 3.0, r.bottom()), 1.5, c);
+    p.line((r.x + 3.0, r.bottom()), (r.right(), r.y), 1.5, c);
+}
+
 pub fn folder(p: &mut Painter, r: Rect, c: Color) {
     let r = r.center(14.0, 11.0);
     p.rounded(Rect::new(r.x, r.y, 6.5, 5.0), c, 1.5);

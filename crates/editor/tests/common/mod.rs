@@ -148,7 +148,7 @@ impl Test {
                 n if one && key.mods & (mods::SUPER | mods::CTRL) == 0 => n.to_owned(),
                 _ => String::new(),
             };
-            let press = KeyPress { key, text };
+            let press = KeyPress { key, text, digit: None };
             if self.app.key_press(self.w, &press) == KeyResult::Unhandled {
                 assert!(!press.text.is_empty(), "nothing is bound to {k}");
                 self.app.type_text(self.w, &press.text);
@@ -166,7 +166,7 @@ impl Test {
                 c => c.to_string(),
             };
             let shown = if matches!(c, '\n' | '\t') { String::new() } else { c.to_string() };
-            let press = KeyPress { key: Key::new(0, &name), text: shown };
+            let press = KeyPress { key: Key::new(0, &name), text: shown, digit: None };
             if self.app.key_press(self.w, &press) == KeyResult::Unhandled {
                 self.app.type_text(self.w, &c.to_string());
             }

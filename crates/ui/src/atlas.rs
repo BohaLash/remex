@@ -1,5 +1,5 @@
 //! Packs bitmaps into textures. Works without a graphics device, so that text
-//! can be prepared while Metal is still starting.
+//! can be prepared while that is still starting.
 
 use std::cell::RefCell;
 

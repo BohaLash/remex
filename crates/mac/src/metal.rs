@@ -1,11 +1,11 @@
 //! Draws scenes with Metal: one pipeline and one draw call.
 
-use crate::atlas::{self, Atlas};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::*;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use remex_ui::atlas::{self, Atlas};
 use remex_ui::{Instance, Scene};
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;

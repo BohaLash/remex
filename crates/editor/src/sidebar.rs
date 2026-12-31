@@ -2,6 +2,8 @@
 
 use remex_config::{Map, Value};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,7 +46,7 @@ impl Folder {
 
     pub fn to_value(&self) -> Value {
         let mut m = Map::new();
-        m.insert("path", self.path.to_string_lossy().as_ref());
+        m.insert("path", path_text(&self.path));
         if let Some(n) = &self.name {
             m.insert("name", n.as_str());
         }
@@ -75,8 +77,37 @@ pub fn expand_home(path: &str) -> PathBuf {
         (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
             PathBuf::from(home).join(rest.trim_start_matches('/'))
         }
-        _ => path.into(),
+        _ => text_path(path),
     }
+}
+
+/// The path as it is kept in JSON. Bytes that are no text become characters that
+/// nobody uses.
+pub fn path_text(path: &Path) -> String {
+    let mut out = String::new();
+    for part in path.as_os_str().as_bytes().utf8_chunks() {
+        out.push_str(part.valid());
+        out.extend(part.invalid().iter().filter_map(|b| char::from_u32(NO_TEXT + u32::from(*b))));
+    }
+    out
+}
+
+const NO_TEXT: u32 = 0x10_FE00;
+
+/// The path that [`path_text`] was made of.
+pub fn text_path(text: &str) -> PathBuf {
+    let byte = |c: char| u8::try_from((c as u32).wrapping_sub(NO_TEXT)).ok();
+    if !text.contains(|c| byte(c).is_some()) {
+        return text.into();
+    }
+    let mut out = vec![];
+    for c in text.chars() {
+        match byte(c) {
+            Some(b) => out.push(b),
+            None => out.extend(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    OsString::from_vec(out).into()
 }
 
 /// Resolves `.` and `..` by name only.

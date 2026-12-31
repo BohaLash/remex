@@ -6,8 +6,7 @@ has to keep Remex small and fast.
 ## Platforms
 
 - [x] macOS
-- [ ] Linux. Everything below the user interface is meant to work there already;
-      windows, fonts and drawing are missing.
+- [x] [Linux](docs/linux.md), with Wayland and X11
 - [ ] Windows
 - [ ] BSD systems, such as FreeBSD and OpenBSD, building on the Linux version
 

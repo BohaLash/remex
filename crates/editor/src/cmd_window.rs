@@ -265,6 +265,12 @@ pub const NAMES: &[&str] = &[
     "view_resource",
 ];
 
+/// Where something new goes: into a folder, or beside a file.
+fn target_folder(app: &App, w: WindowId, args: &Value) -> Option<PathBuf> {
+    let path = target_paths(app, w, args).into_iter().next()?;
+    Some(if path.is_dir() { path } else { path.parent()?.to_owned() })
+}
+
 /// Commands of plugins may rely on a file that is saved when they go on.
 fn save(app: &mut App, v: ViewId) {
     if app.is_from_user() {
@@ -291,11 +297,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             app.view_mut(v).settings.set("default_dir", dir.into());
         }
         "new_file_at" => {
-            let dir = target_paths(app, w, args).into_iter().next();
-            let Some(dir) = dir.map(|d| if d.is_dir() { d } else { d.parent().unwrap_or(&d).to_owned() })
-            else {
-                return true;
-            };
+            let Some(dir) = target_folder(app, w, args) else { return true };
             quick::input(
                 app,
                 w,
@@ -316,7 +318,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             );
         }
         "new_folder" => {
-            let Some(dir) = target_paths(app, w, args).into_iter().next() else { return true };
+            let Some(dir) = target_folder(app, w, args) else { return true };
             quick::input(
                 app,
                 w,
@@ -454,6 +456,9 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         }
         "save" => {
             if let Some(v) = text {
+                if let Some(e) = args.str("encoding").and_then(remex_text::Encoding::from_name) {
+                    app.set_encoding(v, e);
+                }
                 save(app, v);
             }
         }
@@ -477,7 +482,23 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         "force_reopen_as" | "reopen" => {
             let encoding = args.str("encoding").and_then(remex_text::Encoding::from_name);
             if let Some(v) = active {
-                app.load_file(v, encoding);
+                let again = move |app: &mut App| {
+                    if app.views.contains_key(&v) {
+                        app.load_file(v, encoding);
+                    }
+                };
+                if !app.buffer(v).is_dirty() || app.buffer(v).file.is_none() {
+                    again(app);
+                    return true;
+                }
+                let name = app.buffer(v).display_name();
+                let text = format!("Load {name} again and lose your changes?");
+                let done = move |app: &mut App, choice: usize| {
+                    if choice == 0 {
+                        again(app);
+                    }
+                };
+                app.effects.push(Effect::Ask(text, vec!["Reload".into(), "Cancel".into()], Box::new(done)));
             }
         }
         "clone_file" => {
@@ -516,19 +537,19 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             let Some(at) = tab_at(app, w, args) else { return true };
             let x = app.window(w).expect("checked above");
             let group = &x.groups[x.group_of(at).unwrap_or(x.active_group)];
-            let i = group.tabs.iter().position(|v| *v == at).unwrap_or(0);
+            // The preview is the last one.
+            let tabs: Vec<ViewId> = group.tabs.iter().chain(&group.transient).copied().collect();
+            let i = tabs.iter().position(|v| *v == at).unwrap_or(0);
             let clean = |v: &ViewId| !app.buffer(*v).is_dirty();
             let deleted = |v: &ViewId| app.buffer(*v).file.as_ref().is_some_and(|f| !f.exists());
             let list: Vec<ViewId> = match name {
-                "close_others_by_index" => group.tabs.iter().copied().filter(|v| *v != at).collect(),
-                "close_to_right_by_index" => group.tabs[i..].iter().copied().skip(1).collect(),
+                "close_others_by_index" => tabs.iter().copied().filter(|v| *v != at).collect(),
+                "close_to_right_by_index" => tabs[i..].iter().copied().skip(1).collect(),
                 "close_selected" => group.selected.clone(),
-                "close_unselected" => {
-                    group.tabs.iter().copied().filter(|v| !group.selected.contains(v)).collect()
-                }
+                "close_unselected" => tabs.iter().copied().filter(|v| !group.selected.contains(v)).collect(),
                 "close_unmodified" => x.tabs().filter(clean).collect(),
                 "close_unmodified_to_right_by_index" => {
-                    group.tabs[i..].iter().copied().skip(1).filter(clean).collect()
+                    tabs[i..].iter().copied().skip(1).filter(clean).collect()
                 }
                 "close_deleted_files" => x.tabs().filter(deleted).collect(),
                 _ => x.tabs().collect(),
@@ -576,9 +597,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             }
         }
         "commit_view_stack" => {
-            if let Some(x) = app.window_mut(w).filter(|x| x.stack_at > 0) {
-                x.stack_at = 0;
-            }
+            // This sorts them.
             if let Some(v) = active {
                 app.activate(w, v);
             }
@@ -687,6 +706,16 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             toggle(app, w, |x| &mut x.distraction_free);
         }
         "toggle_full_screen" => app.effects.push(Effect::FullScreen(w)),
+        "minimize_window" => app.effects.push(Effect::Minimize(w)),
+        "maximize_window" => app.effects.push(Effect::Maximize(w)),
+        "bring_window_to_front" => {
+            let id = args.get("id").and_then(Value::as_f64).map_or(w, |id| WindowId(id as u64));
+            app.effects.push(Effect::BringToFront(id));
+        }
+        "about" => {
+            let text = format!("Remex {}\n\nA lightweight, fast text editor.", env!("CARGO_PKG_VERSION"));
+            app.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {})));
+        }
         "show_panel" => {
             let Some(panel) = args.str("panel").map(str::to_owned) else { return true };
             let shown = app.window(w).and_then(|x| x.panel.clone()).as_deref() == Some(&panel);
@@ -750,6 +779,10 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             let at = fields.iter().position(|f| x.panel_input == format!("{panel}:{f}")).unwrap_or(0) as i64;
             let to = (at + int("by").unwrap_or(1)).rem_euclid(fields.len() as i64) as usize;
             x.panel_input = format!("{panel}:{}", fields[to]);
+            if let Some(v) = x.widgets.get(&x.panel_input).copied() {
+                let end = app.buffer(v).rope.len();
+                app.select(v, vec![Region::new(0, end)]);
+            }
         }
         "build" => crate::exec::build(app, w, args),
         "exec" => crate::exec::exec(app, w, args),
@@ -1227,6 +1260,12 @@ fn edit_settings(app: &mut App, w: WindowId, args: &Value) {
     }
     if let Some(b) = &base {
         open_resource(app, new, b);
+        // Most keys are only for one system.
+        let own = b.strip_suffix(".sublime-keymap");
+        let own = own.map(|n| format!("{n} ({}).sublime-keymap", crate::keymap::platform_name()));
+        if let Some(own) = own.filter(|o| app.prefs.packages.contains(o)) {
+            open_resource(app, new, &own);
+        }
     }
     if let Some(x) = app.window_mut(new) {
         x.active_group = 1;

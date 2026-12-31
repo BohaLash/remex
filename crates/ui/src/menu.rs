@@ -2,7 +2,7 @@
 
 use remex_config::{Map, Value};
 use remex_editor::keymap::Key;
-use remex_editor::{App, WindowId};
+use remex_editor::{App, WindowId, quick};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuItem {
@@ -14,11 +14,14 @@ pub struct MenuItem {
     pub separator: bool,
     pub checked: bool,
     pub disabled: bool,
+    /// The key for it, if it is a single one.
     pub key: Option<Key>,
+    /// All keys for it, as text.
+    pub keys: String,
 }
 
 impl MenuItem {
-    fn new(caption: impl Into<String>, command: &str, args: &[(&str, Value)]) -> MenuItem {
+    pub(crate) fn new(caption: impl Into<String>, command: &str, args: &[(&str, Value)]) -> MenuItem {
         MenuItem {
             caption: caption.into(),
             command: command.into(),
@@ -37,6 +40,9 @@ pub fn load(app: &mut App, name: &str) -> Vec<MenuItem> {
         }
     }
     let mut out: Vec<MenuItem> = out.into_iter().flat_map(|m| expand(app, m)).collect();
+    if name == "Main" && cfg!(not(target_os = "macos")) {
+        crate::float::own_menus(app, &mut out);
+    }
     name_items(app, &mut out);
     tidy(&mut out);
     disable(app, &mut out);
@@ -68,7 +74,7 @@ fn merge(into: &mut Vec<MenuItem>, items: &[Value]) {
     // Entries go behind the section or item with the same id.
     let mut at = into.len();
     for v in items {
-        let caption = v.str("caption").unwrap_or("").to_owned();
+        let caption = quick::caption(v.str("caption").unwrap_or("")).into_owned();
         let command = v.str("command").unwrap_or("").to_owned();
         let own = v.str("id").map(str::to_owned);
         let id = own.clone().unwrap_or_else(|| caption.to_lowercase());
@@ -154,6 +160,7 @@ fn expand(app: &mut App, mut m: MenuItem) -> Vec<MenuItem> {
     m.children = std::mem::take(&mut m.children).into_iter().flat_map(|c| expand(app, c)).collect();
     if !m.command.is_empty() {
         m.key = app.prefs.keymap.single_key_for(&m.command, &m.args).cloned();
+        m.keys = app.prefs.keymap.keys_for(&m.command, &m.args).unwrap_or_default();
         m.checked = is_checked(app, &m);
     }
     vec![m]

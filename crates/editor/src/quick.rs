@@ -44,6 +44,8 @@ pub enum OverlayMode {
     Goto {
         files: Vec<PathBuf>,
         preview: Option<ViewId>,
+        /// The preview that was not there before.
+        made: Option<ViewId>,
         origin: Option<(ViewId, Selection, (f32, f64))>,
     },
     Commands(Vec<(String, Value)>),
@@ -157,7 +159,13 @@ pub fn close(app: &mut App, w: WindowId, cancelled: bool) {
         return;
     }
     match o.mode {
-        OverlayMode::Goto { origin, .. } => restore(app, w, origin),
+        OverlayMode::Goto { origin, made, .. } => {
+            let is_back = origin.as_ref().is_some_and(|o| app.views.contains_key(&o.0) && Some(o.0) != made);
+            restore(app, w, origin);
+            if let Some(v) = made.filter(|_| is_back) {
+                app.drop_preview(w, v);
+            }
+        }
         OverlayMode::List { cancel, .. } | OverlayMode::Input { cancel, .. } => {
             if let Some(c) = cancel {
                 c(app);
@@ -184,7 +192,7 @@ pub fn show_goto(app: &mut App, w: WindowId, text: &str, show_files: bool) {
         let view = app.view(v);
         (v, view.selection.clone(), view.scroll)
     });
-    let mode = OverlayMode::Goto { files: vec![], preview: None, origin };
+    let mode = OverlayMode::Goto { files: vec![], preview: None, made: None, origin };
     open(app, w, "Goto Anything", vec![], mode, text);
 }
 
@@ -367,7 +375,7 @@ fn buffer_words(app: &App, v: ViewId) -> Vec<String> {
 /// The view a query refers to: the best match for its file part.
 fn goto_target(app: &mut App, w: WindowId, file: &str) -> Option<ViewId> {
     let o = app.window(w)?.overlay.as_ref()?;
-    let OverlayMode::Goto { files, preview, origin } = &o.mode else { return None };
+    let OverlayMode::Goto { files, preview, origin, .. } = &o.mode else { return None };
     if file.is_empty() {
         return origin.as_ref().map(|o| o.0);
     }
@@ -384,10 +392,15 @@ fn show_preview(app: &mut App, w: WindowId, path: &Path) -> Option<ViewId> {
         return None;
     }
     let flags = OpenFlags { transient: true, keep_focus: true, ..OpenFlags::default() };
+    let is_new = app.view_of_file(path).is_none();
     let v = app.open_file(w, path, flags)?;
-    if let Some(OverlayMode::Goto { preview, .. }) = app.window_mut(w)?.overlay.as_mut().map(|o| &mut o.mode)
+    if let Some(OverlayMode::Goto { preview, made, .. }) =
+        app.window_mut(w)?.overlay.as_mut().map(|o| &mut o.mode)
     {
         *preview = Some(v);
+        if is_new {
+            *made = Some(v);
+        }
     }
     Some(v)
 }
@@ -474,23 +487,26 @@ pub fn accept(app: &mut App, w: WindowId, side_by_side: bool) {
     if let OverlayMode::Goto { files, .. } = &o.mode {
         let (file, rest) = split_goto(&text);
         let path = if rest.is_none() { row.and_then(|i| files.get(i)).cloned() } else { None };
+        let origin = match &app.window(w).and_then(|w| w.overlay.as_ref()).expect("still open").mode {
+            OverlayMode::Goto { origin, .. } => origin.clone(),
+            _ => None,
+        };
+        // Previews may have moved the caret there.
+        let leave = |app: &mut App| {
+            if let Some((v, s, _)) = origin.filter(|o| app.views.contains_key(&o.0)) {
+                app.add_jump_at(v, s.first().b);
+            }
+        };
         match rest {
             None => {
-                let origin = match &app.window(w).and_then(|w| w.overlay.as_ref()).expect("still open").mode {
-                    OverlayMode::Goto { origin, .. } => origin.clone(),
-                    _ => None,
-                };
                 let Some(path) = path else { return };
-                if let Some((v, ..)) = &origin
-                    && app.views.contains_key(v)
-                {
-                    app.add_jump(*v);
-                }
+                leave(app);
                 close(app, w, false);
                 app.open_file(w, &path, OpenFlags { side_by_side, ..OpenFlags::default() });
             }
             Some((c, query)) => {
                 let Some(v) = goto_target(app, w, file) else { return close(app, w, true) };
+                leave(app);
                 go_inside(app, v, c, query, row, label.as_deref());
                 let selection = app.view(v).selection.clone();
                 close(app, w, false);
@@ -528,6 +544,14 @@ pub fn accept(app: &mut App, w: WindowId, side_by_side: bool) {
     }
 }
 
+/// Only Macs have a Finder.
+pub fn caption(text: &str) -> std::borrow::Cow<'_, str> {
+    match text.contains("Reveal in Finder") && cfg!(not(target_os = "macos")) {
+        true => text.replace("Reveal in Finder", "Open Containing Folder").into(),
+        false => text.into(),
+    }
+}
+
 /// Reads the captions of all `.sublime-commands` files.
 pub fn show_commands(app: &mut App, w: WindowId, text: &str) {
     let mut found: Vec<(Item, (String, Value))> = Vec::new();
@@ -539,7 +563,7 @@ pub fn show_commands(app: &mut App, w: WindowId, text: &str) {
             if !app.is_enabled(command, &args) {
                 continue;
             }
-            let mut item = Item::new(caption);
+            let mut item = Item::new(self::caption(caption));
             item.annotation = app.prefs.keymap.keys_for(command, &args).unwrap_or_default();
             if let Some(label) = app.command_label(command) {
                 item.annotation = format!("{label}  {}", item.annotation).trim_end().to_owned();

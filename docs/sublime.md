@@ -37,7 +37,7 @@ It changes nothing in Sublime Text and overwrites nothing in Remex.
 
 Plugins in Python are called *legacy* in Remex. They need Python 3.14, which is
 **not part of the app**. **Preferences › Legacy Plugins › Install Support…**
-downloads it (24 MB, 66 MB on the disk) from
+downloads it (24 MB, 66 MB on the disk; for Linux 33 MB and 101 MB) from
 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
 and checks that it is the expected file. *Remove Support* deletes it again.
 
@@ -97,9 +97,11 @@ missing or different:
 - All plugins run in Python 3.14, also those for 3.3 and 3.8. Sublime Text Build
   4215 does the same unless you turn its Python 3.3 on. Much of what later
   versions of Python have removed is added again, as far as packages needed it.
-- Spelling is checked by macOS, not with the dictionaries of Hunspell. `dictionary`
-  is a language, or empty to find it out for each sentence. A setting that names
-  a file, such as `en_US.dic`, counts as that language.
+- Spelling is checked by the system. On the Mac that is not with the dictionaries
+  of Hunspell, and an empty `dictionary` finds the language out for each sentence.
+  On Linux it is with those of Hunspell that are installed, and an empty
+  `dictionary` is the language of the system. A setting that names a file, such as
+  `en_US.dic`, counts as that language.
 - The package Vintage is not part of Remex, and packages that build on it do not
   load. Use NeoVintageous for the keys of Vim: of its own 2,451 tests, 2,421 pass
   in Remex and 2,400 in Sublime Text, and none that passes there fails here.

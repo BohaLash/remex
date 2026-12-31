@@ -11,6 +11,7 @@ use remex_config::{Map, Value};
 use remex_text::source::Stamp;
 use remex_text::{Encoding, FileSource, LineEnding, Rope, encoding, save, search};
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -58,11 +59,24 @@ struct Loaded {
     huge: Option<Arc<FileSource>>,
 }
 
+/// Pipes and devices may have no end, or wait forever.
+fn check_kind(meta: &std::fs::Metadata) -> std::io::Result<()> {
+    match meta.is_file() {
+        true => Ok(()),
+        false if meta.is_dir() => Err(std::io::Error::other("it is a folder")),
+        false => Err(std::io::Error::other("it is a pipe or device")),
+    }
+}
+
+/// Why a file cannot be opened. One that does not exist is a new one.
+fn why_not(path: &Path) -> Option<std::io::Error> {
+    let open = std::fs::metadata(path).and_then(|m| check_kind(&m)).and_then(|()| File::open(path));
+    open.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound)
+}
+
 fn load(path: &Path, fallback: Encoding, force: Option<Encoding>, huge_from: u64) -> std::io::Result<Loaded> {
     let meta = std::fs::metadata(path)?;
-    if meta.is_dir() {
-        return Err(std::io::Error::other("is a folder"));
-    }
+    check_kind(&meta)?;
     let stamp = Some(Stamp::of(&meta));
     if meta.len() >= huge_from && force.is_none() {
         let source = FileSource::open(path)?;
@@ -101,7 +115,9 @@ impl App {
     /// Opens a file or activates the tab it is shown in.
     pub fn open_file(&mut self, window: WindowId, path: &Path, flags: OpenFlags) -> Option<ViewId> {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-        let existing = self.view_of_file(&path);
+        let any = self.view_of_file(&path);
+        let here = |v: &ViewId| self.window_of(*v) == Some(window);
+        let existing = any.and_then(|v| self.views_of(self.view(v).buffer).into_iter().find(here)).or(any);
         let view = match existing {
             Some(v) if flags.background => return Some(v),
             Some(v) if !flags.new_view => {
@@ -121,6 +137,14 @@ impl App {
                 v
             }
             None => {
+                if let Some(e) = why_not(&path) {
+                    let text = format!("Unable to open {}: {e}", path.display());
+                    match flags.transient || flags.background {
+                        true => self.status(Some(window), &text),
+                        false => self.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {}))),
+                    }
+                    return None;
+                }
                 let v = self.new_view(None, None);
                 self.buffer_mut(v).file = Some(path.clone());
                 self.add_tab(window, v, flags);
@@ -136,6 +160,15 @@ impl App {
         }
         self.redraw = true;
         Some(view)
+    }
+
+    /// Closes a preview that nobody wanted to keep.
+    pub(crate) fn drop_preview(&mut self, window: WindowId, view: ViewId) {
+        let Some(w) = self.window_mut(window) else { return };
+        let Some(g) = w.groups.iter_mut().find(|g| g.transient == Some(view)) else { return };
+        g.transient = None;
+        w.stack.retain(|v| *v != view);
+        self.drop_view(view);
     }
 
     /// Shows a tab that exists already; a preview may become a real tab.
@@ -307,6 +340,7 @@ impl App {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // A new file: it is created when saved.
                 self.detect_syntax(view);
+                self.buffer_mut(view).is_new = true;
                 return;
             }
             Err(e) => {
@@ -337,7 +371,8 @@ impl App {
             let (v, b) = self.both(v);
             v.relayout(&b.rope, None);
             // Positions beyond the end move back into the text.
-            v.selection = v.selection.map(|r| Region::new(r.a.min(b.rope.len()), r.b.min(b.rope.len())));
+            let inside = |at: usize| b.rope.floor_char(at.min(b.rope.len()));
+            v.selection = v.selection.map(|r| Region::new(inside(r.a), inside(r.b)));
         }
         if is_huge {
             self.index_huge(view);
@@ -586,7 +621,8 @@ impl App {
             self.save_huge(view, path, then);
             return true;
         }
-        let result = save::save(&b.rope, &path, b.encoding, b.line_ending);
+        let atomic = self.view(view).settings.bool("atomic_save", true);
+        let result = save::save(&b.rope, &path, b.encoding, b.line_ending, atomic);
         let revision = self.buffer_mut(view).close_step();
         let ok = self.saved(view, &path, revision, result);
         then(self, ok);
@@ -781,6 +817,15 @@ impl App {
         self.effects.push(Effect::Dialog(window, FileDialog::Save { directory, name }, Box::new(finish)));
     }
 
+    /// The file gets another encoding when it is saved.
+    pub(crate) fn set_encoding(&mut self, view: ViewId, encoding: Encoding) {
+        let b = self.buffer_mut(view);
+        if b.encoding != encoding && b.huge.is_none() {
+            b.encoding = encoding;
+            b.mark_unsaved();
+        }
+    }
+
     pub fn save_to(&mut self, view: ViewId, path: &Path) {
         self.save_to_then(view, path, Box::new(|_, _| {}));
     }
@@ -791,8 +836,7 @@ impl App {
         }
         let b = self.buffer_mut(view);
         let new = b.file.is_none();
-        b.file = Some(path.to_owned());
-        b.scratch = false;
+        let old = (b.file.replace(path.to_owned()), std::mem::take(&mut b.scratch));
         let file = path.to_owned();
         let next = move |app: &mut App, ok| {
             if ok && app.views.contains_key(&view) {
@@ -800,6 +844,10 @@ impl App {
                     app.detect_syntax(view);
                 }
                 app.remember_file(&file);
+            } else if !ok && app.views.contains_key(&view) {
+                // It still is what it was.
+                let b = app.buffer_mut(view);
+                (b.file, b.scratch) = old;
             }
             then(app, ok);
         };
@@ -825,16 +873,23 @@ impl App {
         if b.saving.is_some() {
             return;
         }
-        let (Some(path), Some(stamp)) = (&b.file, b.stamp) else { return };
+        let Some(path) = &b.file else { return };
+        // Another program may make a new file meanwhile. Others have no stamp
+        // because they are still being loaded.
+        let stamp = b.stamp;
+        if stamp.is_none() && !b.is_new {
+            return;
+        }
         let now = Stamp::read(path);
-        let missing = now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let missing =
+            stamp.is_some() && now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         if missing != b.missing {
             self.buffer_mut(view).missing = missing;
             self.redraw = true;
         }
         let Ok(now) = now else { return };
         let b = self.buffer(view);
-        if now == stamp {
+        if Some(now) == stamp {
             return;
         }
         if b.is_dirty() {
@@ -857,6 +912,21 @@ impl App {
         }
     }
 
+    /// What a window is called outside of it: its tab and its project.
+    pub fn window_title(&self, window: WindowId) -> String {
+        let Some(w) = self.window(window) else { return String::new() };
+        let folder = w.side_bar.folders.first().and_then(|f| f.path.file_name());
+        let project = w.project_file.as_ref().and_then(|p| p.file_stem()).or(folder);
+        let project = project.map(|p| p.to_string_lossy().into_owned());
+        let name = w.active_view().map(|v| self.buffer(v).title());
+        match (name, project) {
+            (Some(n), Some(p)) => format!("{n} — {p}"),
+            (Some(n), None) => n,
+            (None, Some(p)) => p,
+            (None, None) => "Remex".into(),
+        }
+    }
+
     /// Loads the file again, keeping the cursors.
     pub fn revert(&mut self, view: ViewId) {
         let b = self.buffer(view);
@@ -866,6 +936,9 @@ impl App {
             return self.load_file(view, None);
         }
         let Ok(new) = load(&path, encoding, Some(encoding), u64::MAX) else { return };
+        if self.completions.is_visible(view) {
+            self.completions.hide();
+        }
         // Only what differs is replaced, so undo and cursors survive.
         let (old, len) = (self.rope(view), new.rope.len());
         let a = old.bytes(0..old.len());
@@ -904,13 +977,24 @@ impl App {
     // Closing
 
     /// Closes tabs one after another, asking about unsaved changes.
-    pub fn close_views(&mut self, mut views: Vec<ViewId>, then: Box<dyn FnOnce(&mut App)>) {
+    pub fn close_views(&mut self, views: Vec<ViewId>, then: Box<dyn FnOnce(&mut App)>) {
+        self.close_after(views, vec![], then);
+    }
+
+    /// Asks about some views, and closes them with those that need no question
+    /// once everything is answered.
+    fn close_after(
+        &mut self,
+        mut views: Vec<ViewId>,
+        mut ready: Vec<ViewId>,
+        then: Box<dyn FnOnce(&mut App)>,
+    ) {
         while !views.is_empty() {
             let view = views.remove(0);
             if !self.views.contains_key(&view) {
                 continue;
             }
-            let last = self.views_of(self.buffer(view).id).len() == 1;
+            let last = self.views_of(self.buffer(view).id).iter().all(|v| *v == view || ready.contains(v));
             if last {
                 // Someone who saves and closes at once is not to be asked about it.
                 self.release_save(self.buffer(view).id);
@@ -920,14 +1004,14 @@ impl App {
                 s.then.push(Box::new(move |app, ok| {
                     if ok {
                         views.insert(0, view);
-                        app.close_views(views, then);
+                        app.close_after(views, ready, then);
                     }
                 }));
                 return;
             }
             let b = self.buffer(view);
             if !(b.is_dirty() && !b.scratch && last && !(b.file.is_none() && b.rope.is_empty())) {
-                self.close_view(view);
+                ready.push(view);
                 continue;
             }
             let name = b.display_name();
@@ -936,24 +1020,26 @@ impl App {
                 self.activate(w, view);
             }
             let done = move |app: &mut App, choice: usize| match choice {
+                // It was closed in another way while the question was there.
+                _ if !app.views.contains_key(&view) => {}
                 0 if app.buffer(view).file.is_some() => {
                     let next = move |app: &mut App, ok| {
                         if ok {
                             views.insert(0, view);
-                            app.close_views(views, then);
+                            app.close_after(views, ready, then);
                         }
                     };
                     app.save_then(view, Box::new(next));
                 }
                 0 => app.save_as(view, move |app, view| {
                     if !app.buffer(view).is_dirty() {
-                        app.close_view(view);
-                        app.close_views(views, then);
+                        ready.push(view);
+                        app.close_after(views, ready, then);
                     }
                 }),
                 1 => {
-                    app.close_view(view);
-                    app.close_views(views, then);
+                    ready.push(view);
+                    app.close_after(views, ready, then);
                 }
                 _ => {}
             };
@@ -962,6 +1048,7 @@ impl App {
             self.effects.push(Effect::Ask(text, buttons, Box::new(done)));
             return;
         }
+        ready.into_iter().for_each(|v| self.close_view(v));
         then(self);
     }
 
@@ -1012,6 +1099,9 @@ impl App {
     /// Closes a window. Unsaved text is kept in the session if hot exit is on.
     pub fn close_window(&mut self, window: WindowId) {
         let Some(w) = self.window(window) else { return };
+        if self.quits_with_last_window && self.windows.len() == 1 {
+            return self.quit();
+        }
         let views: Vec<ViewId> = w.tabs().collect();
         self.emit(Event::PreCloseWindow(window));
         self.close_views(views, Box::new(move |app| app.discard_window(window)));

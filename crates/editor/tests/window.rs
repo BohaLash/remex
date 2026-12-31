@@ -442,10 +442,11 @@ fn settings_apply_in_layers() {
     let b = t.open("Rust", "");
     assert_eq!(t.app.view(a).options.tab_size, 3);
     assert_eq!(t.app.view(b).options.tab_size, 5);
+    let size = t.app.view(a).settings.float("font_size", 0.0);
     t.run("increase_font_size", "");
     let file = std::fs::read_to_string(t.home.join("Packages/User/Preferences.sublime-settings")).unwrap();
-    assert!(file.contains("// Mine") && file.contains("\"font_size\": 13"), "{file}");
-    assert_eq!(t.app.view(a).settings.float("font_size", 0.0), 13.0);
+    assert!(file.contains("// Mine") && file.contains(&format!("\"font_size\": {}", size + 1.0)), "{file}");
+    assert_eq!(t.app.view(a).settings.float("font_size", 0.0), size + 1.0);
 }
 
 #[test]
@@ -836,4 +837,178 @@ fn opens_huge_files_at_the_right_line() {
         assert_eq!(t.app.buffer(v).rope.byte_to_line(caret) + 1, found);
         t.app.close_view(v);
     }
+}
+
+#[test]
+fn a_file_has_one_text_in_all_windows() {
+    let mut t = Test::new("windows");
+    let file = t.file("a.txt", "one");
+    let first = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    let other = t.app.new_window();
+    let second = t.app.open_file(other, &file, Default::default()).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(t.app.view(first).buffer, t.app.view(second).buffer);
+    // Again in each window: no more tabs.
+    assert_eq!(t.app.open_file(t.w, &file, Default::default()), Some(first));
+    assert_eq!(t.app.open_file(other, &file, Default::default()), Some(second));
+}
+
+#[test]
+fn folders_below_others_are_watched_themselves() {
+    let mut t = Test::new("below");
+    let (a, b) = (t.file("p/a.txt", ""), t.file("p/sub/b.txt", ""));
+    t.app.open_file(t.w, &a, Default::default());
+    t.app.open_file(t.w, &b, Default::default());
+    let all = t.app.watched();
+    assert!(all.contains(a.parent().unwrap()));
+    assert_eq!(all.contains(b.parent().unwrap()), cfg!(not(target_os = "macos")));
+    // The whole folder is watched if it is open.
+    t.app.open_paths(t.w, &[t.home.join("p")], true);
+    assert!(!t.app.watched().contains(b.parent().unwrap()));
+}
+
+#[test]
+fn a_preview_of_goto_goes_with_it() {
+    let mut t = Test::new("preview");
+    let (a, b) = (t.file("p/a0.txt", ""), t.file("p/a1.txt", ""));
+    t.app.open_paths(t.w, &[t.home.join("p"), b], true);
+    t.settle();
+    t.keys("primary+p");
+    t.type_("a0");
+    assert!(t.app.view_of_file(&a).is_some());
+    t.keys("backspace");
+    t.type_("1");
+    t.keys("escape");
+    assert!(t.app.view_of_file(&a).is_none());
+    assert_eq!(t.app.window(t.w).unwrap().tabs().count(), 1);
+}
+
+#[test]
+fn pipes_and_missing_rights_open_no_tab() {
+    let mut t = Test::new("pipe");
+    let pipe = t.home.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|s| s.success()));
+    let before = t.app.window(t.w).unwrap().tabs().count();
+    assert_eq!(t.app.open_file(t.w, &pipe, Default::default()), None);
+    assert_eq!(t.app.window(t.w).unwrap().tabs().count(), before);
+    assert!(matches!(t.app.effects.last(), Some(Effect::Ask(text, ..)) if text.contains("pipe")));
+}
+
+#[test]
+fn a_new_file_that_another_program_makes_is_shown() {
+    let mut t = Test::new("made");
+    let file = t.home.join("new.txt");
+    let v = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    std::fs::write(&file, "text").unwrap();
+    t.app.files_changed(&[file]);
+    t.settle();
+    assert_eq!(t.app.text(v), "text");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sessions_keep_names_that_are_no_text() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut t = Test::new("names");
+    let file = t.home.join(std::ffi::OsStr::from_bytes(b"caf\xE9.txt"));
+    std::fs::write(&file, "text").unwrap();
+    t.app.open_file(t.w, &file, Default::default());
+    let text = json::to_string(&t.app.session());
+    t.app.restore(&json::parse(&text).unwrap());
+    let last = t.app.windows.last().unwrap().active_view().unwrap();
+    assert_eq!(t.app.buffer(last).file.as_ref(), Some(&file));
+    assert_eq!(t.app.text(last), "text");
+}
+
+#[test]
+fn a_file_that_cannot_be_written_elsewhere_stays_what_it_is() {
+    let mut t = Test::new("save-as-fails");
+    let file = t.file("a.txt", "text");
+    let v = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.settle();
+    t.app.save_to(v, &file.join("no-folder.txt"));
+    t.settle();
+    assert_eq!(t.app.buffer(v).file.as_ref(), Some(&file));
+    t.app.save_to(v, &file.with_file_name("b.txt"));
+    t.settle();
+    assert!(t.app.buffer(v).file.as_ref().unwrap().ends_with("b.txt"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn huge_files_are_not_read_whole() {
+    let mut t = Test::new("huge-read");
+    let path = t.file("big.log", &"0123456789 abcdefghij klmnopqrst\n".repeat(1000));
+    // The rest takes no place on the disk.
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(300 << 20).unwrap();
+    // What this thread read so far.
+    let read = || -> usize {
+        let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+        io.lines().next().unwrap().strip_prefix("rchar: ").unwrap().parse().unwrap()
+    };
+    let before = read();
+    t.app.open_file(t.w, &path, OpenFlags::default()).unwrap();
+    let whole = std::fs::metadata(&path).unwrap().len() as usize;
+    let read = read() - before;
+    assert!(read < whole / 4, "{read} of {whole}");
+}
+
+#[test]
+fn another_view_has_all_lines() {
+    let mut t = Test::new("views");
+    let file = t.file("a.rs", "one\ntwo\nthree\nfour\n");
+    let v = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.settle();
+    let rows = t.app.view(v).row_count();
+    assert_eq!(rows, 5);
+    t.run("clone_file", "null");
+    let new = t.app.focused_view().unwrap();
+    assert!(new != v);
+    assert_eq!(t.app.view(new).row_count(), rows);
+}
+
+#[test]
+fn saves_with_another_encoding() {
+    let mut t = Test::new("save-encoding");
+    let file = t.file("a.txt", "h\u{e9}");
+    t.app.open_file(t.w, &file, Default::default()).unwrap();
+    t.settle();
+    t.run("save", r#"{"encoding": "utf-16 le with bom"}"#);
+    t.settle();
+    assert_eq!(std::fs::read(&file).unwrap(), [0xFF, 0xFE, b'h', 0, 0xE9, 0]);
+}
+
+#[test]
+fn tabs_in_the_order_of_their_use() {
+    let mut t = Test::new("stack");
+    let [a, b, c] = ["a", "b", "c"].map(|n| {
+        let file = t.file(&format!("{n}.txt"), n);
+        t.app.open_file(t.w, &file, Default::default()).unwrap()
+    });
+    let mut next = |times: usize| {
+        (0..times).for_each(|_| t.run("next_view_in_stack", "null"));
+        t.app.control_released(t.w);
+        t.app.focused_view().unwrap()
+    };
+    // Again and again it leads back and forth.
+    assert_eq!([next(1), next(1), next(1), next(2), next(1)], [b, c, b, a, b]);
+}
+
+#[test]
+fn a_mistake_in_the_settings_keeps_the_last_ones() {
+    let mut t = Test::new("mistake");
+    let name = "Packages/User/Preferences.sublime-settings";
+    let size = |t: &Test| t.app.prefs.global().int("tab_size", 4);
+    t.file(name, r#"{"tab_size": 3}"#);
+    t.app.reload_packages();
+    assert_eq!(size(&t), 3);
+    t.file(name, r#"{"tab_size": 5, , }"#);
+    t.app.reload_settings();
+    assert_eq!(size(&t), 3);
+    let shown = t.app.window(t.w).unwrap().message.clone().unwrap().0;
+    assert!(shown.starts_with(name) && shown.contains("line 1"), "{shown}");
+    t.file(name, r#"{"tab_size": 5}"#);
+    t.app.reload_settings();
+    assert_eq!(size(&t), 5);
 }

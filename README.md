@@ -13,12 +13,13 @@ Core ideas:
 
 ![Remex with its own source: the side bar, tabs in the title bar and the minimap](assets/screenshot.png)
 
-> Status: early. It is made for macOS 11 and later, and was tested on macOS 26
-> with Apple silicon. Everything below the user interface is meant to be
-> portable, but there are no apps for Linux and Windows yet, see the
-> [roadmap](ROADMAP.md).
+> Status: early. There are apps for macOS 11 and later, tested on macOS 26 with
+> Apple silicon, and for Linux with Wayland or X11. One for Windows is planned,
+> see the [roadmap](ROADMAP.md).
 
 ## Download
+
+### macOS
 
 For [Apple silicon](https://github.com/BohaLash/remex/releases/latest/download/Remex-apple.zip),
 for [Intel](https://github.com/BohaLash/remex/releases/latest/download/Remex-intel.zip),
@@ -28,6 +29,26 @@ Unpack it and move `Remex.app` to the folder Applications.
 The app has no certificate of Apple yet, so macOS refuses to open it the first
 time. To allow it, choose **Open Anyway** in **System Settings › Privacy &
 Security**. Up to macOS 14, a right click on the app and **Open** does the same.
+
+### Linux
+
+![Remex on Linux, with its menu open](assets/linux.png)
+
+| | Debian, Ubuntu, Mint… | Any other |
+|---|---|---|
+| Intel and AMD | [.deb](https://github.com/BohaLash/remex/releases/latest/download/Remex-linux-x86_64.deb) | [.tar.gz](https://github.com/BohaLash/remex/releases/latest/download/Remex-linux-x86_64.tar.gz) |
+| ARM | [.deb](https://github.com/BohaLash/remex/releases/latest/download/Remex-linux-aarch64.deb) | [.tar.gz](https://github.com/BohaLash/remex/releases/latest/download/Remex-linux-aarch64.tar.gz) |
+
+Install the first with `sudo apt install ./Remex-linux-*.deb`. The other works from
+where you unpack it; its `install.sh` adds Remex to the applications of your account,
+and `install.sh --remove` takes it away again.
+
+It needs glibc 2.35, as in Ubuntu 22.04, Debian 12 and Fedora 36, and
+`fontconfig`, `freetype` and `xkbcommon`, which every desktop has. What else it
+finds, it uses: `harfbuzz` for ligatures and scripts such as Devanagari, `cairo` for
+emoji in color, `hunspell` for spelling, `gdk-pixbuf` for pictures, and the
+desktop's portal for file dialogs and dark mode. More is in
+[Remex on Linux](docs/linux.md).
 
 ## Features
 
@@ -56,6 +77,8 @@ Security**. Up to macOS 14, a right click on the app and **Open** does the same.
   see and change is in memory.
 
 ## Numbers
+
+### macOS
 
 | | Remex | Sublime Text | Zed | Lapce | VS Code |
 |---|--:|--:|--:|--:|--:|
@@ -169,25 +192,50 @@ Measured earlier, without Lapce and VS Code:
 `cargo run --release -p remex-mac --example startup -- PROGRAM FILE` measures
 launch time and memory of any editor.
 
+### Linux
+
+| | Window after | Memory | Memory, screen with scale 2 |
+|---|--:|--:|--:|
+| An empty window | | 10 MB | 14 MB |
+| A source file with 800 lines | 22 ms | 16 MB | 28 MB |
+| A Rust file with 57,000 lines | | 24 MB | 37 MB |
+| A log of 200 MB | 30 ms | | |
+| A log of 1 GB | 33 ms | 17 MB | 29 MB |
+
+A letter takes about 2 ms of processor time and a step of the wheel 1.4 ms, with all
+of the drawing.
+
+Measured on December 31, 2026, on a virtual server with a Xeon at 2.1 GHz, 4 cores and
+no graphics chip, in a window of 1100 × 760 points under Sway. These are not to be
+compared with those of the Mac above, as another computer and another way of
+measuring were used. The times are medians of 15 starts, from the launch until the
+first picture is given to the desktop, with files already in the cache of the system.
+The memory is the proportional share (PSS), in which what the desktop uses as well,
+such as the pictures, counts only in part; without such sharing it is 19 to 57 MB.
+
 \* For any single processor architecture: 4.7 MB for Apple silicon and 4.8 MB for
-Intel. A build for several architectures contains the program once for each, so
-it can exceed that: the one for both kinds of Mac takes 8.6 MB, and 4.7 MB as a
-download.
+Intel; 4.96 MB on Linux for x86_64 and 4.6 MB for ARM, as downloads 2.3 to 2.9 MB.
+A build for several architectures contains the program once for each, so it can
+exceed that: the one for both kinds of Mac takes 8.6 MB, and 4.7 MB as a download.
 
 ## Building
 
-With a recent [Rust](https://rustup.rs) (1.100 was used) and the command line
-tools of Xcode:
+With a recent [Rust](https://rustup.rs) (1.100 was used) and a C compiler: the
+command line tools of Xcode on the Mac, or `gcc` on Linux, where no other
+packages for development are needed:
 
 ```sh
 cargo run --release -p remex -- FILE   # try it
+cargo test --workspace                 # on Linux with --exclude remex-mac
+
 scripts/bundle.sh                      # makes target/Remex.app
-scripts/release.sh                     # makes the downloads in target/dist
-cargo test --workspace
+scripts/release.sh                     # makes the downloads for the Mac in target/dist
+scripts/linux.sh                       # makes the downloads for Linux in target/dist
 ```
 
 `remex --help` lists the options of the command line. The settings are in
-`~/Library/Application Support/Remex`; `--home FOLDER` uses another place.
+`~/Library/Application Support/Remex` on the Mac and in `~/.config/remex` on
+Linux; `--home FOLDER` uses another place.
 
 ## The code
 
@@ -201,6 +249,9 @@ cargo test --workspace
 | `editor` | Everything an editor does, without a screen |
 | `ui` | Turns the editor into a list of shapes to draw |
 | `mac` | Windows, menus, keys, fonts and drawing with Metal |
+| `linux` | Windows, keys, fonts and dialogs with Wayland or X11, without a toolkit |
+| `raster` | Draws the shapes with the processor, for Linux |
+| `ctext` | Reads the text of old input methods of X11 |
 | `lua` | Plugins in Lua |
 | `legacy` | Plugins in Python, in a process of their own |
 | `store` | Installs and updates packages |
@@ -211,6 +262,7 @@ cargo test --workspace
 [MIT](LICENSE). The syntaxes in `packages/vendor` come from
 [sublimehq/Packages](https://github.com/sublimehq/Packages) and have
 [their own license](packages/vendor/LICENSE).
-Those of all libraries are in the app, in `Contents/Resources/Licenses.txt`.
+Those of all libraries come with the app: in `Contents/Resources/Licenses.txt`,
+or in `share/doc/remex/copyright` on Linux.
 
 Remex is not connected to Sublime HQ. Sublime Text is their trademark.

@@ -14,6 +14,17 @@ pub use packages::Packages;
 pub use settings::Settings;
 pub use value::{Map, Value};
 
+/// The program that downloads: every Mac has it, and most others.
+pub const CURL: &str = if cfg!(target_os = "macos") { "/usr/bin/curl" } else { "curl" };
+
+/// What to tell when a program does not start.
+pub fn not_started(program: &str, e: &std::io::Error) -> String {
+    match e.kind() == std::io::ErrorKind::NotFound && !program.starts_with('/') {
+        true => format!("{program} is missing. Install it with the package manager of your system."),
+        false => format!("{program}: {e}"),
+    }
+}
+
 /// Replaces `%20` and the like in an address.
 pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -38,6 +49,30 @@ pub fn file_url(path: &std::path::Path) -> String {
         }
     }
     out
+}
+
+/// The file that has this address, if it is one.
+pub fn path_of_url(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.strip_prefix("file:")?;
+    // The name of a computer may be in front of the path.
+    let path = match rest.strip_prefix("//") {
+        Some(r) => &r[r.find('/')?..],
+        None => rest,
+    };
+    let (b, mut out) = (path.as_bytes(), vec![]);
+    let mut i = 0;
+    while i < b.len() {
+        let code = path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match code.filter(|_| b[i] == b'%') {
+            Some(c) => (out.push(c), i += 3).0,
+            None => (out.push(b[i]), i += 1).0,
+        }
+    }
+    #[cfg(unix)]
+    let path = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out).into();
+    #[cfg(not(unix))]
+    let path = String::from_utf8_lossy(&out).into_owned().into();
+    Some(path)
 }
 
 #[cfg(test)]

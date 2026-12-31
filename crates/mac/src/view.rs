@@ -206,6 +206,14 @@ define_class!(
             (!self.ivars().tried.take() && self.shortcut(e)).into()
         }
 
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, e: &NSEvent) {
+            if !e.modifierFlags().contains(NSEventModifierFlags::Control) {
+                let id = self.ivars().window;
+                shell::with(|s| s.app.control_released(id));
+            }
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, e: &NSEvent) {
             NSCursor::setHiddenUntilMouseMoves(true);

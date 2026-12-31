@@ -1,0 +1,35 @@
+[package]
+name = "remex-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+remex-config.workspace = true
+remex-editor.workspace = true
+remex-raster.workspace = true
+remex-theme.workspace = true
+remex-ui.workspace = true
+
+# Libraries of the system, such as FreeType, are opened when the program runs. So
+# it needs nothing of them to be built, and starts where some are missing.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+wayland-client = "0.31"
+wayland-cursor = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+x11rb = { version = "0.14", default-features = false, features = [
+    "cursor",
+    "randr",
+    "resource_manager",
+    "shm",
+    "sync",
+    "xfixes",
+    "xinput",
+    "xkb",
+] }
+xim = { version = "0.6", default-features = false, features = ["std", "x11rb-client"] }
+xim-ctext = "0.5"
+
+[dev-dependencies]
+miniz_oxide.workspace = true

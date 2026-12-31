@@ -173,7 +173,7 @@ messages, which contain your texts.
 ## What is missing
 
 - A file that you move or rename in another way than in the side bar, such as with
-  Finder or the icon in the title bar, does not change what imports it.
+  Finder or the icon in the title bar on the Mac, does not change what imports it.
 - Problems are only known for files that are open, unless the server tells about
   others by itself.
 - Commands to debug a program are not shown, as Remex has no debugger.

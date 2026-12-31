@@ -6,6 +6,7 @@ use crate::keymap::Keymap;
 use crate::mousemap::Mousemap;
 use crate::prefs::{Bundle, Paths, Prefs};
 use crate::project::SESSION;
+use crate::sidebar::text_path;
 use remex_config::{Map, Packages, Value, json};
 use remex_syntax::SyntaxSet;
 use remex_text::Rope;
@@ -24,6 +25,8 @@ pub struct Preloaded {
     pub(crate) keymap: Keymap,
     pub(crate) mousemap: Mousemap,
     pub(crate) files: HashMap<String, Arc<Map>>,
+    pub(crate) errors: Vec<String>,
+    pub(crate) good: HashMap<String, Map>,
     pub session: Option<Value>,
 }
 
@@ -62,7 +65,7 @@ fn active_files(session: &Value) -> Vec<PathBuf> {
     let groups = list(session, "windows").iter().flat_map(|w| list(w, "groups")).collect::<Vec<_>>();
     let active = |g: &Value| {
         let i = g.get("active").and_then(Value::as_i64).unwrap_or(0);
-        list(g, "views").get(i as usize)?.str("file").map(PathBuf::from)
+        list(g, "views").get(i as usize)?.str("file").map(text_path)
     };
     groups.iter().filter_map(active).collect()
 }
@@ -70,8 +73,12 @@ fn active_files(session: &Value) -> Vec<PathBuf> {
 /// Parses the beginning of a file, which compiles the rules that it needs.
 fn warm_up(set: &Arc<SyntaxSet>, meta: &Arc<crate::metadata::Metadata>, path: &Path) {
     let mut start = vec![];
+    // Opening a pipe may take forever.
+    if !path.is_file() {
+        return;
+    }
     let Ok(f) = std::fs::File::open(path) else { return };
-    if f.metadata().is_ok_and(|m| m.is_dir()) || f.take(4096).read_to_end(&mut start).is_err() {
+    if !f.metadata().is_ok_and(|m| m.is_file()) || f.take(4096).read_to_end(&mut start).is_err() {
         return;
     }
     let text = String::from_utf8_lossy(&start).into_owned();

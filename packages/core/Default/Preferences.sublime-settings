@@ -16,6 +16,10 @@
 	"line_padding_top": 1,
 	"line_padding_bottom": 1,
 
+	// On Linux: the title bar of the desktop above the tabs, instead of tabs in the
+	// title bar.
+	"system_title_bar": false,
+
 	// The gutter
 	"gutter": true,
 	"line_numbers": true,

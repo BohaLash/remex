@@ -31,6 +31,11 @@ pub trait Platform {
     fn measure(&self, settings: &Settings) -> Rc<dyn Measure>;
     fn clipboard(&self) -> Option<String>;
     fn set_clipboard(&self, text: &str);
+    /// The text that was selected last, in systems that paste it with the
+    /// middle button of the mouse.
+    fn selected_elsewhere(&self) -> Option<String> {
+        None
+    }
     /// Wakes the main thread to run tasks.
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync>;
     /// Finds misspelled words in the background. Without a language it is found
@@ -71,6 +76,9 @@ pub enum Effect {
     Trash(PathBuf),
     ContextMenu(WindowId, String),
     FullScreen(WindowId),
+    Minimize(WindowId),
+    /// Makes a window as large as the screen, or as it was before.
+    Maximize(WindowId),
     MenuChanged,
     ThemeChanged,
     Quit,
@@ -163,6 +171,11 @@ pub struct App {
     /// Save the session now and then, not only when quitting.
     pub keeps_session: bool,
     pub(crate) session_due: bool,
+    /// Where there is no menu without a window, closing the last one quits.
+    pub quits_with_last_window: bool,
+    /// Allows us to come to the front. Some desktops want this from whoever
+    /// asked us to open something.
+    pub activation: Option<String>,
     /// Whoever waits for files to be closed.
     pub(crate) waiting: Vec<(Vec<ViewId>, Box<dyn FnOnce()>)>,
     /// Keys typed so far of a longer binding.
@@ -223,6 +236,8 @@ impl App {
             written: HashMap::new(),
             keeps_session: false,
             session_due: false,
+            quits_with_last_window: false,
+            activation: None,
             waiting: vec![],
             pending_keys: vec![],
             redraw: true,
@@ -376,6 +391,9 @@ impl App {
         view.element = element.map(str::to_owned);
         self.views.insert(id, view);
         self.syntax_changed(id);
+        // The text may be there already.
+        let (v, b) = self.both(id);
+        v.relayout(&b.rope, None);
         id
     }
 
@@ -398,6 +416,16 @@ impl App {
         layers.push(self.prefs.syntax_settings(b.syntax()));
         layers.push(b.settings.clone());
         layers
+    }
+
+    /// The platform draws other fonts now, though the settings did not change.
+    pub fn fonts_changed(&mut self) {
+        for id in self.views.keys().copied().collect::<Vec<_>>() {
+            let measure = self.platform.measure(&self.views[&id].settings);
+            let (v, b) = self.both(id);
+            v.relayout(&b.rope, Some(measure));
+        }
+        self.redraw = true;
     }
 
     /// Computes the settings of a view anew.
@@ -458,6 +486,18 @@ impl App {
         }
         self.effects.push(Effect::ThemeChanged);
         self.emit(Event::SettingsChanged(None));
+        self.tell_mistakes();
+    }
+
+    /// Tells about settings that could not be read.
+    pub fn tell_mistakes(&mut self) {
+        // They are only read when they are needed.
+        self.prefs.global();
+        let all = self.prefs.errors.take();
+        all.iter().for_each(|e| self.log(e));
+        if let Some(e) = all.first() {
+            self.status(None, e);
+        }
     }
 
     /// A plugin sets or erases a setting of a file. That counts at once, even
@@ -540,6 +580,9 @@ impl App {
         for b in self.buffers.values_mut() {
             b.highlighter.set_metadata(meta.clone());
         }
+        // It also tells which names are symbols.
+        self.index.forget_files();
+        self.windows.iter().map(|w| w.id).collect::<Vec<_>>().into_iter().for_each(|w| self.index_folders(w));
         self.redraw = true;
     }
 
@@ -930,7 +973,8 @@ impl App {
     }
 
     pub fn status(&mut self, window: Option<WindowId>, text: &str) {
-        if let Some(w) = window.or(self.active_window).and_then(|w| self.window_mut(w)) {
+        let front = self.active_window.or(self.windows.first().map(|w| w.id));
+        if let Some(w) = window.or(front).and_then(|w| self.window_mut(w)) {
             w.show_message(text);
         }
         self.redraw = true;

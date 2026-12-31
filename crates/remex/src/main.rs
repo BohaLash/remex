@@ -17,7 +17,9 @@ fn bundle() -> Bundle {
     let packages = Zip::of_app("packages.pack").map(Arc::new);
     #[cfg(not(packs_in_app))]
     let packages = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/packages.pack"))).map(Arc::new);
-    let index = json::parse(include_str!(concat!(env!("OUT_DIR"), "/syntaxes.json"))).unwrap_or_default();
+    let index = Zip::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/syntaxes.pack")));
+    let index = index.and_then(|z| z.read("syntaxes.json")).unwrap_or_default();
+    let index = json::parse(&String::from_utf8_lossy(&index)).unwrap_or_default();
     Bundle { packages, syntaxes: index.items().iter().filter_map(SyntaxInfo::from_value).collect() }
 }
 
@@ -27,13 +29,20 @@ fn bundle() -> Bundle {
 #[cfg(unix)]
 const SAVE_MEMORY: &str = "MallocSpaceEfficient";
 
+/// Set for an editor whose terminal waits for it to start.
+#[cfg(unix)]
+const STARTED: &str = "REMEX_STARTED_BY_TERMINAL";
+
 fn main() -> ExitCode {
     // Not for the programs that the editor starts.
     // Safety: there is only this thread yet.
     #[cfg(unix)]
-    unsafe {
+    let is_waited_for = unsafe {
         std::env::remove_var(SAVE_MEMORY);
-    }
+        std::env::var_os(STARTED).map(|_| std::env::remove_var(STARTED)).is_some()
+    };
+    #[cfg(not(unix))]
+    let is_waited_for = false;
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(a) => a,
         Err(text) => {
@@ -55,25 +64,39 @@ fn main() -> ExitCode {
         if let Some(code) = ipc::hand_over(&paths, &args) {
             return code;
         }
-        // The shell gets its prompt back right away.
-        if !args.foreground && !args.wait && ipc::from_terminal() && ipc::detach() {
-            return ExitCode::SUCCESS;
+        // The shell gets its prompt back right away. Who waits for files does
+        // not wait for the editor to quit.
+        if !args.foreground && (args.wait || ipc::from_terminal()) {
+            if let Some(code) = ipc::detach(&paths, &args) {
+                return code;
+            }
+        } else if let Some(code) = ipc::become_first(&paths, &args) {
+            return code;
         }
     }
-    start(paths, args)
+    start(paths, args, is_waited_for)
 }
 
-#[cfg(target_os = "macos")]
-fn start(paths: Paths, args: Args) -> ExitCode {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn start(paths: Paths, args: Args, is_waited_for: bool) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    use remex_linux as system;
+    #[cfg(target_os = "macos")]
+    use remex_mac as system;
     let (home, request) = (paths.clone(), args.request());
     let open = args.open.iter().map(|o| o.0.clone()).collect();
-    remex_mac::run(remex_mac::Options {
+    system::run(system::Options {
+        #[cfg(target_os = "linux")]
+        local: paths.local(),
         preloaded: remex_editor::preload::start(paths, bundle, open, !args.fresh),
         open: Box::new(move |app| {
             app.keeps_session = !args.fresh;
-            request.run(app, None);
+            request.run(app, true, None);
         }),
         plugins: Box::new(move |app| {
+            if is_waited_for {
+                ipc::let_go();
+            }
             // Also without plugins, to remove one that makes trouble.
             remex_store::install(app);
             if !args.fresh {
@@ -86,8 +109,8 @@ fn start(paths: Paths, args: Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[cfg(not(target_os = "macos"))]
-fn start(_: Paths, _: Args) -> ExitCode {
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn start(_: Paths, _: Args, _: bool) -> ExitCode {
     let _ = bundle;
     eprintln!("remex: there is no user interface for this system yet");
     ExitCode::FAILURE

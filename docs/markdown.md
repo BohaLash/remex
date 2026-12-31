@@ -20,7 +20,7 @@ HTML in the text works as far as Remex can show it. Its styles and scripts are l
 out, and links in a document can never run commands of the editor.
 
 Nothing is loaded from the web, so pictures from there are only links. Those on the
-disk are shown if macOS can read them. A path that begins with `/` may also start
+disk are shown if the system can read them. A path that begins with `/` may also start
 at the folder of the project.
 
 ## Settings

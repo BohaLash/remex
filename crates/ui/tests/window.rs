@@ -1537,17 +1537,24 @@ fn menus_in_small_windows() {
     let mut s = own_buttons("ui-menu-small");
     s.ui.size = (420.0, 200.0);
     s.t.open("", "abc|");
+    let all = menu::load(&mut s.t.app, "Main");
+    let last = all.iter().rfind(|m| !m.children.is_empty()).unwrap();
+    let below = last.children.iter().find(|m| !m.separator).unwrap().caption.clone();
     main_menu(&mut s, None);
-    assert!(!s.sees("About Remex"));
+    assert!(!s.sees(&below));
     press_key(&mut s, "end");
-    assert!(s.sees("Help"));
+    assert!(s.sees(&last.caption));
     press_key(&mut s, "enter");
-    assert!(s.sees("About Remex"));
+    assert!(s.sees(&below));
     let inside = |i: &remex_ui::Instance| i.clip[0] >= 0.0 && i.clip[3] <= 200.0;
     assert!(s.ui.scene.instances.iter().all(inside));
-    press_key(&mut s, "a");
-    let asks = |e: &Effect| matches!(e, Effect::Ask(t, ..) if t.starts_with("Remex "));
-    assert!(s.t.app.effects.iter().any(asks));
+    // Macs have this in a menu of the system.
+    if cfg!(not(target_os = "macos")) {
+        assert!(last.caption == "Help" && s.sees("About Remex"));
+        press_key(&mut s, "a");
+        let asks = |e: &Effect| matches!(e, Effect::Ask(t, ..) if t.starts_with("Remex "));
+        assert!(s.t.app.effects.iter().any(asks));
+    }
 }
 
 #[test]

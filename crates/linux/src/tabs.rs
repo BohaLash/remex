@@ -5,6 +5,7 @@
 
 use crate::display::{Dragged, Point};
 use crate::shell::Shell;
+use remex_editor::window::Group;
 use remex_editor::{ViewId, WindowId};
 use remex_ui::Rect;
 
@@ -16,6 +17,7 @@ pub struct TabDrag {
     inside: Option<WindowId>,
     /// Where it was at first.
     from: WindowId,
+    place: (usize, usize),
 }
 
 impl Shell {
@@ -26,7 +28,10 @@ impl Shell {
         let place = w.ui.tab_place(d.view).unwrap_or(Rect::new(0.0, 0.0, 120.0, 28.0));
         let (icon, size) = (w.ui.picture_of(place), (place.w, place.h));
         w.ui.release_tab();
-        self.tab_drag = Some(TabDrag { view: d.view, grab: d.grab, inside: None, from: id });
+        let groups = self.app.window(id).map_or(&[][..], |w| &w.groups).iter().enumerate();
+        let of = |(g, group): (usize, &Group)| Some((g, group.tabs.iter().position(|t| *t == d.view)?));
+        let place = groups.filter_map(of).next().unwrap_or_default();
+        self.tab_drag = Some(TabDrag { view: d.view, grab: d.grab, inside: None, from: id, place });
         self.app.redraw = true;
         self.display.borrow_mut().start_drag(id, Dragged::Tab, &mut self.raster, &icon, size);
     }
@@ -51,6 +56,7 @@ impl Shell {
             w.ui.release_tab();
             d.inside = None;
             app.redraw = true;
+            self.display.borrow_mut().show_dragged(true);
         }
         if let Some((id, at)) = over
             && let Some(w) = self.windows.iter_mut().find(|w| w.id == id)
@@ -58,7 +64,18 @@ impl Shell {
         {
             w.ui.take_tab(app, d.view, d.grab, at);
             d.inside = Some(id);
+            self.display.borrow_mut().show_dragged(false);
         }
+    }
+
+    /// Puts the tab back to where it was.
+    pub fn cancel_tab(&mut self) {
+        self.display.borrow_mut().cancel_drag();
+        let Some(d) = self.tab_drag.take() else { return };
+        self.windows.iter_mut().filter(|w| w.ui.dragged_tab().is_some()).for_each(|w| w.ui.release_tab());
+        let (group, index) = d.place;
+        self.app.move_tab(d.view, d.from, group, index);
+        self.app.redraw = true;
     }
 
     /// The tab was let go, maybe at a place on the screen.

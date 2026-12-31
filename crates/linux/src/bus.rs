@@ -487,7 +487,8 @@ impl Bus {
         }
         if !open {
             // Nobody will answer anymore.
-            self.dialogs.clear();
+            let dialogs = std::mem::take(&mut self.dialogs);
+            self.news.extend(dialogs.into_values().map(|id| News::Files(id, Some(vec![]))));
             for (_, done) in std::mem::take(&mut self.calls) {
                 done(self, None);
             }

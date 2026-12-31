@@ -32,6 +32,8 @@ Options:
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
+    /// Where the input of the program is now.
+    pub input: Option<PathBuf>,
     pub open: Vec<(PathBuf, Option<(usize, usize)>)>,
     pub commands: Vec<String>,
     pub new_window: bool,
@@ -55,8 +57,15 @@ fn absolute(p: &Path) -> PathBuf {
 
 /// Puts the input of the program into a file, since it may be very large.
 fn save_input() -> Result<PathBuf, String> {
-    let path = std::env::temp_dir().join(format!("remex-input-{}.txt", std::process::id()));
-    let copy = std::fs::File::create(&path).and_then(|mut f| std::io::copy(&mut std::io::stdin(), &mut f));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let name = format!("remex-input-{}-{:x}.txt", std::process::id(), now.map_or(0, |t| t.subsec_nanos()));
+    let path = std::env::temp_dir().join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Others have no business with it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let copy = options.open(&path).and_then(|mut f| std::io::copy(&mut std::io::stdin(), &mut f));
     copy.map(|_| path).map_err(|e| format!("cannot keep the input: {e}"))
 }
 
@@ -77,7 +86,11 @@ impl Args {
                         _ => (whole, None),
                     });
                 }
-                "-" => a.open.push((save_input()?, None)),
+                "-" => {
+                    let input = save_input()?;
+                    a.open.push((input.clone(), None));
+                    a.input = Some(input);
+                }
                 "--" => only_files = true,
                 // The first window of a new process is a new one as well.
                 "-n" | "--new-window" | "--launch-or-new-window" => a.new_window = true,
@@ -121,8 +134,10 @@ impl Args {
         m.insert("wait", self.wait);
         m.insert("background", self.background);
         // Desktops only let those come to the front who can show one of these.
-        let token =
-            ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].into_iter().find_map(|k| std::env::var(k).ok());
+        let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].into_iter().find_map(|k| {
+            // Some leave an empty one behind.
+            std::env::var(k).ok().filter(|t| !t.is_empty())
+        });
         if let Some(t) = token {
             m.insert("token", t);
         }

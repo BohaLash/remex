@@ -566,7 +566,8 @@ impl Ui {
             if tabs {
                 chrome::own_file(self, p, app);
             }
-            controls::draw(self, p, app, !tabs);
+            // The Mac draws the title itself.
+            controls::draw(self, p, app, !tabs && cfg!(not(target_os = "macos")));
         });
         p.mouse = self.mouse.filter(|_| self.drag.is_none());
         overlay::draw(self, &mut p, app);
@@ -1339,7 +1340,7 @@ impl Ui {
 
     /// Lets go of a tab without a change.
     pub fn release_tab(&mut self) {
-        (self.drag, self.mouse) = (None, None);
+        (self.drag, self.mouse, self.held) = (None, None, None);
     }
 
     /// Is a dragged tab so far from all others that it leaves the window?
@@ -1362,9 +1363,27 @@ impl Ui {
             let c = [i.clip[0].max(l), i.clip[1].max(t), i.clip[2].min(r), i.clip[3].min(b)];
             let is_seen = x < c[2] && x + w > c[0] && y < c[3] && y + h > c[1] && c[0] < c[2] && c[1] < c[3];
             let clip = [c[0] - l, c[1] - t, c[2] - l, c[3] - t];
-            is_seen.then_some(Instance { rect: [x - l, y - t, w, h], clip, ..*i })
+            let mut i = Instance { rect: [x - l, y - t, w, h], clip, ..*i };
+            if i.shape[2] == crate::scene::kind::SEGMENT {
+                i.uv = [i.uv[0] - l, i.uv[1] - t, i.uv[2] - l, i.uv[3] - t];
+            }
+            is_seen.then_some(i)
         };
-        let instances = self.scene.instances.iter().filter_map(part).collect();
+        let mut instances: Vec<Instance> = self.scene.instances.iter().filter_map(part).collect();
+        // A line around it, as what is below may have the same color.
+        let (w, h, line) = (r - l, b - t, self.scale.round().max(1.0));
+        let c = if self.title_color.brightness() < 0.5 { 1.0 } else { 0.0 };
+        for rect in
+            [[0.0, 0.0, w, line], [0.0, h - line, w, line], [0.0, 0.0, line, h], [w - line, 0.0, line, h]]
+        {
+            instances.push(Instance {
+                rect,
+                clip: [0.0, 0.0, w, h],
+                uv: [0.0; 4],
+                color: [c, c, c, 0.25],
+                shape: [0.0; 4],
+            });
+        }
         Scene { background: self.title_color, instances }
     }
 

@@ -58,7 +58,7 @@ fn main() -> ExitCode {
             return code;
         }
         // The shell gets its prompt back right away.
-        if !args.foreground && !args.wait && ipc::from_terminal() && ipc::detach() {
+        if !args.foreground && !args.wait && ipc::from_terminal() && ipc::detach(&args) {
             return ExitCode::SUCCESS;
         }
     }

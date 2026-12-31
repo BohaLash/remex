@@ -71,8 +71,33 @@ fn usual(all: &BTreeMap<String, PathBuf>) -> Option<String> {
 struct Dictionary {
     lib: &'static Hunspell,
     handle: *mut c_void,
-    /// Old ones have one byte for each letter.
-    latin: bool,
+    /// Old ones have one byte for each letter, which stands for one of these.
+    letters: Option<Vec<char>>,
+}
+
+/// What each byte stands for in an old encoding, such as KOI8-R.
+fn letters(encoding: &CStr) -> Vec<char> {
+    let mut all: Vec<char> = (0..=255u8).map(char::from).collect();
+    // Hunspell has its own way to write these.
+    let name = encoding.to_string_lossy().replace("ISO8859", "ISO-8859").replace("microsoft-cp", "CP");
+    let Ok(name) = CString::new(name) else { return all };
+    // Safety: the counters say how much there is to read and to write.
+    unsafe {
+        let way = libc::iconv_open(c"UTF-32LE".as_ptr(), name.as_ptr());
+        if way as isize == -1 {
+            return all;
+        }
+        for (byte, letter) in all.iter_mut().enumerate().skip(128) {
+            let (mut from, mut to) = ([byte as u8], [0; 4]);
+            let (mut read, mut write) = (from.as_mut_ptr().cast(), to.as_mut_ptr().cast());
+            let (mut left, mut room) = (1, 4);
+            // Those that stand for nothing get a sign that no text has.
+            let done = libc::iconv(way, &mut read, &mut left, &mut write, &mut room) != usize::MAX;
+            *letter = char::from_u32(u32::from_le_bytes(to)).filter(|_| done && room == 0).unwrap_or('\0');
+        }
+        libc::iconv_close(way);
+    }
+    all
 }
 
 impl Dictionary {
@@ -86,16 +111,17 @@ impl Dictionary {
             if handle.is_null() {
                 return None;
             }
-            let encoding =
-                CStr::from_ptr(lib.Hunspell_get_dic_encoding(handle)).to_string_lossy().to_uppercase();
-            Some(Dictionary { lib, handle, latin: !encoding.contains("UTF") })
+            let encoding = CStr::from_ptr(lib.Hunspell_get_dic_encoding(handle));
+            let is_new = encoding.to_string_lossy().to_uppercase().contains("UTF");
+            Some(Dictionary { lib, handle, letters: (!is_new).then(|| letters(encoding)) })
         }
     }
 
     fn encode(&self, word: &str) -> Option<CString> {
         let word = word.replace('’', "'");
-        if self.latin {
-            let bytes: Option<Vec<u8>> = word.chars().map(|c| u8::try_from(c as u32).ok()).collect();
+        if let Some(all) = &self.letters {
+            let byte = |c| all.iter().position(|l| *l == c).map(|b| b as u8);
+            let bytes: Option<Vec<u8>> = word.chars().map(byte).collect();
             return CString::new(bytes?).ok();
         }
         CString::new(word).ok()
@@ -114,9 +140,9 @@ impl Dictionary {
             let n = self.lib.Hunspell_suggest(self.handle, &mut list, w.as_ptr());
             let read = |i: c_int| {
                 let bytes = CStr::from_ptr(*list.offset(i as isize)).to_bytes();
-                match self.latin {
-                    true => bytes.iter().map(|b| *b as char).collect(),
-                    false => String::from_utf8_lossy(bytes).into_owned(),
+                match &self.letters {
+                    Some(all) => bytes.iter().map(|b| all[*b as usize]).collect(),
+                    None => String::from_utf8_lossy(bytes).into_owned(),
                 }
             };
             let out = (0..n).map(read).collect();
@@ -217,5 +243,13 @@ mod tests {
         check(texts, Some("en_US".into()), Box::new(move |f| send.send(f).unwrap()));
         assert_eq!(found.recv().unwrap(), [vec![10..14], vec![], vec![]]);
         assert!(suggest("tset", Some("en_US".into())).iter().any(|w| w == "test"));
+    }
+
+    #[test]
+    fn old_encodings() {
+        assert_eq!(letters(c"ISO8859-1")[0xe9], 'é');
+        // Not every system has the others.
+        assert!(matches!(letters(c"ISO8859-2")[0xb1], 'ą' | '±'));
+        assert!(matches!(letters(c"KOI8-R")[0xc1], 'а' | 'Á'));
     }
 }

@@ -232,9 +232,12 @@ impl X11 {
         if owner == NONE {
             return None;
         }
-        let time = self.time;
+        let (time, start) = (self.time, std::time::Instant::now());
         if let Some(bytes) = self.fetch(selection, self.a.UTF8_STRING, time) {
             return Some(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        if start.elapsed() >= PATIENCE {
+            return None;
         }
         let bytes = self.fetch(selection, AtomEnum::STRING.into(), time)?;
         Some(bytes.into_iter().map(char::from).collect())
@@ -243,7 +246,13 @@ impl X11 {
     pub(super) fn own_board(&mut self, board: Board, text: &str) {
         let (selection, time) = (atom(&self.a, board), self.time);
         *self.boards.slot(board) = Some((text.to_owned(), time));
-        let _ = self.c.set_selection_owner(self.boards.window, selection, time);
+        let window = self.boards.window;
+        let _ = self.c.set_selection_owner(window, selection, time);
+        // Somebody else may have copied at a later time than our last event.
+        let owner = self.c.get_selection_owner(selection).ok().and_then(|c| c.reply().ok());
+        if owner.is_some_and(|o| o.owner != window) {
+            let _ = self.c.set_selection_owner(window, selection, x11rb::CURRENT_TIME);
+        }
         let _ = self.c.flush();
     }
 

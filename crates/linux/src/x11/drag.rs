@@ -1,7 +1,7 @@
 //! Dragging of files and tabs, within the application and to and from others.
 
 use super::X11;
-use crate::display::{Dragged, Event, Point, parse_uris};
+use crate::display::{Dragged, Event, Point, dropped};
 use remex_editor::WindowId;
 use remex_raster::{Canvas, Frame, Raster};
 use remex_ui::Scene;
@@ -20,16 +20,17 @@ pub struct Incoming {
 
 /// What we drag.
 pub struct Drag {
+    pub from: WindowId,
     what: Dragged,
     /// A small window at the mouse.
-    icon: Window,
+    pub icon: Window,
     pixels: Pixmap,
     /// The window of another application below the mouse.
     over: Option<Window>,
     accepted: bool,
     own: Option<(WindowId, Point)>,
-    /// It was let go, and the other application takes it.
-    dropped: bool,
+    /// It was let go, and the other application takes it. That may never end.
+    pub dropped: bool,
 }
 
 /// From the mouse to the small window, which must not be in the way.
@@ -75,10 +76,8 @@ impl X11 {
             let bytes = i.kind.and_then(|k| self.fetch(a.XdndSelection, k, time));
             let ok = bytes.is_some();
             if let Some(b) = bytes {
-                let text = String::from_utf8_lossy(&b).into_owned();
-                let is_list = i.kind == Some(a.URI_LIST);
-                let files = if is_list { parse_uris(&text) } else { vec![] };
-                self.out.push(Event::Dropped(i.window, i.at, files, (!is_list).then_some(text)));
+                let (files, text) = dropped(&b, i.kind == Some(a.URI_LIST));
+                self.out.push(Event::Dropped(i.window, i.at, files, text));
             }
             let action = if ok { a.XdndActionCopy } else { NONE };
             self.tell(i.from, a.XdndFinished, [e.window, ok as u32, action, 0, 0]);
@@ -115,7 +114,6 @@ impl X11 {
         size: Point,
     ) {
         self.end_drag();
-        let _ = id;
         let scale = self.scale;
         let px = ((size.0 * scale).ceil() as usize, (size.1 * scale).ceil() as usize);
         let ids = (self.c.generate_id(), self.c.generate_id(), self.c.generate_id());
@@ -163,8 +161,16 @@ impl X11 {
         if let Dragged::File(_) = what {
             let _ = self.c.set_selection_owner(self.boards.window, self.a.XdndSelection, self.time);
         }
-        self.drag =
-            Some(Drag { what, icon: window, pixels, over: None, accepted: false, own: None, dropped: false });
+        self.drag = Some(Drag {
+            from: id,
+            what,
+            icon: window,
+            pixels,
+            over: None,
+            accepted: false,
+            own: None,
+            dropped: false,
+        });
         self.drag_to(self.root_at);
     }
 
@@ -249,6 +255,13 @@ impl X11 {
             self.end_drag();
         }
         self.out.push(Event::DragEnded(None, None));
+    }
+
+    /// Tells the window below the mouse that nothing will be dropped there.
+    pub(super) fn leave_target(&self) {
+        if let Some(Drag { over: Some(w), dropped: false, .. }) = self.drag {
+            self.tell(w, self.a.XdndLeave, [self.boards.window, 0, 0, 0, 0]);
+        }
     }
 
     pub(super) fn end_drag(&mut self) {

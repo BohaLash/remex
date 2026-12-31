@@ -189,6 +189,10 @@ impl Ui {
         self.menu.is_some() || !self.questions.is_empty()
     }
 
+    pub fn has_question(&self) -> bool {
+        !self.questions.is_empty()
+    }
+
     fn answer(&mut self, app: &mut App, choice: usize) {
         if !self.questions.is_empty() {
             let q = self.questions.remove(0);

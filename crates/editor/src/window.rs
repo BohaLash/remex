@@ -100,6 +100,7 @@ pub struct Window {
     pub tabs_visible: bool,
     pub distraction_free: bool,
     pub full_screen: bool,
+    pub maximized: bool,
     /// Name of the open panel: `find`, `console`, `output.exec`…
     pub panel: Option<String>,
     pub panel_height: f32,
@@ -157,6 +158,7 @@ impl Window {
             tabs_visible: true,
             distraction_free: false,
             full_screen: false,
+            maximized: false,
             panel: None,
             panel_height: 200.0,
             widgets: HashMap::new(),

@@ -23,6 +23,11 @@ pub struct Placement {
     pub full_screen: bool,
     /// Next to others, or at an edge of the screen.
     pub tiled: bool,
+    /// Which edges can be dragged all the same: left, top, right and bottom.
+    pub loose: [bool; 4],
+    /// The desktop has no use for these buttons.
+    pub no_minimize: bool,
+    pub no_maximize: bool,
     /// The system draws the title bar.
     pub system_bar: bool,
     /// The desktop shows what is transparent, such as shadows.
@@ -37,6 +42,12 @@ impl Placement {
     /// Can the edges be dragged?
     pub fn is_free(&self) -> bool {
         !self.maximized && !self.full_screen && !self.tiled && !self.system_bar
+    }
+
+    /// Which edges can be dragged: left, top, right and bottom.
+    pub fn edges(&self) -> [bool; 4] {
+        let is_tiled = self.tiled && !self.maximized && !self.full_screen && !self.system_bar;
+        if is_tiled { self.loose } else { [self.is_free(); 4] }
     }
 
     /// Room around the contents in points.
@@ -82,6 +93,8 @@ pub struct Wanted {
     pub full_screen: bool,
     /// Has the title bar of the system.
     pub system_bar: bool,
+    /// What the desktop calls the start of the program that led to the window.
+    pub startup: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -223,6 +236,11 @@ pub trait Display {
     /// at the mouse.
     fn start_drag(&mut self, id: WindowId, what: Dragged, raster: &mut Raster, icon: &Scene, size: Point);
 
+    /// Shows or hides what is seen at the mouse.
+    fn show_dragged(&mut self, on: bool);
+    /// Ends it as if it had never begun, without an event.
+    fn cancel_drag(&mut self);
+
     /// Where text is written, for the windows of input methods. Nothing if
     /// there is none to write to.
     fn set_caret(&mut self, id: WindowId, caret: Option<Rect>);
@@ -238,6 +256,17 @@ pub fn parse_uris(list: &str) -> Vec<PathBuf> {
     lines.filter_map(remex_config::path_of_url).collect()
 }
 
+/// What was dropped, which is a list of files or some text. Links are lists too.
+pub fn dropped(bytes: &[u8], is_list: bool) -> (Vec<PathBuf>, Option<String>) {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let files = if is_list { parse_uris(&text) } else { vec![] };
+    if !files.is_empty() {
+        return (files, None);
+    }
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    (files, Some(if is_list { lines().collect::<Vec<_>>().join("\n") } else { text }))
+}
+
 /// How far the wheel moves text with each step, in points.
 pub const WHEEL: f32 = 54.0;
 
@@ -249,6 +278,7 @@ mod tests {
     fn files_in_lists() {
         let list = "# a comment\r\nfile:///tmp/a%20b.txt\r\nfile://host/tmp/%C3%A4\r\nhttp://x/y\r\n";
         assert_eq!(parse_uris(list), [PathBuf::from("/tmp/a b.txt"), PathBuf::from("/tmp/ä")]);
+        assert_eq!(dropped(b"http://x/y\r\n", true), (vec![], Some("http://x/y".into())));
     }
 
     #[test]

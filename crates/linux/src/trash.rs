@@ -110,7 +110,14 @@ pub fn put_away(file: &Path) -> Result<()> {
     if is_safe && put(&shared.join(&user), &file, noted).is_ok() {
         return Ok(());
     }
-    put(&top.join(format!(".Trash-{user}")), &file, noted)
+    let own = top.join(format!(".Trash-{user}"));
+    folder(&own)?;
+    // Somebody else could have made it, to get what is deleted.
+    let about = fs::symlink_metadata(&own)?;
+    if !about.is_dir() || about.uid().to_string() != user {
+        return Err(Error::other("the trash of this disk belongs to somebody else"));
+    }
+    put(&own, &file, noted)
 }
 
 #[cfg(test)]

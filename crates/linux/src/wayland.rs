@@ -1,8 +1,6 @@
 //! Windows and input with Wayland.
 
-use crate::display::{
-    Board, Display, Dragged, Edge, Event, Placement, Point, Shape, WHEEL, Wanted, parse_uris,
-};
+use crate::display::{Board, Display, Dragged, Edge, Event, Placement, Point, Shape, WHEEL, Wanted, dropped};
 use crate::keys::{Keyboard, Pressed};
 use crate::memory::Memory;
 use remex_editor::WindowId;
@@ -48,7 +46,9 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exported_v2::{self, ZxdgExportedV2};
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::ZxdgExporterV2;
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
-use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, ResizeEdge, State, XdgToplevel};
+use wayland_protocols::xdg::shell::client::xdg_toplevel::{
+    self, ResizeEdge, State, WmCapabilities, XdgToplevel,
+};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 /// The type of our own tabs, which no other application knows.
@@ -193,8 +193,11 @@ struct Drag {
     what: Dragged,
     source: wl_data_source::WlDataSource,
     surface: wl_surface::WlSurface,
-    _buffer: Option<Buffer>,
+    viewport: Option<WpViewport>,
+    buffer: Option<Buffer>,
     over: Option<(WindowId, Point)>,
+    /// It was let go above one of our windows.
+    dropped: bool,
 }
 
 struct Inner {
@@ -229,7 +232,7 @@ struct Inner {
     own_copied: Option<(wl_data_source::WlDataSource, String)>,
     own_selected: Option<(ZwpPrimarySelectionSourceV1, String)>,
     /// What another application drags above a window.
-    incoming: Option<(WindowId, wl_data_offer::WlDataOffer, Point, Option<&'static str>)>,
+    incoming: Option<(WindowId, wl_data_offer::WlDataOffer, Point, Option<String>)>,
     drag: Option<Drag>,
     token: Option<String>,
     bounds: (i32, i32),
@@ -250,7 +253,7 @@ impl Wayland {
         let (list, mut queue) = registry_queue_init::<Inner>(&connection).ok()?;
         let q = queue.handle();
         let globals = Globals {
-            compositor: list.bind(&q, 3..=6, ()).ok()?,
+            compositor: list.bind(&q, 4..=6, ()).ok()?,
             shm: list.bind(&q, 1..=1, ()).ok()?,
             base: list.bind(&q, 1..=5, ()).ok()?,
             seat: list.bind(&q, 1..=8, ()).ok(),
@@ -331,9 +334,10 @@ fn bind_outputs(list: &GlobalList, q: &QueueHandle<Inner>) -> HashMap<wl_output:
     all.with_list(|l| l.iter().filter(|g| g.interface == "wl_output").map(bind).collect())
 }
 
-/// Reads all that is written to a pipe, unless it takes too long.
+/// Reads all that is written to a pipe, unless nothing comes for too long.
 fn read_all(fd: OwnedFd) -> Option<Vec<u8>> {
-    let end = Instant::now() + PATIENCE;
+    let last = Instant::now() + PATIENCE * 6;
+    let mut end = Instant::now() + PATIENCE;
     let mut file = std::fs::File::from(fd);
     let (mut out, mut part) = (vec![], [0; 16384]);
     loop {
@@ -343,7 +347,10 @@ fn read_all(fd: OwnedFd) -> Option<Vec<u8>> {
         }
         match file.read(&mut part) {
             Ok(0) => return Some(out),
-            Ok(n) => out.extend_from_slice(&part[..n]),
+            Ok(n) => {
+                out.extend_from_slice(&part[..n]);
+                end = (Instant::now() + PATIENCE).min(last);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return None,
         }
@@ -365,8 +372,8 @@ fn send(fd: OwnedFd, text: String) {
     std::thread::spawn(move || drop(std::fs::File::from(fd).write_all(text.as_bytes())));
 }
 
-fn best_text(types: &[String]) -> Option<&'static str> {
-    TEXTS.into_iter().find(|t| types.iter().any(|o| o == t))
+fn best_text(types: &[String]) -> Option<&str> {
+    TEXTS.into_iter().find_map(|t| types.iter().find(|o| o.eq_ignore_ascii_case(t))).map(String::as_str)
 }
 
 impl Inner {
@@ -547,10 +554,10 @@ impl Inner {
         input.commit();
     }
 
-    fn type_of(&self, offer: &wl_data_offer::WlDataOffer) -> Option<&'static str> {
+    fn type_of(&self, offer: &wl_data_offer::WlDataOffer) -> Option<String> {
         let types = &self.offers.iter().find(|o| o.offer == *offer)?.types;
         let has = |t: &str| types.iter().any(|x| x == t);
-        [TAB, FILES].into_iter().find(|t| has(t)).or_else(|| best_text(types))
+        [TAB, FILES].into_iter().find(|t| has(t)).or_else(|| best_text(types)).map(str::to_owned)
     }
 
     /// Reads what is offered in one of its types.
@@ -577,6 +584,9 @@ impl Inner {
     fn end_drag(&mut self, screen: bool) {
         if let Some(d) = self.drag.take() {
             d.source.destroy();
+            if let Some(v) = &d.viewport {
+                v.destroy();
+            }
             d.surface.destroy();
             if d.what == Dragged::Tab {
                 self.events.push(Event::DragEnded(d.over.filter(|_| !screen), None));
@@ -937,20 +947,43 @@ impl Display for Wayland {
         }
         let surface = i.globals.compositor.create_surface(&i.q, ());
         device.start_drag(Some(&source), &w.surface, Some(&surface), i.mouse.pressed);
-        // Without fractions, as the scale of the window may be one.
-        let scale = w.placement.scale.ceil();
-        let (pw, ph) = ((size.0 * scale) as usize, (size.1 * scale) as usize);
+        let scale = w.placement.scale;
+        let viewport = i.globals.viewporter.as_ref().filter(|_| scale.fract() != 0.0);
+        let viewport = viewport.map(|v| v.get_viewport(&surface, &i.q, ()));
+        let (pw, ph) = ((size.0 * scale).round() as usize, (size.1 * scale).round() as usize);
         let mut buffer = i.new_buffer((pw, ph), id);
         if let Some(b) = &mut buffer {
             raster.plan(icon, (pw, ph), Frame::default(), &b.shown);
             raster.draw(icon, Canvas { pixels: b.memory.pixels(), stride: pw }, &mut b.shown);
-            surface.set_buffer_scale(scale as i32);
-            surface.attach(Some(&b.buffer), 0, 0);
-            surface.offset((8.0) as i32, (8.0) as i32);
+            match &viewport {
+                Some(v) => v.set_destination(size.0.round() as i32, size.1.round() as i32),
+                None => surface.set_buffer_scale(scale as i32),
+            }
+            if surface.version() >= 5 {
+                surface.attach(Some(&b.buffer), 0, 0);
+                surface.offset(8, 8);
+            } else {
+                surface.attach(Some(&b.buffer), 8, 8);
+            }
             surface.damage_buffer(0, 0, pw as i32, ph as i32);
             surface.commit();
         }
-        i.drag = Some(Drag { what, source, surface, _buffer: buffer, over: None });
+        i.drag = Some(Drag { what, source, surface, viewport, buffer, over: None, dropped: false });
+        self.flush();
+    }
+
+    fn show_dragged(&mut self, on: bool) {
+        if let Some(d) = &self.inner.drag {
+            d.surface.attach(d.buffer.as_ref().filter(|_| on).map(|b| &b.buffer), 0, 0);
+            d.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            d.surface.commit();
+            self.flush();
+        }
+    }
+
+    fn cancel_drag(&mut self) {
+        self.inner.end_drag(true);
+        self.inner.events.retain(|e| !matches!(e, Event::DragEnded(..)));
         self.flush();
     }
 
@@ -1128,8 +1161,8 @@ on!(XdgToplevel, WindowId, |i, _, e, id| match e {
         let is = |s: State| states.contains(&(s as u32));
         let p = &mut w.placement;
         (p.maximized, p.full_screen) = (is(State::Maximized), is(State::Fullscreen));
-        p.tiled =
-            [State::TiledLeft, State::TiledRight, State::TiledTop, State::TiledBottom].into_iter().any(is);
+        let tiled = [State::TiledLeft, State::TiledTop, State::TiledRight, State::TiledBottom].map(is);
+        (p.tiled, p.loose) = (tiled.contains(&true), tiled.map(|t| !t));
         let free = !p.maximized && !p.full_screen && !p.tiled;
         if width > 0 && height > 0 {
             p.size = (width as f32, height as f32);
@@ -1146,6 +1179,13 @@ on!(XdgToplevel, WindowId, |i, _, e, id| match e {
         p.size = (p.size.0.round().max(64.0), p.size.1.round().max(64.0));
     }
     xdg_toplevel::Event::ConfigureBounds { width, height } => i.bounds = (width, height),
+    xdg_toplevel::Event::WmCapabilities { capabilities } => {
+        let Some(w) = i.window(*id) else { return };
+        let all = capabilities.as_chunks::<4>().0;
+        let can = |c: WmCapabilities| all.iter().any(|b| u32::from_ne_bytes(*b) == c as u32);
+        w.placement.no_minimize = !can(WmCapabilities::Minimize);
+        w.placement.no_maximize = !can(WmCapabilities::Maximize);
+    }
     xdg_toplevel::Event::Close => i.events.push(Event::Close(*id)),
     _ => {}
 });
@@ -1211,6 +1251,11 @@ on!(wl_seat::WlSeat, (), |i, seat, e, _| {
     }
     if has(wl_seat::Capability::Touch) && i.touch.is_none() {
         i.touch = Some(seat.get_touch(&i.q, ()));
+    } else if !has(wl_seat::Capability::Touch)
+        && let Some(t) = i.touch.take()
+        && t.version() >= 3
+    {
+        t.release();
     }
 });
 
@@ -1447,8 +1492,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Inner {
             E::Enter { serial, surface, x, y, id: Some(offer) } => {
                 let Some((id, at)) = i.window_of(&surface).map(|w| (w.id, w.point((x, y)))) else { return };
                 let kind = i.type_of(&offer);
-                offer.accept(serial, kind.map(str::to_owned));
-                let action = if kind == Some(TAB) { DndAction::Move } else { DndAction::Copy };
+                offer.accept(serial, kind.clone());
+                let action = if kind.as_deref() == Some(TAB) { DndAction::Move } else { DndAction::Copy };
                 offer.set_actions(if kind.is_some() { action } else { DndAction::None }, action);
                 i.incoming = Some((id, offer, at, kind));
                 i.dragged_over();
@@ -1463,20 +1508,26 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Inner {
             E::Leave => {
                 i.incoming = None;
                 i.drop_offers();
-                if let Some(d) = &mut i.drag {
+                if let Some(d) = i.drag.as_mut().filter(|d| !d.dropped) {
                     d.over = None;
                     i.events.push(Event::DraggedOver(None));
                 }
             }
             E::Drop => {
                 let Some((id, offer, at, kind)) = i.incoming.take() else { return };
-                match kind {
+                let own = i.drag.as_mut().map(|d| {
+                    d.dropped = true;
+                    d.what.clone()
+                });
+                match kind.as_deref() {
                     Some(TAB) | None => {}
+                    // Nobody else could write what we would wait for.
+                    Some(_) if let Some(Dragged::File(f)) = own => {
+                        i.events.push(Event::Dropped(id, at, vec![f], None));
+                    }
                     Some(kind) => {
                         let bytes = i.receive(|fd| offer.receive(kind.to_owned(), fd)).unwrap_or_default();
-                        let text = String::from_utf8_lossy(&bytes).into_owned();
-                        let files = if kind == FILES { parse_uris(&text) } else { vec![] };
-                        let text = (kind != FILES).then_some(text);
+                        let (files, text) = dropped(&bytes, kind == FILES);
                         i.events.push(Event::Dropped(id, at, files, text));
                     }
                 }
@@ -1497,7 +1548,10 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Inner {
 impl Inner {
     /// Our own tab is above one of the windows.
     fn dragged_over(&mut self) {
-        let Some((id, _, at, Some(TAB))) = &self.incoming else { return };
+        let Some((id, _, at, Some(kind))) = &self.incoming else { return };
+        if kind != TAB {
+            return;
+        }
         let over = Some((*id, *at));
         if let Some(d) = &mut self.drag {
             d.over = over;

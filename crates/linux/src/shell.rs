@@ -57,6 +57,9 @@ pub(crate) struct Win {
     /// State of the atlas that the scene was made for.
     generation: u64,
     title: String,
+    /// When the place on the screen changed, and what it was before that.
+    changed: Instant,
+    before: Option<[f64; 4]>,
     /// The last press, to count clicks.
     click: (Instant, Point, Button, usize),
     /// The title bar was pressed here, and moves the window once the mouse
@@ -93,6 +96,9 @@ pub(crate) struct Shell {
     pub tab_drag: Option<TabDrag>,
     /// A file was handed to the desktop to be dragged.
     quitting: bool,
+    /// A window that comes to the front once it is there, with leave of the
+    /// desktop.
+    to_front: Option<(WindowId, String)>,
     focus: Option<WindowId>,
     rest: Option<Instant>,
     wake: Arc<OwnedFd>,
@@ -298,6 +304,7 @@ pub fn run(o: Options) {
         dialogs: HashMap::new(),
         tab_drag: None,
         quitting: false,
+        to_front: None,
         focus: None,
         rest: None,
         wake,
@@ -474,6 +481,9 @@ impl Shell {
         self.present(i);
         let w = &mut self.windows[i];
         let title = self.app.window_title(w.id);
+        let title = if title == "Remex" { title } else { title + " - Remex" };
+        // Others may stumble over them.
+        let title: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let mut display = self.display.borrow_mut();
         if w.title != title {
             display.set_title(w.id, &title);
@@ -495,8 +505,8 @@ impl Shell {
         if !w.placement.system_bar && !w.placement.full_screen {
             let side = |list: &str| -> Vec<Control> {
                 let one = |n: &str| match n.trim() {
-                    "minimize" => Some(Control::Minimize),
-                    "maximize" => Some(Control::Maximize),
+                    "minimize" if !w.placement.no_minimize => Some(Control::Minimize),
+                    "maximize" if !w.placement.no_maximize => Some(Control::Maximize),
                     "close" => Some(Control::Close),
                     _ => None,
                 };
@@ -544,6 +554,9 @@ impl Shell {
                 // mouse.
                 w.waiting = false;
                 self.save_frame(id, None);
+                if let Some((_, token)) = self.to_front.take_if(|t| t.0 == id) {
+                    self.display.borrow_mut().activate(id, Some(&token));
+                }
             }
             Event::At(id, at) => self.save_frame(id, Some(at)),
             Event::Frame(id) => self.tick(id),
@@ -554,7 +567,13 @@ impl Shell {
                     w.dirty |= seen;
                 }
             }
-            Event::Close(id) => drop(self.app.run_in(Some(id), None, "close_window", &Value::Null)),
+            // One question about what is not saved is enough.
+            Event::Close(id) if self.window(id).is_some_and(|w| w.ui.has_question()) => {}
+            Event::Close(id) => {
+                // Questions are shown in this window.
+                self.app.active_window = Some(id);
+                self.app.run_in(Some(id), None, "close_window", &Value::Null);
+            }
             Event::Focus(id, on) => self.focused(id, on),
             Event::Moved(id, at, held) => self.moved(id, at, held),
             Event::Left(id) => {
@@ -616,8 +635,27 @@ impl Shell {
     fn save_frame(&mut self, id: WindowId, at: Option<(f64, f64)>) {
         let Some(w) = self.window(id) else { return };
         let p = w.placement;
-        if p.maximized || p.full_screen || !w.placed {
+        if !w.placed {
             return;
+        }
+        let fills = p.maximized || p.full_screen;
+        // Windows get the size of the screen before it is known what for.
+        let is_new = w.changed.elapsed() > Duration::from_millis(500);
+        let before = w.before;
+        if !fills {
+            w.changed = Instant::now();
+        }
+        let Some(of_app) = self.app.window_mut(id) else { return };
+        of_app.maximized = p.maximized;
+        if fills {
+            if !is_new {
+                of_app.frame = before;
+            }
+            return;
+        }
+        let old = of_app.frame;
+        if is_new && let Some(w) = self.window(id) {
+            w.before = old;
         }
         let Some(w) = self.app.window_mut(id) else { return };
         let old = w.frame.map_or((f64::NAN, f64::NAN), |f| (f[0], f[1]));
@@ -629,19 +667,16 @@ impl Shell {
 
     /// The edge of the window at a place, if it can be dragged.
     fn edge_at(p: &Placement, (x, y): Point) -> Option<Edge> {
-        if !p.is_free() {
-            return None;
-        }
-        let (w, h) = p.size;
-        let inside = if p.shadow { 3.0 } else { 5.0 };
-        let (l, r) = (x < inside, x >= w - inside);
-        let (t, b) = (y < inside, y >= h - inside);
+        let ([left, top, right, bottom], (w, h)) = (p.edges(), p.size);
+        let inside = if p.shadow && p.is_free() { 3.0 } else { 5.0 };
+        let (l, r) = (left && x < inside, right && x >= w - inside);
+        let (t, b) = (top && y < inside, bottom && y >= h - inside);
         if !(l || r || t || b) {
             return None;
         }
         const CORNER: f32 = 16.0;
-        let (near_l, near_r) = (x < CORNER, x >= w - CORNER);
-        let (near_t, near_b) = (y < CORNER, y >= h - CORNER);
+        let (near_l, near_r) = (left && x < CORNER, right && x >= w - CORNER);
+        let (near_t, near_b) = (top && y < CORNER, bottom && y >= h - CORNER);
         Some(match () {
             _ if near_t && near_l => Edge::TopLeft,
             _ if near_t && near_r => Edge::TopRight,
@@ -688,6 +723,7 @@ impl Shell {
                 let icon = w.ui.picture_of(Rect::new(from.0 - 14.0, from.1 - 12.0, 28.0, 24.0));
                 let mut display = self.display.borrow_mut();
                 display.start_drag(id, Dragged::File(file), &mut self.raster, &icon, (28.0, 24.0));
+                w.ui.mouse_leave(app);
             }
             return;
         }
@@ -726,19 +762,17 @@ impl Shell {
 
         let file = w.ui.file_at(at).filter(|_| button == Button::Left && !w.ui.takes_keys());
         w.file_press = file.map(|f| (f, at));
-        let (title, plain) = (w.ui.is_title_bar(at), w.ui.is_plain_title_bar(at));
-        let free = !w.ui.takes_keys();
-        if title && free && button == Button::Right && plain {
+        let title = w.ui.is_title_bar(at) && !w.ui.takes_keys();
+        if title && button == Button::Right {
             return self.display.borrow_mut().show_window_menu(id, at);
         }
+        if title && button == Button::Left && clicks == 2 && !w.placement.full_screen {
+            let on = !w.placement.maximized;
+            return self.display.borrow_mut().set_maximized(id, on);
+        }
         w.ui.mouse_down(app, at, button, clicks, held);
-        if title && free && button == Button::Left && held & mods::CTRL == 0 {
-            if clicks == 1 {
-                w.title_press = Some(at);
-            } else if clicks == 2 && plain && !w.placement.full_screen {
-                let on = !w.placement.maximized;
-                self.display.borrow_mut().set_maximized(id, on);
-            }
+        if title && button == Button::Left && clicks == 1 && held & mods::CTRL == 0 {
+            w.title_press = Some(at);
         }
         self.show_cursor(id, at);
     }
@@ -753,6 +787,9 @@ impl Shell {
     }
 
     fn key(&mut self, id: WindowId, p: &KeyPress) {
+        if p.key.name == "escape" && self.tab_drag.is_some() {
+            return self.cancel_tab();
+        }
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
         if w.ui.takes_keys() && w.ui.key(app, p) {
@@ -800,6 +837,9 @@ impl Shell {
     }
 
     fn dropped(&mut self, id: WindowId, at: Point, files: &[PathBuf], text: Option<String>) {
+        if self.focus != Some(id) {
+            self.display.borrow_mut().activate(id, None);
+        }
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
         if !files.is_empty() {
@@ -849,7 +889,9 @@ impl Shell {
         match e {
             Effect::OpenWindow(id) => self.open_window(id),
             Effect::CloseWindow(id) => {
-                self.windows.retain(|w| w.id != id);
+                if let Some(n) = self.windows.iter().position(|w| w.id == id) {
+                    self.windows.remove(n).ui.cancel_questions(&mut self.app);
+                }
                 self.focus.take_if(|f| *f == id);
                 self.display.borrow_mut().close(id);
                 if self.app.windows.is_empty() {
@@ -858,8 +900,10 @@ impl Shell {
             }
             Effect::BringToFront(id) => {
                 let token = self.app.activation.take();
-                if self.windows.iter().any(|w| w.id == id && w.placed) {
-                    self.display.borrow_mut().activate(id, token.as_deref());
+                match self.windows.iter().find(|w| w.id == id).map(|w| w.placed) {
+                    Some(true) => self.display.borrow_mut().activate(id, token.as_deref()),
+                    Some(false) => self.to_front = token.map(|t| (id, t)),
+                    None => {}
                 }
             }
             Effect::Dialog(id, dialog, done) => self.dialog(id, dialog, done),
@@ -869,7 +913,13 @@ impl Shell {
                 let w =
                     self.windows.iter().position(|w| Some(w.id) == id).or(self.windows.len().checked_sub(1));
                 match w {
-                    Some(i) => self.windows[i].ui.ask(app, &text, buttons, done),
+                    Some(i) => {
+                        self.windows[i].ui.ask(app, &text, buttons, done);
+                        let id = self.windows[i].id;
+                        if self.focus != Some(id) {
+                            self.display.borrow_mut().activate(id, None);
+                        }
+                    }
                     None => done(app, buttons.len() - 1),
                 }
                 app.redraw = true;
@@ -929,7 +979,7 @@ impl Shell {
     pub fn open_window(&mut self, id: WindowId) {
         let Some(w) = self.app.window(id) else { return };
         let old = w.frame;
-        let full_screen = w.full_screen;
+        let (full_screen, maximized) = (w.full_screen, w.maximized);
         let next_to = self.windows.last().and_then(|l| {
             let f = self.app.window(l.id)?.frame?;
             Some([f[0] + 24.0, f[1] + 24.0, f[2], f[3]])
@@ -940,9 +990,10 @@ impl Shell {
         let wanted = Wanted {
             at: frame.map(|f| (f[0], f[1])).filter(|f| f.0 > -1e5 && f.1 > -1e5),
             size,
-            maximized: false,
+            maximized,
             full_screen,
             system_bar,
+            startup: self.app.activation.clone(),
         };
         self.windows.push(Win {
             id,
@@ -955,6 +1006,8 @@ impl Shell {
             due: None,
             generation: 0,
             title: String::new(),
+            changed: Instant::now(),
+            before: old,
             click: (Instant::now(), (-99.0, -99.0), Button::Left, 0),
             title_press: None,
             file_press: None,
@@ -1016,6 +1069,7 @@ impl Shell {
         if name.is_empty() && !text.ends_with('/') {
             text.push('/');
         }
+        let is_new = matches!(dialog, FileDialog::Save { .. });
         let done = Rc::new(Cell::new(Some(done)));
         let cancel = done.clone();
         let enter = move |app: &mut App, text: String| {
@@ -1023,9 +1077,15 @@ impl Shell {
                 Some(rest) => home().join(rest),
                 None => PathBuf::from(text),
             };
-            if let Some(done) = done.take() {
-                done(app, vec![path]);
+            let Some(done) = done.take() else { return };
+            if !is_new || !path.exists() {
+                return done(app, vec![path]);
             }
+            let text = format!("{} already exists. Do you want to replace it?", path.display());
+            let answer =
+                move |app: &mut App, choice| done(app, if choice == 0 { vec![path] } else { vec![] });
+            let buttons = ["Replace", "Cancel"].map(str::to_owned).to_vec();
+            app.effects.push(Effect::Ask(text, buttons, Box::new(answer)));
         };
         let cancel = move |app: &mut App| {
             if let Some(done) = cancel.take() {

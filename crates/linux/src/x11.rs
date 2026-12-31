@@ -32,6 +32,7 @@ x11rb::atom_manager! {
         WM_PROTOCOLS, WM_DELETE_WINDOW, WM_CHANGE_STATE, WM_CLIENT_MACHINE,
         _NET_SUPPORTED, _NET_SUPPORTING_WM_CHECK, _NET_ACTIVE_WINDOW,
         _NET_WM_NAME, _NET_WM_PID, _NET_WM_ICON, _NET_WM_PING, _NET_WM_USER_TIME, _NET_STARTUP_ID,
+        _NET_STARTUP_INFO_BEGIN, _NET_STARTUP_INFO,
         _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_DND,
         _NET_WM_STATE, _NET_WM_STATE_MAXIMIZED_VERT, _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN,
@@ -71,7 +72,8 @@ struct Window {
     buffer: Option<Buffer>,
     /// When the next frame may be drawn, if one was asked for.
     due: Option<Instant>,
-    placed: bool,
+    /// What was told about its place last.
+    told: Option<Placement>,
     seen: bool,
     margin: Option<[u32; 4]>,
 }
@@ -117,6 +119,8 @@ pub struct X11 {
     focus: Option<WindowId>,
     wheels: HashMap<u16, Vec<Wheel>>,
     root_at: (i16, i16),
+    /// Where the last button was pressed.
+    pressed_at: (i16, i16),
     held_button: u32,
     cursors: Option<x11rb::cursor::Handle>,
     cursor_ids: HashMap<Shape, Cursor>,
@@ -144,7 +148,7 @@ fn held(state: u16) -> u8 {
 fn scale_of(d: &Database) -> f32 {
     let dpi = d.get_value::<f32>("Xft.dpi", "").ok().flatten();
     let set = std::env::var("GDK_SCALE").ok().and_then(|s| s.parse().ok());
-    let scale = dpi.map(|d| d / 96.0).or(set).unwrap_or(1.0);
+    let scale = dpi.map_or(1.0, |d| d / 96.0).max(set.unwrap_or(1.0));
     // Steps that keep lines sharp.
     ((scale * 8.0).round() / 8.0).clamp(1.0, 4.0)
 }
@@ -229,6 +233,7 @@ impl X11 {
             focus: None,
             wheels: HashMap::new(),
             root_at: (0, 0),
+            pressed_at: (0, 0),
             held_button: 0,
             cursors: None,
             cursor_ids: HashMap::new(),
@@ -322,12 +327,17 @@ impl X11 {
     fn find_wheels(&mut self) {
         let Ok(Ok(all)) = xinput::xi_query_device(&*self.c, 0u16).map(|c| c.reply()) else { return };
         self.wheels.clear();
+        let float = |v: xinput::Fp3232| v.integral as f64 + v.frac as f64 / 4294967296.0;
         for d in all.infos {
+            let now = |number: u16| {
+                let mut all = d.classes.iter().filter_map(|c| c.data.as_valuator());
+                all.find(|v| v.number == number).map(|v| float(v.value))
+            };
             let wheel = |c: &xinput::DeviceClass| {
                 let s = c.data.as_scroll()?;
-                let step = s.increment.integral as f64 + s.increment.frac as f64 / 4294967296.0;
+                let step = float(s.increment);
                 let across = s.scroll_type == xinput::ScrollType::HORIZONTAL;
-                (step != 0.0).then_some(Wheel { number: s.number, across, step, last: None })
+                (step != 0.0).then_some(Wheel { number: s.number, across, step, last: now(s.number) })
             };
             let wheels: Vec<_> = d.classes.iter().filter_map(wheel).collect();
             if !wheels.is_empty() {
@@ -353,11 +363,6 @@ impl X11 {
         by
     }
 
-    /// Wheels turned elsewhere, so where they are is unknown.
-    fn forget_wheels(&mut self) {
-        self.wheels.values_mut().flatten().for_each(|w| w.last = None);
-    }
-
     /// From pixels of a window to a point in its contents.
     fn point(&mut self, x: WindowX, at: (f64, f64)) -> Option<(WindowId, Point)> {
         let w = self.find(x)?;
@@ -368,21 +373,38 @@ impl X11 {
     /// Finds out how a window is on the screen, after its size or state changed.
     fn place(&mut self, n: usize) {
         let (scale, shadow) = (self.scale, self.has_shadows());
+        // Those that only tile windows know neither.
+        let no_buttons = !self.can(self.a._NET_WM_STATE_MAXIMIZED_VERT);
         let w = &mut self.windows[n];
         let p = &mut w.placement;
-        let was = *p;
         (p.scale, p.shadow) = (scale, shadow);
+        (p.no_minimize, p.no_maximize) = (no_buttons, no_buttons);
         let m = p.margin();
         let side = |all: u16, a: f32, b: f32| ((all as f32 / scale) - a - b).max(1.0);
         p.size = (side(w.size.0, m[0], m[2]), side(w.size.1, m[1], m[3]));
         // Told before the next picture, so both change at once.
         let extents = m.map(|v| (v * scale).round() as u32);
         let extents = if shadow { extents } else { [0; 4] };
-        if w.margin.replace(extents) != Some(extents) && shadow {
+        let was = w.margin.replace(extents);
+        if was != Some(extents) {
+            let [l, t, r, b] = p.margin().map(|v| (v * scale).round() as i32);
+            let hints = WmSizeHints {
+                min_size: Some(((320.0 * scale) as i32 + l + r, (200.0 * scale) as i32 + t + b)),
+                win_gravity: Some(Gravity::STATIC),
+                ..WmSizeHints::new()
+            };
+            // The first ones also have the size and the place.
+            if was.is_some() {
+                let _ = hints.set_normal_hints(&*self.c, w.x);
+            }
+        }
+        if was != Some(extents) && (shadow || was.is_some_and(|m| m != [0; 4])) {
             let kind = self.a._GTK_FRAME_EXTENTS;
+            // Left, right, top and bottom.
+            let extents = [extents[0], extents[2], extents[1], extents[3]];
             let _ = self.c.change_property32(PropMode::REPLACE, w.x, kind, AtomEnum::CARDINAL, &extents);
         }
-        if was != *p || !std::mem::replace(&mut w.placed, true) {
+        if w.told.replace(*p) != Some(*p) {
             self.out.push(Event::Placed(w.id, *p));
         }
     }
@@ -404,6 +426,8 @@ impl X11 {
         let p = &mut w.placement;
         (p.maximized, p.full_screen) = (is(across) && is(down), full);
         p.tiled = edges & 0b0101_0101 != 0 || is(across) != is(down);
+        // From the top to the right, bottom and left.
+        p.loose = [128, 2, 8, 32].map(|bit| edges & bit != 0);
         if std::mem::replace(&mut w.seen, seen) != seen {
             self.out.push(Event::Seen(w.id, seen));
         }
@@ -574,7 +598,10 @@ impl X11 {
             _ => return,
         };
         self.held_button = if down { e.detail } else { 0 };
-        if self.drag.is_some() && !down && button == Button::Left {
+        if down {
+            self.pressed_at = self.root_at;
+        }
+        if self.is_dragging() && !down && button == Button::Left {
             return self.drop_dragged();
         }
         self.out.push(match down {
@@ -583,11 +610,15 @@ impl X11 {
         });
     }
 
+    fn is_dragging(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| !d.dropped)
+    }
+
     fn moved(&mut self, e: &xinput::ButtonPressEvent) {
         self.root_at = (whole(e.root_x) as i16, whole(e.root_y) as i16);
         let steps = self.wheel_steps(e);
         let held = held(e.mods.effective as u16);
-        if self.drag.is_some() {
+        if self.is_dragging() {
             return self.drag_to(self.root_at);
         }
         let Some((id, p)) = self.point(e.event, (whole(e.event_x), whole(e.event_y))) else { return };
@@ -614,7 +645,7 @@ impl X11 {
                 let from_manager = e.response_type & 0x80 != 0;
                 let Some(n) = self.windows.iter().position(|w| w.x == e.window) else { return };
                 let (w, scale) = (&mut self.windows[n], self.scale as f64);
-                let m = w.margin.unwrap_or_default();
+                let m = w.placement.margin().map(|v| (v as f64 * scale).round());
                 let mut corner = Some((e.x, e.y));
                 if !from_manager {
                     // Counted from the frame that the window manager drew.
@@ -623,11 +654,21 @@ impl X11 {
                 }
                 w.size = (e.width, e.height);
                 if let Some((x, y)) = corner {
-                    let at = ((x as f64 + m[0] as f64) / scale, (y as f64 + m[1] as f64) / scale);
+                    let at = ((x as f64 + m[0]) / scale, (y as f64 + m[1]) / scale);
                     let id = w.id;
                     self.out.push(Event::At(id, at));
                 }
                 self.place(n);
+            }
+            X::MapNotify(e) => {
+                // Window managers do not tell where it is if it got its wish.
+                let Some(w) = self.windows.iter().find(|w| w.x == e.window) else { return };
+                let corner = self.c.translate_coordinates(w.x, self.root, 0, 0).ok();
+                if let Some(r) = corner.and_then(|c| c.reply().ok()) {
+                    let (m, scale) = (w.placement.margin(), w.placement.scale as f64);
+                    let at = |v: i16, m: f32| v as f64 / scale + m as f64;
+                    self.out.push(Event::At(w.id, (at(r.dst_x, m[0]), at(r.dst_y, m[1]))));
+                }
             }
             X::PropertyNotify(e) if e.window == self.root => {
                 self.time = e.time;
@@ -711,8 +752,9 @@ impl X11 {
                 self.moved(&e);
             }
             X::XinputEnter(e) => {
-                self.forget_wheels();
-                if self.drag.is_none()
+                // Wheels may have turned elsewhere.
+                self.find_wheels();
+                if !self.is_dragging()
                     && let Some((id, p)) = self.point(e.event, (whole(e.event_x), whole(e.event_y)))
                 {
                     self.out.push(Event::Moved(id, p, held(e.mods.effective as u16)));
@@ -797,13 +839,15 @@ impl X11 {
             scale: self.scale,
             maximized: wanted.maximized,
             full_screen: wanted.full_screen,
-            tiled: false,
             system_bar: wanted.system_bar,
             shadow: self.has_shadows(),
+            ..Placement::default()
         };
-        // A window that fills the screen gets its size from the window manager.
-        let (width, height) = placement.frame(true).size(placement.pixels());
-        let margin = placement.margin().map(|m| (m * self.scale).round() as u32);
+        // A window that fills the screen gets its size from the window manager,
+        // and this one afterwards.
+        let free = Placement { maximized: false, full_screen: false, ..placement };
+        let (width, height) = free.frame(true).size(free.pixels());
+        let margin = free.margin().map(|m| (m * self.scale).round() as u32);
         let at = wanted.at.map(|(l, t)| {
             let px = |v: f64, m: u32| (v * self.scale as f64).round() as i32 - m as i32;
             (px(l, margin[0]), px(t, margin[1]))
@@ -883,7 +927,7 @@ impl X11 {
             state.push(a._NET_WM_STATE_FULLSCREEN);
         }
         set32(a._NET_WM_STATE, AtomEnum::ATOM, &state)?;
-        if let Some(startup) = crate::take_startup_id() {
+        if let Some(startup) = &wanted.startup {
             set8(a._NET_STARTUP_ID, a.UTF8_STRING, startup.as_bytes())?;
         } else if self.time != CURRENT_TIME {
             set32(a._NET_WM_USER_TIME, AtomEnum::CARDINAL, &[self.time])?;
@@ -900,12 +944,24 @@ impl X11 {
             sync: None,
             buffer: None,
             due: None,
-            placed: false,
+            told: None,
             seen: true,
             margin: None,
         });
         self.place(self.windows.len() - 1);
         c.map_window(x)?;
+        if let Some(startup) = &wanted.startup {
+            // Ends the busy cursor.
+            let id = startup.replace('\\', "\\\\").replace('"', "\\\"");
+            let text = format!("remove: ID=\"{id}\"\0");
+            for (n, part) in text.as_bytes().chunks(20).enumerate() {
+                let mut data = [0; 20];
+                data[..part.len()].copy_from_slice(part);
+                let kind = if n == 0 { self.a._NET_STARTUP_INFO_BEGIN } else { self.a._NET_STARTUP_INFO };
+                let message = ClientMessageEvent::new(8, x, kind, data);
+                c.send_event(false, self.root, EventMask::PROPERTY_CHANGE, message)?;
+            }
+        }
         c.flush()?;
         Ok(())
     }
@@ -978,12 +1034,17 @@ impl Display for X11 {
             self.free(b);
         }
         self.focus.take_if(|f| *f == id);
+        if self.is_dragging() && self.drag.as_ref().is_some_and(|d| d.from == id) {
+            // Nobody tells when the button is let go anymore.
+            self.end_drag();
+            self.out.push(Event::DragEnded(None, None));
+        }
         self.incoming.take_if(|i| i.window == id);
         let _ = self.c.flush();
     }
 
     fn present(&mut self, id: WindowId, raster: &mut Raster, scene: &Scene, focused: bool) -> bool {
-        let Some(n) = self.windows.iter().position(|w| w.id == id && w.placed) else { return false };
+        let Some(n) = self.windows.iter().position(|w| w.id == id && w.told.is_some()) else { return false };
         let mut w = self.windows.swap_remove(n);
         let shown = self.draw(&mut w, raster, scene, focused);
         if let Some(value) = w.sync.take() {
@@ -1092,6 +1153,18 @@ impl Display for X11 {
         }
     }
 
+    fn show_dragged(&mut self, on: bool) {
+        let Some(d) = &self.drag else { return };
+        let _ = if on { self.c.map_window(d.icon) } else { self.c.unmap_window(d.icon) };
+        let _ = self.c.flush();
+    }
+
+    fn cancel_drag(&mut self) {
+        self.leave_target();
+        self.end_drag();
+        let _ = self.c.flush();
+    }
+
     fn set_caret(&mut self, id: WindowId, caret: Option<Rect>) {
         if self.focus == Some(id) && self.warm {
             self.place_method(id, caret);
@@ -1163,7 +1236,7 @@ impl X11 {
         let Some(x) = self.window(id).map(|w| w.x) else { return };
         if self.can(self.a._NET_WM_MOVERESIZE) {
             self.let_go();
-            let (l, t) = self.root_at;
+            let (l, t) = self.pressed_at;
             self.ask(x, self.a._NET_WM_MOVERESIZE, [l as u32, t as u32, direction, 1, 1]);
         }
     }

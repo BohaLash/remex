@@ -39,15 +39,6 @@ fn host_name() -> String {
     String::from_utf8_lossy(&name[..end]).into_owned()
 }
 
-/// What the desktop calls the start of this program, until the first window
-/// used it.
-fn take_startup_id() -> Option<String> {
-    static USED: std::sync::Once = std::sync::Once::new();
-    let mut id = None;
-    USED.call_once(|| id = std::env::var("DESKTOP_STARTUP_ID").ok().filter(|i| !i.is_empty()));
-    id
-}
-
 /// Something that a thread can wait for and others can signal.
 fn new_event() -> Option<OwnedFd> {
     // Safety: the number is checked and owned from here on.

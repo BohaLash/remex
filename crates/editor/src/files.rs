@@ -101,7 +101,9 @@ impl App {
     /// Opens a file or activates the tab it is shown in.
     pub fn open_file(&mut self, window: WindowId, path: &Path, flags: OpenFlags) -> Option<ViewId> {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-        let existing = self.view_of_file(&path);
+        let any = self.view_of_file(&path);
+        let here = |v: &ViewId| self.window_of(*v) == Some(window);
+        let existing = any.and_then(|v| self.views_of(self.view(v).buffer).into_iter().find(here)).or(any);
         let view = match existing {
             Some(v) if flags.background => return Some(v),
             Some(v) if !flags.new_view => {
@@ -919,13 +921,24 @@ impl App {
     // Closing
 
     /// Closes tabs one after another, asking about unsaved changes.
-    pub fn close_views(&mut self, mut views: Vec<ViewId>, then: Box<dyn FnOnce(&mut App)>) {
+    pub fn close_views(&mut self, views: Vec<ViewId>, then: Box<dyn FnOnce(&mut App)>) {
+        self.close_after(views, vec![], then);
+    }
+
+    /// Asks about some views, and closes them with those that need no question
+    /// once everything is answered.
+    fn close_after(
+        &mut self,
+        mut views: Vec<ViewId>,
+        mut ready: Vec<ViewId>,
+        then: Box<dyn FnOnce(&mut App)>,
+    ) {
         while !views.is_empty() {
             let view = views.remove(0);
             if !self.views.contains_key(&view) {
                 continue;
             }
-            let last = self.views_of(self.buffer(view).id).len() == 1;
+            let last = self.views_of(self.buffer(view).id).iter().all(|v| *v == view || ready.contains(v));
             if last {
                 // Someone who saves and closes at once is not to be asked about it.
                 self.release_save(self.buffer(view).id);
@@ -935,14 +948,14 @@ impl App {
                 s.then.push(Box::new(move |app, ok| {
                     if ok {
                         views.insert(0, view);
-                        app.close_views(views, then);
+                        app.close_after(views, ready, then);
                     }
                 }));
                 return;
             }
             let b = self.buffer(view);
             if !(b.is_dirty() && !b.scratch && last && !(b.file.is_none() && b.rope.is_empty())) {
-                self.close_view(view);
+                ready.push(view);
                 continue;
             }
             let name = b.display_name();
@@ -951,24 +964,26 @@ impl App {
                 self.activate(w, view);
             }
             let done = move |app: &mut App, choice: usize| match choice {
+                // It was closed in another way while the question was there.
+                _ if !app.views.contains_key(&view) => {}
                 0 if app.buffer(view).file.is_some() => {
                     let next = move |app: &mut App, ok| {
                         if ok {
                             views.insert(0, view);
-                            app.close_views(views, then);
+                            app.close_after(views, ready, then);
                         }
                     };
                     app.save_then(view, Box::new(next));
                 }
                 0 => app.save_as(view, move |app, view| {
                     if !app.buffer(view).is_dirty() {
-                        app.close_view(view);
-                        app.close_views(views, then);
+                        ready.push(view);
+                        app.close_after(views, ready, then);
                     }
                 }),
                 1 => {
-                    app.close_view(view);
-                    app.close_views(views, then);
+                    ready.push(view);
+                    app.close_after(views, ready, then);
                 }
                 _ => {}
             };
@@ -977,6 +992,7 @@ impl App {
             self.effects.push(Effect::Ask(text, buttons, Box::new(done)));
             return;
         }
+        ready.into_iter().for_each(|v| self.close_view(v));
         then(self);
     }
 

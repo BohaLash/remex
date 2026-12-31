@@ -30,7 +30,7 @@ right click there shows the menu for windows. Tabs can be dragged into another
 window, or out into a new one.
 
 `"system_title_bar": true` in the settings gives the window the title bar of the
-desktop instead. Window managers that tile windows, such as i3 and Sway, get
+desktop instead, from the next window on. Window managers that tile windows, such as i3 and Sway, get
 windows without shadows and round corners.
 
 A middle click pastes what is selected in any program. The text is in the font that

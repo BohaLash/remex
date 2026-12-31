@@ -543,6 +543,9 @@ impl Loaded {
             }
             let colored = b.mode == 7;
             let bytes = if colored { 4 } else { 1 };
+            if !matches!(b.mode, 1 | 2 | 7) {
+                return None;
+            }
             let mut pixels = Vec::with_capacity(w * h * bytes);
             for y in 0..h {
                 let row = b.buffer.offset(y as isize * b.pitch as isize);

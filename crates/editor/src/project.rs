@@ -163,6 +163,12 @@ impl App {
         if let Some(f) = w.frame {
             m.insert("frame", Value::Array(f.iter().map(|n| Value::Float(*n)).collect()));
         }
+        // The Mac keeps these itself.
+        for (k, on) in [("full_screen", w.full_screen), ("maximized", w.maximized)] {
+            if on && cfg!(not(target_os = "macos")) {
+                m.insert(k, true);
+            }
+        }
         Value::Object(m)
     }
 
@@ -251,6 +257,10 @@ impl App {
         let id = self.new_window();
         let w = self.window_mut(id).expect("just created");
         w.frame = window_frame(v);
+        if cfg!(not(target_os = "macos")) {
+            w.full_screen = v.bool("full_screen").unwrap_or(false);
+            w.maximized = v.bool("maximized").unwrap_or(false);
+        }
         if let Some(l) = v.get("layout").and_then(Layout::from_value) {
             w.set_layout(l);
         }

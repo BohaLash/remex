@@ -425,6 +425,8 @@ end
 
 function host.run(name, view, window, args)
   local c = commands[name]
+  -- Keys and other plugins do not ask before.
+  if not host.is_enabled(name, view, window, args) then return end
   local target = c.kind == "text" and to_view(view) or c.kind == "window" and to_window(window) or nil
   if c.kind == "app" then guarded(c.plugin, c.run, args or {}) else guarded(c.plugin, c.run, target, args or {}) end
 end

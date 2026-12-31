@@ -1,0 +1,6 @@
+// The same keys as for JSON and language servers.
+[
+	{ "keys": ["primary+k", "primary+f"], "command": "rustfmt", "context": [
+		{ "key": "selector", "operator": "equal", "operand": "source.rust" }
+	] }
+]

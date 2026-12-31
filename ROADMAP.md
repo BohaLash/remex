@@ -18,7 +18,8 @@ installed as a [package](docs/packages.md).
 
 - [x] [**Language servers**](docs/lsp.md): completions, errors, fixes, formatting,
       renaming and running tests
-- [ ] **Format on save** with the usual tools, such as `rustfmt` and Prettier
+- [x] **[Rustfmt](docs/rustfmt.md)**: formats Rust, also on save
+- [ ] **Format on save** with other usual tools, such as Prettier
 - [ ] **EditorConfig**: indentation and line endings from `.editorconfig`
 - [x] **[Git](docs/git.md)**: blame, and staging single changes
 - [x] **[Markdown preview](docs/markdown.md)**

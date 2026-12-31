@@ -1,0 +1,5 @@
+[
+	{ "caption": "Rustfmt: Format File", "command": "rustfmt" },
+	{ "caption": "Rustfmt: Toggle Format on Save", "command": "rustfmt_toggle_on_save" },
+	{ "caption": "Rustfmt: Settings", "command": "edit_settings", "args": {"base_file": "${packages}/Remex Rustfmt/Remex Rustfmt.sublime-settings"} }
+]

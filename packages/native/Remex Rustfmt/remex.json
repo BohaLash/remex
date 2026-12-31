@@ -1,0 +1,6 @@
+{
+	"name": "Remex Rustfmt",
+	"version": "0.1.0",
+	"description": "Formats Rust with rustfmt, also whenever you save",
+	"remex": "0.2.0"
+}

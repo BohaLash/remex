@@ -1,0 +1,18 @@
+{
+	// Format files before they are saved. "Rustfmt: Toggle Format on Save" changes this.
+	"format_on_save": false,
+
+	// The program and more options for it. It is looked up like in your terminal, but
+	// never in the folders that are open. A whole path works, too.
+	"command": ["rustfmt"],
+
+	// For files that belong to no Cargo project. Others have it in "Cargo.toml".
+	"edition": "2024",
+
+	// The largest file that is formatted, in MB. rustfmt needs about 45 times as much
+	// memory, and more than half a second for each MB.
+	"max_size": 32,
+
+	// The file is saved as it is if that takes longer, in milliseconds.
+	"save_timeout": 2000
+}

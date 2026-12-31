@@ -390,6 +390,38 @@ impl View {
         self.build_layout(rope, line).rows.len()
     }
 
+    /// How many lines have how many rows, if nothing wraps, is folded or hidden: one
+    /// row each, except for giant lines. Finding each line by its number would take
+    /// long in a file that stays on the disk.
+    fn count_simple_rows(&self, rope: &Rope, line: usize, lines: usize) -> Vec<(usize, usize)> {
+        let (from, to) = (rope.line_to_byte(line), rope.line_to_byte(line + lines));
+        if to - from <= GIANT {
+            return vec![(lines, 1)];
+        }
+        // Which of the lines are giant, and how long.
+        let mut giants = vec![];
+        let (mut n, mut start, mut at) = (0, from, from);
+        rope.visit(from..to, &mut |bytes| {
+            for i in memchr::memchr_iter(b'\n', bytes) {
+                giants.extend(Some((n, at + i - start)).filter(|g| g.1 > GIANT));
+                (n, start) = (n + 1, at + i + 1);
+            }
+            at += bytes.len();
+            true
+        });
+        // The last line of the text has no line break.
+        giants.extend(Some((n, to - start)).filter(|g| n < lines && g.1 > GIANT));
+        let stride = giant_stride(&*self.measure, self.laid_out.wrap);
+        let (mut counts, mut done) = (vec![], 0);
+        for (n, len) in giants {
+            counts.extend([(n - done, 1), (1, giant_rows(len, stride))]);
+            done = n + 1;
+        }
+        counts.push((lines - done, 1));
+        counts.retain(|c| c.0 > 0);
+        counts
+    }
+
     /// The fold that hides the start of a line, if any.
     fn fold_before(&self, line_start: usize) -> Option<&Range<usize>> {
         let i = self.folds.partition_point(|f| f.start < line_start);
@@ -821,9 +853,12 @@ impl View {
         if folded || self.rows.lines() == 0 || hides && many {
             self.rebuild_rows(rope);
         } else {
+            let simple = !self.wraps() && self.folds.is_empty() && self.hidden.is_empty();
             for (line, removed, added) in batch.lines() {
-                let counts: Vec<(usize, usize)> = if added > 10_000 && !self.wraps() {
+                let counts = if simple && added > 10_000 {
                     vec![(added + 1, 1)]
+                } else if simple {
+                    self.count_simple_rows(rope, line, added + 1)
                 } else {
                     (line..=line + added).map(|l| (1, self.count_rows(rope, l))).collect()
                 };

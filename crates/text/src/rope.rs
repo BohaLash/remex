@@ -12,7 +12,7 @@ const LOAD_LEAF: usize = 16 * 1024;
 /// Neighbouring in-memory leaves are merged while they stay below this size.
 const MERGE_LEAF: usize = 1024;
 /// Text up to this size is looked through without the tree.
-const NEAR: usize = 8 * 1024;
+const NEAR: usize = 64 * 1024;
 
 /// One replacement, in coordinates of the text just before it was applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +84,24 @@ impl Leaf {
         // A vanished file still has to account for every byte.
         m.bytes = range.len();
         Leaf { data: self.data.clone(), start: self.start + range.start, m }
+    }
+
+    /// Both sides of a place. Only the shorter one is read, as a leaf of a file is
+    /// long, and may be cut thousands of times.
+    fn cut(&self, at: usize) -> (Leaf, Leaf) {
+        let (head, tail) = (0..at, at..self.m.bytes);
+        if self.m.unindexed > 0 {
+            return (self.part(head), self.part(tail));
+        }
+        let rest = |known: &Leaf, start| Leaf { data: self.data.clone(), start, m: self.m - known.m };
+        if head.len() <= tail.len() {
+            let head = self.part(head);
+            let tail = rest(&head, self.start + at);
+            (head, tail)
+        } else {
+            let tail = self.part(tail);
+            (rest(&tail, self.start), tail)
+        }
     }
 }
 
@@ -205,8 +223,7 @@ fn split(t: &Tree, at: usize) -> (Tree, Tree) {
         let (a, b) = split(&n.right, at - end);
         (join(n.left.clone(), n.leaf.clone(), a), b)
     } else {
-        let head = n.leaf.part(0..at - lb);
-        let tail = n.leaf.part(at - lb..n.leaf.m.bytes);
+        let (head, tail) = n.leaf.cut(at - lb);
         (join(n.left.clone(), head, None), join(None, tail, n.right.clone()))
     }
 }

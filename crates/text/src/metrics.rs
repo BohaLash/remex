@@ -41,6 +41,20 @@ impl std::ops::Add for Metrics {
     }
 }
 
+/// What is left without a part. A file that vanished meanwhile may have less in it
+/// than was counted before.
+impl std::ops::Sub for Metrics {
+    type Output = Metrics;
+    fn sub(self, o: Metrics) -> Metrics {
+        Metrics {
+            bytes: self.bytes - o.bytes,
+            chars: self.chars.saturating_sub(o.chars),
+            newlines: self.newlines.saturating_sub(o.newlines),
+            unindexed: self.unindexed.saturating_sub(o.unindexed),
+        }
+    }
+}
+
 #[inline]
 pub fn is_char_start(b: u8) -> bool {
     (b as i8) >= -0x40

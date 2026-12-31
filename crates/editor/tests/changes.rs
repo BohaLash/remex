@@ -147,3 +147,54 @@ fn places_of_changes() {
     assert!(got.len() > 100);
     assert!(got == expected);
 }
+
+/// Rows are counted in a quicker way after changes than when a text is opened. Both
+/// have to come to the same, also for giant lines and at the end of the text.
+#[test]
+fn rows_after_changes() {
+    let mut t = Test::new("rows-after-changes");
+    let mut seed = 11u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let giant = "é ".repeat(9000);
+    for wrap in [false, true] {
+        for _ in 0..60 {
+            let mut piece = || match random(9) {
+                0 => giant.clone(),
+                1 => format!("{giant}\n"),
+                2 => "\n".into(),
+                3 => "short\n".repeat(random(900)),
+                4 => "x".repeat(random(20_000)),
+                _ => "a line that is long enough to wrap\n".repeat(random(4)),
+            };
+            let parts: Vec<String> = (0..8).map(|_| piece()).collect();
+            let new: Vec<String> = (0..4).map(|_| piece()).collect();
+            let v = t.open("", &parts.concat());
+            t.app.view_mut(v).settings.set("word_wrap", Value::Bool(wrap));
+            let rope = t.app.rope(v);
+            t.app.view_mut(v).settings_changed(&rope);
+            assert_eq!(t.app.view(v).wraps(), wrap);
+            // Every second part is replaced.
+            let (mut at, mut changes) = (0, vec![]);
+            for (i, p) in parts.iter().enumerate() {
+                if i % 2 == 0 {
+                    changes.push((at..at + p.len(), new[i / 2].clone().into_bytes()));
+                }
+                at += p.len();
+            }
+            for step in ["change", "undo", "redo"] {
+                if step == "change" {
+                    t.app.edit(v, &changes);
+                } else {
+                    t.run(step, "");
+                }
+                let rope = t.app.rope(v);
+                let quick = t.app.view(v).row_count();
+                t.app.view_mut(v).relayout(&rope, None);
+                assert_eq!(quick, t.app.view(v).row_count(), "{step}, wrap {wrap}");
+            }
+        }
+    }
+}

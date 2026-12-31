@@ -21,14 +21,16 @@ pub struct Paths {
 impl Paths {
     /// `REMEX_HOME`, or the usual place of the platform.
     pub fn new() -> Paths {
-        let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let root = std::env::var_os("REMEX_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        // Empty ones count as missing.
+        let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        // Without `HOME` this asks for the one of the user.
+        let home = || std::env::home_dir().unwrap_or_default();
+        let root = var("REMEX_HOME").unwrap_or_else(|| {
             if cfg!(target_os = "macos") {
                 home().join("Library/Application Support/Remex")
             } else {
-                std::env::var_os("XDG_CONFIG_HOME")
-                    .map_or_else(|| home().join(".config"), PathBuf::from)
-                    .join("remex")
+                let config = var("XDG_CONFIG_HOME").filter(|p| p.is_absolute());
+                config.unwrap_or_else(|| home().join(".config")).join("remex")
             }
         });
         Paths { root }

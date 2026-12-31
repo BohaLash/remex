@@ -11,7 +11,7 @@ rest is loaded when it is needed, and Remex goes on without it:
 
 | | For |
 |---|---|
-| `harfbuzz` | Ligatures, and scripts whose letters join, such as Arabic and Devanagari |
+| `harfbuzz` | Ligatures, and scripts whose signs join, such as Devanagari |
 | `cairo` | Emoji in color, in the newer kinds of fonts for them |
 | `gdk-pixbuf` | Pictures: in tabs, and in Markdown previews |
 | `hunspell` and a dictionary, such as `hunspell-en-us` | `"spell_check": true` |

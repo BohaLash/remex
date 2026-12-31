@@ -165,6 +165,8 @@ pub struct KeyPress {
     pub key: Key,
     /// Text it would insert.
     pub text: String,
+    /// The digit on the key if it has one only together with shift.
+    pub digit: Option<Key>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,12 +182,15 @@ impl App {
         self.active_window = Some(window);
         let plain = press.key.mods & (mods::SUPER | mods::CTRL) == 0;
         let mut candidates = vec![press.key.clone()];
+        candidates.extend(press.digit.clone());
         if !press.text.is_empty() && !press.text.chars().any(char::is_control) {
             // `"` is bound by its character, not as shift and a quote.
             if plain {
                 candidates.push(Key::new(0, &press.text));
             } else if press.key.mods & mods::SHIFT != 0 {
-                candidates.push(Key::new(press.key.mods & !mods::SHIFT, &press.text));
+                // A slash is a slash, also above the 7 of a German keyboard.
+                let at = if press.text.chars().any(char::is_alphanumeric) { candidates.len() } else { 0 };
+                candidates.insert(at, Key::new(press.key.mods & !mods::SHIFT, &press.text));
             }
         }
         // The side bar uses the keys that move the cursors elsewhere.

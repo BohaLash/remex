@@ -4,7 +4,7 @@ use crate::save::*;
 use crate::search::*;
 use crate::*;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
@@ -203,10 +203,41 @@ fn saving_refuses_to_lose_characters() {
     let path = dir.join("a.txt");
     std::fs::write(&path, "old").unwrap();
     let rope = Rope::from("snowman ☃\n");
-    assert!(save(&rope, &path, Encoding::Latin1, LineEnding::Unix).is_err());
+    assert!(save(&rope, &path, Encoding::Latin1, LineEnding::Unix, true).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"old");
-    save(&rope, &path, Encoding::Utf8, LineEnding::Windows).unwrap();
+    save(&rope, &path, Encoding::Utf8, LineEnding::Windows, true).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "snowman ☃\r\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saving_keeps_what_belongs_to_a_file() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = dir("keeps");
+    let (path, other) = (dir.join("a.txt"), dir.join("b.txt"));
+    let text = |t: &str, path: &Path, atomic| {
+        save(&Rope::from(t), path, Encoding::Utf8, LineEnding::Unix, atomic).unwrap();
+    };
+    let id = |p: &Path| std::fs::metadata(p).unwrap().ino();
+    std::fs::write(&path, "a long first text").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let before = id(&path);
+    text("short", &path, true);
+    assert_ne!(id(&path), before);
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o640);
+    // Both names keep the same text.
+    std::fs::hard_link(&path, &other).unwrap();
+    text("new", &path, true);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "new");
+    std::fs::remove_file(&other).unwrap();
+    let before = id(&path);
+    text("newer", &path, false);
+    assert_eq!(id(&path), before);
+    let long = dir.join("n".repeat(250));
+    text("x", &long, true);
+    text("y", &long, true);
+    assert_eq!(std::fs::read_to_string(&long).unwrap(), "y");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

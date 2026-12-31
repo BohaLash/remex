@@ -238,7 +238,7 @@ impl Window {
             g.tabs.remove(i);
             if g.active == Some(view) {
                 let at = if next_to_right { i } else { i.saturating_sub(1) };
-                g.active = g.tabs.get(at.min(g.tabs.len().saturating_sub(1))).copied();
+                g.active = g.tabs.get(at.min(g.tabs.len().saturating_sub(1))).copied().or(g.transient);
             }
         }
         if let Some(a) = g.active

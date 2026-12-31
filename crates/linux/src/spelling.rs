@@ -73,6 +73,12 @@ struct Dictionary {
     handle: *mut c_void,
     /// Old ones have one byte for each letter, which stands for one of these.
     letters: Option<Vec<char>>,
+    is_latin: bool,
+}
+
+/// Is a word, or a language, written with Latin letters?
+fn is_latin(word: &str) -> bool {
+    word.chars().any(|c| c.is_alphabetic() && matches!(c as u32, 0..=0x24F | 0x1E00..=0x1EFF))
 }
 
 /// What each byte stands for in an old encoding, such as KOI8-R.
@@ -100,6 +106,12 @@ fn letters(encoding: &CStr) -> Vec<char> {
     all
 }
 
+/// Languages with letters of their own.
+const OTHERS: [&str; 26] = [
+    "ar", "be", "bg", "bn", "el", "fa", "gu", "he", "hi", "hy", "ka", "kk", "kn", "km", "ko", "lo", "mk",
+    "ml", "mn", "mr", "ne", "ru", "ta", "te", "th", "uk",
+];
+
 impl Dictionary {
     fn open(language: &str, all: &BTreeMap<String, PathBuf>) -> Option<Dictionary> {
         let (lib, words) = (Hunspell::get()?, all.get(language)?);
@@ -113,7 +125,12 @@ impl Dictionary {
             }
             let encoding = CStr::from_ptr(lib.Hunspell_get_dic_encoding(handle));
             let is_new = encoding.to_string_lossy().to_uppercase().contains("UTF");
-            Some(Dictionary { lib, handle, letters: (!is_new).then(|| letters(encoding)) })
+            Some(Dictionary {
+                lib,
+                handle,
+                letters: (!is_new).then(|| letters(encoding)),
+                is_latin: !OTHERS.contains(&language.split('_').next().unwrap_or("")),
+            })
         }
     }
 
@@ -128,7 +145,10 @@ impl Dictionary {
     }
 
     fn knows(&self, word: &str) -> bool {
-        // What it cannot even write it does not judge.
+        // What it cannot even write it does not judge, nor words of others.
+        if is_latin(word) != self.is_latin {
+            return true;
+        }
         self.encode(word).is_none_or(|w| unsafe { self.lib.Hunspell_spell(self.handle, w.as_ptr()) } != 0)
     }
 
@@ -243,6 +263,11 @@ mod tests {
         check(texts, Some("en_US".into()), Box::new(move |f| send.send(f).unwrap()));
         assert_eq!(found.recv().unwrap(), [vec![10..14], vec![], vec![]]);
         assert!(suggest("tset", Some("en_US".into())).iter().any(|w| w == "test"));
+    }
+
+    #[test]
+    fn letters_of_languages() {
+        assert!(is_latin("étude") && is_latin("a1") && !is_latin("слово") && !is_latin("漢字"));
     }
 
     #[test]

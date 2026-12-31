@@ -155,6 +155,10 @@ impl Index {
         out
     }
 
+    pub(crate) fn forget_files(&mut self) {
+        self.files.clear();
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }
@@ -267,12 +271,15 @@ impl App {
     // Jumping back
 
     pub fn add_jump(&mut self, view: ViewId) {
+        self.add_jump_at(view, self.view(view).selection.first().b);
+    }
+
+    pub fn add_jump_at(&mut self, view: ViewId, at: usize) {
         let Some(window) = self.window_of(view) else { return };
         if self.view(view).is_widget() {
             return;
         }
-        let jump =
-            Jump { view, file: self.buffer(view).file.clone(), at: self.view(view).selection.first().b };
+        let jump = Jump { view, file: self.buffer(view).file.clone(), at };
         let w = self.window_mut(window).expect("found above");
         w.jumps.truncate(w.jump_at);
         if w.jumps.last() != Some(&jump) {

@@ -792,3 +792,25 @@ fn history_tells_of_all_commands() {
     assert_eq!(named(0, false), named(-1, true));
     assert_eq!(named(-1, false), Some(("insert".into(), Some("ab".into()))));
 }
+
+#[test]
+fn clusters_of_indian_scripts() {
+    use remex_editor::layout::cluster_len;
+    for (text, first) in [("नि", "नि"), ("क्षा", "क्षा"), ("कम", "क"), ("কা", "কা"), ("த்", "த்"), ("ab", "a")]
+    {
+        assert_eq!(&text[..cluster_len(text)], first);
+    }
+}
+
+#[test]
+fn slashes_above_digits() {
+    use remex_editor::context::KeyPress;
+    use remex_editor::keymap::{Key, mods};
+    let mut t = Test::new("slashes");
+    let v = t.open("Python", "a|");
+    let control = if cfg!(target_os = "macos") { mods::SUPER } else { mods::CTRL };
+    // On a German keyboard.
+    let press = KeyPress { key: Key::new(control | mods::SHIFT, "7"), text: "/".into(), digit: None };
+    t.app.key_press(t.w, &press);
+    assert_eq!(t.app.text(v), "# a");
+}

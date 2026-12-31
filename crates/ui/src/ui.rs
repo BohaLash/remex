@@ -241,6 +241,10 @@ pub struct Ui {
     drag: Option<Drag>,
     /// A button is held, with these keys.
     held: Option<(Button, u8)>,
+    /// The mouse was used after the keyboard.
+    pub by_mouse: bool,
+    /// What was selected in the side bar when it was drawn.
+    pub(crate) side_shown: Option<std::path::PathBuf>,
     /// What runs when the button goes up.
     on_release: Option<(ViewId, String, Value)>,
     /// Steps of the wheel that no command got yet.
@@ -300,6 +304,8 @@ impl Ui {
             tip: None,
             drag: None,
             held: None,
+            by_mouse: false,
+            side_shown: None,
             on_release: None,
             wheel: 0.0,
             views: HashMap::new(),
@@ -735,6 +741,7 @@ impl Ui {
     pub fn mouse_down(&mut self, app: &mut App, at: (f32, f32), button: Button, clicks: usize, held: u8) {
         self.mouse = Some(at);
         self.held = Some((button, held));
+        self.by_mouse = true;
         self.on_release = None;
         app.active_window = Some(self.window);
         app.redraw = true;
@@ -852,6 +859,10 @@ impl Ui {
                 }
                 Button::Back | Button::Forward => {}
             },
+            Target::TabClose(v) if button == Button::Right => {
+                app.activate(w, v);
+                app.effects.push(remex_editor::Effect::ContextMenu(w, "Tab Context".into()));
+            }
             Target::TabClose(v) => app.close_views(vec![v], Box::new(|_| {})),
             Target::Tabs(g) => {
                 if let Some(w) = app.window_mut(w) {

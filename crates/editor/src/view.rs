@@ -849,11 +849,12 @@ impl View {
         if folded || hides || self.phantoms.iter().any(|p| p.place == Place::Inline) {
             self.look += 1;
         }
-        let many = batch.edits.len() > 1000 || batch.edits.iter().any(|e| e.added > 10_000);
-        if folded || self.rows.lines() == 0 || hides && many {
+        let long = batch.edits.iter().any(|e| e.added > 10_000);
+        let many = batch.edits.len() > 1000 || long;
+        let simple = !self.wraps() && self.folds.is_empty() && self.hidden.is_empty();
+        if folded || self.rows.lines() == 0 || hides && many || !simple && long {
             self.rebuild_rows(rope);
         } else {
-            let simple = !self.wraps() && self.folds.is_empty() && self.hidden.is_empty();
             for (line, removed, added) in batch.lines() {
                 let counts = if simple && added > 10_000 {
                     vec![(added + 1, 1)]

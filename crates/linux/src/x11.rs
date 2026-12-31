@@ -130,6 +130,8 @@ pub struct X11 {
     drag: Option<Drag>,
     method: Option<Method>,
     asked_method: bool,
+    /// Owned by the input method that was asked for.
+    method_selection: Atom,
     gone: bool,
 }
 
@@ -243,6 +245,7 @@ impl X11 {
             drag: None,
             method: None,
             asked_method: false,
+            method_selection: 0,
             gone: false,
         })
     }
@@ -686,6 +689,7 @@ impl X11 {
                     self.read_state(n);
                 }
             }
+            X::XfixesSelectionNotify(e) if e.selection == self.method_selection => self.methods_changed(),
             X::XfixesSelectionNotify(e) if e.selection == self.composite_selection => {
                 self.composited = e.owner != NONE;
                 self.replace_all();
@@ -725,6 +729,7 @@ impl X11 {
                 let id = self.find(e.event).map(|w| w.id);
                 if let Some(id) = self.focus.take_if(|f| Some(*f) == id) {
                     self.focus_method(None);
+                    self.forget_partial();
                     self.out.push(Event::Focus(id, false));
                 }
             }
@@ -740,6 +745,7 @@ impl X11 {
             }
             X::MappingNotify(_) | X::XkbNewKeyboardNotify(_) | X::XkbMapNotify(_) => self.stale_keys = true,
             X::XinputButtonPress(e) => {
+                self.forget_partial();
                 self.time = e.time;
                 self.button(&e, true);
             }
@@ -1171,8 +1177,8 @@ impl Display for X11 {
         }
     }
 
-    fn reset_input(&mut self, id: WindowId) {
-        self.restart_method(id);
+    fn reset_input(&mut self, _id: WindowId) {
+        self.restart_method();
     }
 
     fn finish(&mut self) {
@@ -1181,6 +1187,12 @@ impl Display for X11 {
 }
 
 impl X11 {
+    fn forget_partial(&mut self) {
+        if let Some(k) = &mut self.keys {
+            k.forget_partial();
+        }
+    }
+
     /// Shows a scene. Returns whether there will be another frame event.
     fn draw(&mut self, w: &mut Window, raster: &mut Raster, scene: &Scene, focused: bool) -> bool {
         let (px, frame) = (w.placement.pixels(), w.placement.frame(focused));

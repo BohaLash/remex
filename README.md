@@ -43,7 +43,7 @@ and `install.sh --remove` takes it away again.
 
 It needs glibc 2.35, as in Ubuntu 22.04, Debian 12 and Fedora 36, and
 `fontconfig`, `freetype` and `xkbcommon`, which every desktop has. What else it
-finds, it uses: `harfbuzz` for ligatures and scripts such as Arabic, `cairo` for
+finds, it uses: `harfbuzz` for ligatures and scripts such as Devanagari, `cairo` for
 emoji in color, `hunspell` for spelling, `gdk-pixbuf` for pictures, and the
 desktop's portal for file dialogs and dark mode. More is in
 [Remex on Linux](docs/linux.md).

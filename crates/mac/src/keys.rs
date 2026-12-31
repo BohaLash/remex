@@ -222,7 +222,7 @@ pub fn press(e: &NSEvent) -> KeyPress {
         name.clone_from(&text);
         held &= !mods::SHIFT;
     }
-    KeyPress { key: Key::new(held, &name), text }
+    KeyPress { key: Key::new(held, &name), text, digit: None }
 }
 
 /// The text and modifiers of a menu shortcut.

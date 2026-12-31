@@ -14,7 +14,10 @@ pub struct MenuItem {
     pub separator: bool,
     pub checked: bool,
     pub disabled: bool,
+    /// The key for it, if it is a single one.
     pub key: Option<Key>,
+    /// All keys for it, as text.
+    pub keys: String,
 }
 
 impl MenuItem {
@@ -157,6 +160,7 @@ fn expand(app: &mut App, mut m: MenuItem) -> Vec<MenuItem> {
     m.children = std::mem::take(&mut m.children).into_iter().flat_map(|c| expand(app, c)).collect();
     if !m.command.is_empty() {
         m.key = app.prefs.keymap.single_key_for(&m.command, &m.args).cloned();
+        m.keys = app.prefs.keymap.keys_for(&m.command, &m.args).unwrap_or_default();
         m.checked = is_checked(app, &m);
     }
     vec![m]

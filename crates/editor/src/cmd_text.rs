@@ -391,7 +391,9 @@ fn append(app: &mut App, v: ViewId, args: &Value) {
     }
     if follows {
         let (view, b) = app.both(v);
+        let x = view.scroll.0;
         view.show(&b.rope, end, false);
+        view.scroll.0 = x;
     }
 }
 

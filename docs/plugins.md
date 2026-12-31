@@ -23,7 +23,7 @@ end)
 Bind the command like any other, in a `.sublime-keymap`:
 
 ```json
-[{ "keys": ["super+shift+u"], "command": "shout", "args": {"mark": "?"} }]
+[{ "keys": ["primary+shift+u"], "command": "shout", "args": {"mark": "?"} }]
 ```
 
 Try things out in the console (`ctrl+` `` ` ``), where `view` and `window` are

@@ -2,10 +2,12 @@
 
 use crate::encoding::{Encoding, LineEnding};
 use crate::rope::{Data, Rope};
-use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::FileExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, MetadataExt, fchown};
 use std::path::{Path, PathBuf};
 
 const CHUNK: usize = 1 << 20;
@@ -17,7 +19,9 @@ fn real_path(path: &Path) -> PathBuf {
 
 fn temp_path(path: &Path) -> PathBuf {
     let mut name = OsString::from(".");
-    name.push(path.file_name().unwrap_or_default());
+    let own = path.file_name().unwrap_or_default().as_bytes();
+    // Names may have 255 bytes at most.
+    name.push(OsStr::from_bytes(&own[..own.len().min(200)]));
     name.push(format!(".{}.remex-tmp", std::process::id()));
     path.with_file_name(name)
 }
@@ -48,39 +52,104 @@ pub fn encode(rope: &Rope, encoding: Encoding, ending: LineEnding) -> Option<Vec
     Some(bytes)
 }
 
-/// Encodes and saves a normal, in-memory buffer.
-pub fn save(rope: &Rope, path: &Path, encoding: Encoding, ending: LineEnding) -> io::Result<()> {
+/// Gives a file that will replace another one its owner, rights and attributes.
+fn take_over(file: &File, old: &File, meta: &Metadata) -> io::Result<()> {
+    let own = file.metadata()?;
+    if (own.uid(), own.gid()) != (meta.uid(), meta.gid()) {
+        fchown(file, Some(meta.uid()), Some(meta.gid()))?;
+    }
+    file.set_permissions(meta.permissions())?;
+    copy_attributes(old, file)
+}
+
+/// Copies extended attributes, such as access lists.
+#[cfg(target_os = "linux")]
+fn copy_attributes(from: &File, to: &File) -> io::Result<()> {
+    let (from, to) = (from.as_raw_fd(), to.as_raw_fd());
+    let mut names = vec![0u8; 64 << 10];
+    // SAFETY: the sizes are those of the buffers.
+    let n = unsafe { libc::flistxattr(from, names.as_mut_ptr().cast(), names.len()) };
+    let mut value = vec![0u8; if n > 0 { 64 << 10 } else { 0 }];
+    for name in names[..n.max(0) as usize].split_inclusive(|b| *b == 0) {
+        let key = name.as_ptr().cast();
+        // SAFETY: as above, and each name ends with a zero.
+        let ok = unsafe {
+            let len = libc::fgetxattr(from, key, value.as_mut_ptr().cast(), value.len());
+            len >= 0 && libc::fsetxattr(to, key, value.as_ptr().cast(), len as usize, 0) == 0
+        };
+        // The system gives new files the right label itself.
+        if !ok && !name.starts_with(b"security.") {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn copy_attributes(_: &File, _: &File) -> io::Result<()> {
+    Ok(())
+}
+
+/// Puts a new file in the place of the old one, if there is one.
+fn replace(target: &Path, meta: Option<&Metadata>, bytes: &[u8]) -> io::Result<()> {
+    let temp = Temp(temp_path(target));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp.0)?;
+    if let Some(meta) = meta {
+        take_over(&file, &File::open(target)?, meta)?;
+    }
+    file.write_all(bytes)?;
+    finish(file, temp, target)
+}
+
+/// Writes into the file that is there.
+fn overwrite(target: &Path, meta: &Metadata, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).open(target)?;
+    file.write_all(bytes)?;
+    if !meta.is_file() {
+        return Ok(());
+    }
+    file.set_len(bytes.len() as u64)?;
+    file.sync_all()
+}
+
+/// Encodes and saves a normal, in-memory buffer. If `atomic`, a new file takes
+/// the place of the old one where possible, so that there is no moment with half
+/// of the text in it.
+pub fn save(
+    rope: &Rope,
+    path: &Path,
+    encoding: Encoding,
+    ending: LineEnding,
+    atomic: bool,
+) -> io::Result<()> {
     let bytes = encode(rope, encoding, ending).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("the text contains characters that {} cannot represent", encoding.name()),
         )
     })?;
-    let write = |mut f: &File| f.write_all(&bytes);
     let target = real_path(path);
-    let temp = Temp(temp_path(&target));
-    match OpenOptions::new().write(true).create_new(true).open(&temp.0) {
-        Ok(file) => {
-            if let Ok(meta) = std::fs::metadata(&target) {
-                file.set_permissions(meta.permissions())?;
-            }
-            write(&file)?;
-            finish(file, temp, &target)
-        }
-        // The folder may be read-only while the file itself is writable.
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && target.exists() => {
-            let file = OpenOptions::new().write(true).truncate(true).open(&target)?;
-            write(&file)?;
-            file.sync_all()
-        }
-        Err(e) => Err(e),
+    let meta = std::fs::metadata(&target).ok();
+    let Some(old) = &meta else { return replace(&target, None, &bytes) };
+    // Devices stay what they are, and all names of a file keep the same text.
+    if !atomic || !old.is_file() || old.nlink() > 1 {
+        return overwrite(&target, old, &bytes);
+    }
+    match replace(&target, meta.as_ref(), &bytes) {
+        // The folder may be read-only, or the file belong to somebody else or be
+        // mounted, while it can still be written.
+        Err(e) if e.raw_os_error().is_some_and(|c| KEEPS.contains(&c)) => overwrite(&target, old, &bytes),
+        done => done,
     }
 }
+
+/// Errors after which writing into the file itself may work.
+const KEEPS: [i32; 6] =
+    [libc::EPERM, libc::EACCES, libc::EBUSY, libc::EXDEV, libc::ENAMETOOLONG, libc::ENOTSUP];
 
 /// Makes `to` a copy-on-write clone of the file behind `from`.
 #[cfg(target_os = "macos")]
 fn clone_file(from: &File, to: &Path) -> bool {
-    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
     let Ok(to) = std::ffi::CString::new(to.as_os_str().as_bytes()) else { return false };
     // SAFETY: valid descriptor and a NUL-terminated path.
     unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, to.as_ptr(), 0) == 0 }
@@ -126,8 +195,13 @@ pub fn save_streaming(
         Some(_) => OpenOptions::new().write(true).open(&temp.0)?,
         None => OpenOptions::new().write(true).create_new(true).open(&temp.0)?,
     };
-    if let Ok(meta) = std::fs::metadata(&target) {
-        file.set_permissions(meta.permissions())?;
+    if let Ok(old) = File::open(&target) {
+        let meta = old.metadata()?;
+        // The text may still come from the old file, so that it cannot be
+        // written into that one.
+        if take_over(&file, &old, &meta).is_err() {
+            file.set_permissions(meta.permissions())?;
+        }
     }
 
     let mut stats = StreamStats::default();

@@ -59,8 +59,8 @@ There are none to begin with. For example, in **Preferences › Key Bindings**:
 
 ```json
 [
-	{ "keys": ["super+k", "super+s"], "command": "remex_git_stage", "args": { "what": "change" } },
-	{ "keys": ["super+k", "super+i"], "command": "remex_git_blame", "args": { "mode": "line" } }
+	{ "keys": ["primary+k", "primary+s"], "command": "remex_git_stage", "args": { "what": "change" } },
+	{ "keys": ["primary+k", "primary+i"], "command": "remex_git_blame", "args": { "mode": "line" } }
 ]
 ```
 

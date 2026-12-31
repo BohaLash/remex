@@ -638,12 +638,16 @@ fn search_file(
 }
 
 fn results_view(app: &mut App, w: WindowId) -> ViewId {
-    let shown = app.window(w).and_then(|x| x.results_view).filter(|v| app.views.contains_key(v));
+    let syntax = "Packages/Default/Find Results.sublime-syntax";
+    // The output of a build also has results, but is no tab.
+    let shown = app.window(w).and_then(|x| x.tabs().find(|v| app.buffer(*v).syntax() == syntax));
     if let Some(v) = shown {
+        if let Some(window) = app.window_mut(w) {
+            window.results_view = Some(v);
+        }
         app.activate(w, v);
         return v;
     }
-    let syntax = "Packages/Default/Find Results.sublime-syntax";
     let v = app.new_view(Some(syntax), None);
     let b = app.buffer_mut(v);
     (b.name, b.scratch) = ("Find Results".into(), true);

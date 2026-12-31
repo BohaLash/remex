@@ -75,6 +75,11 @@ pub fn dialog_command(d: &FileDialog) -> Option<Command> {
     if has("zenity") {
         let mut c = Command::new("zenity");
         c.args(["--file-selection", "--separator=\n"]);
+        c.arg(match d {
+            FileDialog::Open { files: true, .. } => "--title=Open File",
+            FileDialog::Open { .. } => "--title=Open Folder",
+            FileDialog::Save { .. } => "--title=Save File",
+        });
         let mut name_arg = std::ffi::OsString::from("--filename=");
         match d {
             FileDialog::Open { files, multiple, directory, .. } => {

@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 const MOST: usize = 30_000;
 /// Changes that come so close are told together.
 const PAUSE: Duration = Duration::from_millis(120);
+/// How often folders are looked for that are gone.
+const FIRST_LOOK: Duration = Duration::from_millis(100);
+const LAST_LOOK: Duration = Duration::from_secs(20);
 
 type Notify = Box<dyn Fn(Vec<PathBuf>) + Send>;
 
@@ -41,17 +44,10 @@ impl Watcher {
         }
         self.folders = folders.clone();
         if let Some(notify) = self.notify.take() {
-            // Safety: both are checked before they are used.
-            let fds =
-                unsafe { (libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK), crate::new_event()) };
-            let (inotify, Some(wake)) = fds else { return };
-            if inotify < 0 {
-                return;
-            }
-            let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
+            let (Some(inotify), Some(wake)) = (new_inotify(), crate::new_event()) else { return };
             let Ok(waits) = wake.try_clone() else { return };
             let (send, orders) = channel();
-            let watched = Watched { inotify, folders: HashMap::new(), kept: Folders::default(), full: false };
+            let watched = Watched::new(inotify);
             let name = "watch".to_owned();
             let _ = std::thread::Builder::new()
                 .name(name)
@@ -79,14 +75,21 @@ struct Watched {
     folders: HashMap<i32, Folder>,
     kept: Folders,
     full: bool,
+    /// Folders that are gone, or were never there. They may come (back).
+    lost: BTreeSet<PathBuf>,
+    /// When to look for these again, and how long to wait after that.
+    look: (Instant, Duration),
+    /// Some events were lost.
+    overflow: bool,
 }
 
 fn run(mut w: Watched, orders: Receiver<Folders>, wake: OwnedFd, notify: Notify) {
     let mut changed: Vec<PathBuf> = vec![];
     let mut last = Instant::now() - PAUSE;
     loop {
-        let wait =
-            if changed.is_empty() { -1 } else { (PAUSE.saturating_sub(last.elapsed())).as_millis() as i32 };
+        let tell = (!changed.is_empty()).then(|| PAUSE.saturating_sub(last.elapsed()));
+        let look = (!w.lost.is_empty()).then(|| w.look.0.saturating_duration_since(Instant::now()));
+        let wait = tell.into_iter().chain(look).min().map_or(-1, |t| t.as_millis() as i32 + 1);
         let entry = |fd: RawFd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let mut fds = [entry(w.inotify.as_raw_fd()), entry(wake.as_raw_fd())];
         // Safety: there are two entries.
@@ -108,6 +111,7 @@ fn run(mut w: Watched, orders: Receiver<Folders>, wake: OwnedFd, notify: Notify)
         if fds[0].revents != 0 {
             w.read(&mut changed);
         }
+        w.look_again(&mut changed);
         if !changed.is_empty() && last.elapsed() >= PAUSE {
             changed.sort();
             changed.dedup();
@@ -125,7 +129,72 @@ fn is_noise(path: &Path) -> bool {
     in_git && name.is_some_and(|n| n != "refs")
 }
 
+/// All that is watched with one of these ends with it.
+fn new_inotify() -> Option<OwnedFd> {
+    // Safety: it is checked before it is used.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 impl Watched {
+    fn new(inotify: OwnedFd) -> Watched {
+        Watched {
+            inotify,
+            folders: HashMap::new(),
+            kept: Folders::default(),
+            full: false,
+            lost: BTreeSet::new(),
+            look: (Instant::now(), FIRST_LOOK),
+            overflow: false,
+        }
+    }
+
+    /// Watches one of the folders that were asked for.
+    fn add_root(&mut self, path: &Path) -> bool {
+        let deep = self.kept.deep.contains(path);
+        let id = self.add(path, Folder { parent: None, name: path.as_os_str().into(), deep });
+        if let Some(id) = id.filter(|_| deep) {
+            self.add_below(id);
+        }
+        id.is_some()
+    }
+
+    fn lose(&mut self, path: PathBuf) {
+        if self.kept.deep.contains(&path) || self.kept.flat.contains(&path) {
+            self.lost.insert(path);
+            self.look = (Instant::now() + FIRST_LOOK, FIRST_LOOK);
+        }
+    }
+
+    /// Looks for folders that were gone, less often each time.
+    fn look_again(&mut self, changed: &mut Vec<PathBuf>) {
+        if self.lost.is_empty() || Instant::now() < self.look.0 {
+            return;
+        }
+        for path in std::mem::take(&mut self.lost) {
+            if self.add_root(&path) {
+                // Anything in them may be different.
+                changed.extend(self.folders.keys().map(|id| self.path(*id)).filter(|p| p.starts_with(&path)));
+            } else {
+                self.lost.insert(path);
+            }
+        }
+        let pause = (self.look.1 * 2).min(LAST_LOOK);
+        self.look = (Instant::now() + pause, pause);
+    }
+
+    /// Watches all anew.
+    fn restart(&mut self) {
+        let Some(inotify) = new_inotify() else { return };
+        *self = Watched { kept: std::mem::take(&mut self.kept), ..Watched::new(inotify) };
+        for path in self.kept.flat.iter().chain(&self.kept.deep).cloned().collect::<Vec<_>>() {
+            if !self.add_root(&path) {
+                self.lost.insert(path);
+            }
+        }
+        self.look = (Instant::now() + FIRST_LOOK, FIRST_LOOK);
+    }
+
     fn path(&self, id: i32) -> PathBuf {
         let mut names = vec![];
         let mut at = self.folders.get(&id);
@@ -144,6 +213,7 @@ impl Watched {
             | libc::IN_MOVED_TO
             | libc::IN_CLOSE_WRITE
             | libc::IN_MODIFY
+            | libc::IN_MOVE_SELF
             | libc::IN_ONLYDIR
             | libc::IN_EXCL_UNLINK
             // Only the folders that were asked for may be links.
@@ -201,24 +271,18 @@ impl Watched {
 
     fn change(&mut self, new: Folders) {
         let gone = |old: &BTreeSet<PathBuf>, new: &BTreeSet<PathBuf>| old.difference(new).next().is_some();
+        // Some may be inside of others, so all start anew.
         if gone(&self.kept.deep, &new.deep) || gone(&self.kept.flat, &new.flat) {
-            // Some may be inside of others, so all start anew.
-            for id in std::mem::take(&mut self.folders).into_keys() {
-                unsafe { libc::inotify_rm_watch(self.inotify.as_raw_fd(), id) };
-            }
-            (self.kept, self.full) = (Folders::default(), false);
+            self.kept = new;
+            return self.restart();
         }
-        for (path, deep) in (new.flat.difference(&self.kept.flat).map(|p| (p, false)))
-            .chain(new.deep.difference(&self.kept.deep).map(|p| (p, true)))
-            .map(|(p, d)| (p.clone(), d))
-            .collect::<Vec<_>>()
-        {
-            let id = self.add(&path, Folder { parent: None, name: path.as_os_str().into(), deep });
-            if let Some(id) = id.filter(|_| deep) {
-                self.add_below(id);
+        let old = std::mem::replace(&mut self.kept, new);
+        let flat = self.kept.flat.difference(&old.flat);
+        for path in flat.chain(self.kept.deep.difference(&old.deep)).cloned().collect::<Vec<_>>() {
+            if !self.add_root(&path) {
+                self.lose(path);
             }
         }
-        self.kept = new;
     }
 
     fn read(&mut self, changed: &mut Vec<PathBuf>) {
@@ -229,7 +293,7 @@ impl Watched {
             // Safety: the size is that of the array.
             let n = unsafe { libc::read(self.inotify.as_raw_fd(), all.0.as_mut_ptr().cast(), all.0.len()) };
             if n <= 0 {
-                return;
+                break;
             }
             let mut rest = &all.0[..n as usize];
             while rest.len() >= 16 {
@@ -242,19 +306,32 @@ impl Watched {
                 rest = &rest[16 + len..];
             }
         }
+        if std::mem::take(&mut self.overflow) {
+            // Anything may have changed.
+            self.restart();
+            changed.extend(self.folders.keys().map(|id| self.path(*id)));
+        }
     }
 
     fn event(&mut self, id: i32, mask: u32, name: &OsStr, changed: &mut Vec<PathBuf>) {
         if mask & libc::IN_Q_OVERFLOW != 0 {
-            // Some were lost, so anything may have changed.
-            changed.extend(self.folders.keys().map(|id| self.path(*id)));
+            self.overflow = true;
             return;
         }
-        if mask & libc::IN_IGNORED != 0 {
-            self.folders.remove(&id);
+        let Some((deep, is_root)) = self.folders.get(&id).map(|f| (f.deep, f.parent.is_none())) else {
+            return;
+        };
+        if mask & (libc::IN_IGNORED | libc::IN_MOVE_SELF) != 0 {
+            // What becomes of those inside of others is told by these.
+            if is_root {
+                let path = self.path(id);
+                self.remove_below(id);
+                self.lose(path);
+            } else if mask & libc::IN_IGNORED != 0 {
+                self.folders.remove(&id);
+            }
             return;
         }
-        let Some(deep) = self.folders.get(&id).map(|f| f.deep) else { return };
         let path = self.path(id).join(name);
         if mask & libc::IN_ISDIR != 0 && deep && !is_noise(&path) {
             if mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0 {
@@ -334,6 +411,21 @@ mod tests {
         fs::write(deep.join("a/other"), "x").unwrap();
         fs::remove_file(flat.join("file")).unwrap();
         assert!(sees(&told, &flat.join("file")));
+
+        // One that is made again.
+        fs::remove_dir_all(&flat).unwrap();
+        fs::create_dir_all(&flat).unwrap();
+        fs::write(flat.join("again"), "x").unwrap();
+        assert!(sees(&told, &flat));
+        fs::write(flat.join("more"), "x").unwrap();
+        assert!(sees(&told, &flat.join("more")));
+        w.watch(Folders { deep: [deep.clone()].into(), flat: [].into() });
+        std::thread::sleep(Duration::from_millis(100));
+        fs::rename(&deep, dir.join("moved")).unwrap();
+        fs::create_dir_all(deep.join("c")).unwrap();
+        assert!(sees(&told, &deep.join("c")));
+        fs::write(deep.join("c/file"), "x").unwrap();
+        assert!(sees(&told, &deep.join("c/file")));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

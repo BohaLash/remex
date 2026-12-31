@@ -227,7 +227,12 @@ impl Keymap {
         let empty = |v: &Value| v.is_null() || v.as_object().is_some_and(|m| m.is_empty());
         let same =
             |b: &&Binding| b.command == command && (b.args == *args || (empty(&b.args) && empty(args)));
-        let best = self.bindings.iter().rev().filter(same).min_by_key(|b| b.context.len())?;
+        let best = self
+            .bindings
+            .iter()
+            .rev()
+            .filter(same)
+            .min_by_key(|b| (b.context.len(), b.keys.iter().any(|k| k.name.starts_with("keypad_"))))?;
         // The keys may do something else by now.
         let taken = (self.by_first.get(&best.keys[0])?.iter().rev().map(|&i| &self.bindings[i]))
             .find(|b| b.keys == best.keys && b.context.is_empty());

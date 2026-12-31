@@ -4,7 +4,7 @@ use crate::app::{App, Effect};
 use crate::files::{OpenFlags, remember};
 use crate::plugin::Event;
 use crate::region::{Region, Selection};
-use crate::sidebar::Folder;
+use crate::sidebar::{Folder, path_text, text_path};
 use crate::view::ViewId;
 use crate::window::{Focus, Group, Layout, WindowId};
 use remex_config::{Map, Value, json};
@@ -21,11 +21,11 @@ fn text_list(v: Option<&Value>) -> Vec<String> {
 }
 
 fn paths(v: Option<&Value>) -> Vec<PathBuf> {
-    text_list(v).into_iter().map(PathBuf::from).collect()
+    text_list(v).iter().map(|t| text_path(t)).collect()
 }
 
 fn path_list(list: &[PathBuf]) -> Value {
-    Value::Array(list.iter().map(|p| p.to_string_lossy().as_ref().into()).collect())
+    Value::Array(list.iter().map(|p| path_text(p).as_str().into()).collect())
 }
 
 /// The project that a workspace of Sublime Text belongs to.
@@ -99,7 +99,7 @@ impl App {
         let (view, b) = (self.view(v), self.buffer(v));
         let mut m = Map::new();
         if let Some(f) = &b.file {
-            m.insert("file", f.to_string_lossy().as_ref());
+            m.insert("file", path_text(f));
         }
         if !b.name.is_empty() {
             m.insert("name", b.name.as_str());
@@ -158,7 +158,7 @@ impl App {
         m.insert("panel_height", f64::from(w.panel_height));
         m.insert("build_system", w.build_system.as_str());
         if let Some(p) = &w.project_file {
-            m.insert("project", p.to_string_lossy().as_ref());
+            m.insert("project", path_text(p));
         }
         if let Some(f) = w.frame {
             m.insert("frame", Value::Array(f.iter().map(|n| Value::Float(*n)).collect()));
@@ -274,7 +274,7 @@ impl App {
         w.build_system = v.str("build_system").unwrap_or("").to_owned();
         let folders = v.get("folders").map_or(&[][..], Value::items);
         w.side_bar.folders = folders.iter().filter_map(|f| Folder::from_value(f, None)).collect();
-        if let Some(p) = v.str("project").map(PathBuf::from) {
+        if let Some(p) = v.str("project").map(text_path) {
             let data = std::fs::read_to_string(&p).ok().and_then(|t| json::parse(&t).ok());
             w.project = data.and_then(Value::into_object);
             w.project_file = Some(p);
@@ -310,7 +310,7 @@ impl App {
 
     fn restore_view(&mut self, window: WindowId, s: &Value) -> ViewId {
         let v = self.new_view(None, None);
-        let file = s.str("file").map(PathBuf::from);
+        let file = s.str("file").map(text_path);
         let b = self.buffer_mut(v);
         b.file.clone_from(&file);
         b.name = s.str("name").unwrap_or("").to_owned();

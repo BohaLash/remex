@@ -1380,7 +1380,7 @@ fn own_buttons(name: &str) -> Screen {
 
 fn press_key(s: &mut Screen, name: &str) {
     let text = if name.chars().count() == 1 { name } else { "" };
-    let press = KeyPress { key: Key::new(0, name), text: text.to_owned() };
+    let press = KeyPress { key: Key::new(0, name), text: text.to_owned(), digit: None };
     assert!(s.ui.key(&mut s.t.app, &press), "nothing wants {name}");
     s.t.settle();
     s.draw();
@@ -1421,6 +1421,26 @@ fn menus_with_the_mouse() {
     assert!(s.sees("New File"));
 }
 
+/// Keys and clicks may come faster than the screen is drawn.
+#[test]
+fn menus_that_are_gone_are_not_clicked() {
+    let mut s = own_buttons("ui-menu-gone");
+    s.t.open("", "«abc»");
+    let escape = KeyPress { key: Key::new(0, "escape"), text: String::new(), digit: None };
+    for keys in 1..4 {
+        s.click((20.0, 17.0), 1, 0);
+        s.click_on("Edit");
+        let last = s.find("Convert Case");
+        s.press(last, 1, 0);
+        for _ in 0..keys {
+            s.ui.key(&mut s.t.app, &escape);
+        }
+        s.ui.mouse_up(&mut s.t.app, last, false);
+        s.ui.close_menu(&mut s.t.app);
+    }
+    assert_eq!(s.t.app.text(s.t.app.focused_view().unwrap()), "abc");
+}
+
 #[test]
 fn context_menus_choose_on_release() {
     let mut s = own_buttons("ui-menu-release");
@@ -1433,8 +1453,11 @@ fn context_menus_choose_on_release() {
         Effect::ContextMenu(_, name) => Some(name.clone()),
         _ => None,
     });
+    // The button may be up again before the menu opens.
+    s.ui.mouse_up(&mut s.t.app, at, false);
     s.ui.open_context_menu(&mut s.t.app, &name.unwrap());
-    s.release(at);
+    assert!(s.ui.by_mouse);
+    s.draw();
     assert!(s.ui.has_menu(), "a click leaves the menu open");
     let cut = s.find("Cut");
     s.ui.mouse_move(&mut s.t.app, cut);

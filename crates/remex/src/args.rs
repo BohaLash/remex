@@ -3,6 +3,7 @@
 use remex_config::{Map, Value, json};
 use remex_editor::files::{OpenFlags, parse_position};
 use remex_editor::project::project_of;
+use remex_editor::sidebar::{path_text, text_path};
 use remex_editor::{App, Effect, ViewId};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -80,7 +81,10 @@ impl Args {
             match text.as_str() {
                 _ if only_files || !text.starts_with('-') => {
                     // A file whose name has colons goes first.
-                    let whole = absolute(Path::new(&arg));
+                    let whole = (text.starts_with("file:///"))
+                        .then(|| remex_config::path_of_url(&text))
+                        .flatten()
+                        .unwrap_or_else(|| absolute(Path::new(&arg)));
                     a.open.push(match parse_position(&text) {
                         (file, Some(at)) if !whole.exists() => (absolute(Path::new(file)), Some(at)),
                         _ => (whole, None),
@@ -121,11 +125,7 @@ impl Args {
         let mut m = Map::new();
         let open = self.open.iter().map(|(p, at)| {
             let (line, column) = at.unwrap_or_default();
-            Value::Array(vec![
-                p.to_string_lossy().as_ref().into(),
-                (line as i64).into(),
-                (column as i64).into(),
-            ])
+            Value::Array(vec![path_text(p).as_str().into(), (line as i64).into(), (column as i64).into()])
         });
         m.insert("open", Value::Array(open.collect()));
         m.insert("commands", Value::Array(self.commands.iter().map(|c| c.as_str().into()).collect()));
@@ -160,7 +160,7 @@ impl Request {
         let mut views: Vec<ViewId> = vec![];
         for item in open {
             let [path, line, column] = item.items() else { continue };
-            let path = PathBuf::from(path.as_str().unwrap_or(""));
+            let path = text_path(path.as_str().unwrap_or(""));
             let is_project = path.extension().is_some_and(|e| e == "sublime-project");
             if path.is_dir() || is_project {
                 app.open_paths(window, &[path], get("add"));

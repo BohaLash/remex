@@ -177,10 +177,15 @@ impl Keyboard {
 
     /// The symbol of a key without any modifier, in one of the layouts.
     fn plain(&self, code: u32, layout: u32) -> u32 {
+        self.symbol(code, layout, 0)
+    }
+
+    /// The same with shift in the usual layouts, if the level is one.
+    fn symbol(&self, code: u32, layout: u32, level: u32) -> u32 {
         let mut syms = null();
         // Safety: the list belongs to the layout.
         unsafe {
-            let n = self.xkb.xkb_keymap_key_get_syms_by_level(self.keymap, code, layout, 0, &mut syms);
+            let n = self.xkb.xkb_keymap_key_get_syms_by_level(self.keymap, code, layout, level, &mut syms);
             if n > 0 { *syms } else { 0 }
         }
     }
@@ -249,7 +254,7 @@ impl Keyboard {
                     self.xkb.xkb_compose_state_reset(self.compose);
                     let bytes: Vec<u8> = out.iter().take(n.clamp(0, 63) as usize).map(|c| *c as u8).collect();
                     let text = String::from_utf8_lossy(&bytes).into_owned();
-                    Some(Pressed::Key(KeyPress { key: Key::new(0, &text), text }))
+                    Some(Pressed::Key(KeyPress { key: Key::new(0, &text), text, digit: None }))
                 }
                 // The keys do not go together.
                 3 => {
@@ -258,6 +263,13 @@ impl Keyboard {
                 }
                 _ => None,
             }
+        }
+    }
+
+    /// Drops the first keys of a letter that needs several.
+    pub fn forget_partial(&mut self) {
+        if !self.compose.is_null() {
+            unsafe { self.xkb.xkb_compose_state_reset(self.compose) };
         }
     }
 
@@ -271,13 +283,20 @@ impl Keyboard {
         if is_modifier(sym) {
             return Pressed::Nothing;
         }
-        if held & (mods::CTRL | mods::SUPER | mods::ALT) == 0
-            && let Some(p) = self.compose(sym)
-        {
+        if held & (mods::CTRL | mods::SUPER | mods::ALT) != 0 {
+            self.forget_partial();
+        } else if let Some(p) = self.compose(sym) {
             return p;
         }
         let Some(name) = self.name(code) else { return Pressed::Nothing };
-        Pressed::Key(KeyPress { key: Key::new(held, &name), text: self.text(sym) })
+        // French keyboards need shift for digits.
+        let digit = (10..20).contains(&code).then(|| usual(code)).flatten();
+        let shifted = |c| unsafe {
+            let layout = self.xkb.xkb_state_key_get_layout(self.state, code);
+            self.symbol(code, layout, 1) == c as u32
+        };
+        let digit = digit.filter(|c| shifted(*c)).map(|c| Key::new(held, &c.to_string()));
+        Pressed::Key(KeyPress { key: Key::new(held, &name), text: self.text(sym), digit })
     }
 }
 
@@ -410,11 +429,29 @@ mod tests {
     }
 
     #[test]
+    fn digits_with_shift() {
+        let digit = |layout, code| {
+            let mut k = keyboard(layout);
+            k.set_modifiers(CTRL, 0, 0, 0);
+            match k.press(code) {
+                Pressed::Key(p) => p.digit.map(|k| k.name),
+                p => panic!("{p:?}"),
+            }
+        };
+        assert_eq!(digit("fr", 10).as_deref(), Some("1"));
+        assert_eq!(digit("us", 10), None);
+        assert_eq!(digit("fr", 24), None);
+    }
+
+    #[test]
     fn composed_letters() {
         let mut k = keyboard("de");
         k.set_modifiers(0, 0, 0, 0);
         assert_eq!(k.press(21), Pressed::Partial);
         is(press(&mut k, 0, 0, 26), 0, "é", "é");
+        is(press(&mut k, 0, 0, 26), 0, "e", "e");
+        assert_eq!(k.press(21), Pressed::Partial);
+        k.forget_partial();
         is(press(&mut k, 0, 0, 26), 0, "e", "e");
     }
 }

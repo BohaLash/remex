@@ -118,6 +118,13 @@ pub(crate) fn wrap(p: &Painter, font: FontId, text: &str, width: f32) -> Vec<Str
     out
 }
 
+impl Menu {
+    /// What is on the screen may be older than the menu.
+    fn has(&self, level: usize, item: usize) -> bool {
+        self.levels.get(level).is_some_and(|l| item < l.items.len())
+    }
+}
+
 impl Ui {
     /// Shows a menu. Nothing happens if it has no items.
     pub fn open_menu(&mut self, app: &mut App, items: Vec<MenuItem>, at: Anchor) {
@@ -125,13 +132,14 @@ impl Ui {
         if !items.is_empty() {
             let levels = vec![Level::new(items, at, 0)];
             self.menu = Some(Menu { levels, opened: Instant::now(), pressed: false, hover: None });
+            app.redraw = true;
         }
     }
 
     /// Opens a context menu at the mouse, or at the caret for the keyboard.
     pub fn open_context_menu(&mut self, app: &mut App, name: &str) {
         let items = menu::load(app, name);
-        let mouse = self.mouse.filter(|_| self.is_held());
+        let mouse = self.mouse.filter(|_| self.by_mouse);
         let caret = || self.caret_rect(app).map_or(Anchor::At((20.0, 40.0)), Anchor::Below);
         let at = mouse.map_or_else(caret, Anchor::At);
         self.open_menu(app, items, at);
@@ -142,6 +150,9 @@ impl Ui {
         let items = menu::load(app, "Main");
         let first = |m: &MenuItem| m.caption.chars().next().map(|c| c.to_ascii_lowercase());
         let at = match letter {
+            // Others have the first letters of these.
+            Some('i' | 'I') => items.iter().position(|m| m.id == "find"),
+            Some('n' | 'N') => items.iter().position(|m| m.id == "preferences"),
             Some(c) => items.iter().position(|m| first(m) == Some(c.to_ascii_lowercase())),
             None => None,
         };
@@ -194,7 +205,7 @@ impl Ui {
     }
 
     fn answer(&mut self, app: &mut App, choice: usize) {
-        if !self.questions.is_empty() {
+        if self.questions.first().is_some_and(|q| choice < q.buttons.len()) {
             let q = self.questions.remove(0);
             app.redraw = true;
             (q.done)(app, choice);
@@ -272,6 +283,8 @@ impl Ui {
             }
             return true;
         };
+        // The mouse only counts again once it moves.
+        m.hover = None;
         let depth = m.levels.len();
         let level = m.levels.last_mut().expect("there is always one");
         match name {
@@ -309,7 +322,7 @@ impl Ui {
         let target = self.target(at).map(|t| t.1);
         let Some(m) = &mut self.menu else { return };
         match target {
-            Some(Target::MenuRow(l, i)) if l < m.levels.len() => {
+            Some(Target::MenuRow(l, i)) if m.has(l, i) => {
                 if m.hover.is_none_or(|h| (h.0, h.1) != (l, i)) {
                     m.hover = Some((l, i, Instant::now()));
                 }
@@ -359,7 +372,7 @@ impl Ui {
         match (target, &mut self.menu) {
             (Some(Target::MenuRow(l, i)), Some(m)) => {
                 m.pressed = true;
-                if *l < m.levels.len() && m.levels.get(l + 1).is_none_or(|n| n.from != *i) {
+                if m.has(*l, *i) && m.levels.get(l + 1).is_none_or(|n| n.from != *i) {
                     m.levels.truncate(l + 1);
                     m.levels[*l].selected = Some(*i).filter(|i| can_choose(&m.levels[*l].items[*i]));
                     self.enter_submenu(false);
@@ -372,7 +385,9 @@ impl Ui {
                 true
             }
             (Some(Target::Answer(i)), None) => {
-                self.questions[0].selected = *i;
+                if let Some(q) = self.questions.first_mut().filter(|q| *i < q.buttons.len()) {
+                    q.selected = *i;
+                }
                 true
             }
             _ => !self.questions.is_empty(),
@@ -381,7 +396,9 @@ impl Ui {
 
     pub(crate) fn release_float(&mut self, app: &mut App, target: Option<Target>, pressed: Option<Target>) {
         match (target, &mut self.menu) {
-            (Some(Target::MenuRow(l, i)), Some(m)) if m.pressed || m.opened.elapsed() > CLICK => {
+            (Some(Target::MenuRow(l, i)), Some(m))
+                if m.has(l, i) && (m.pressed || m.opened.elapsed() > CLICK) =>
+            {
                 m.pressed = true;
                 let item = &m.levels[l].items[i];
                 if l + 1 == m.levels.len() && item.children.is_empty() && can_choose(item) {
@@ -440,8 +457,7 @@ fn menu_level(ui: &mut Ui, p: &mut Painter, level: &mut Level, n: usize) -> Opti
     let small = p.props("quick_panel_path_label", Attrs::default());
     let (font, key_font) = (p.font(&label, 12.5), p.font(&small, 11.0));
     let height = |m: &MenuItem| if m.separator { LINE } else { ROW };
-    let keys: Vec<String> =
-        level.items.iter().map(|m| m.key.as_ref().map_or(String::new(), |k| k.label())).collect();
+    let keys: Vec<String> = level.items.iter().map(|m| m.keys.clone()).collect();
     let widest = |w: &mut dyn Iterator<Item = f32>| w.fold(0.0, f32::max);
     let names = widest(&mut level.items.iter().map(|m| p.text_width(font, &m.caption)));
     let hints = widest(&mut keys.iter().map(|k| p.text_width(key_font, k)));
@@ -626,8 +642,8 @@ pub(crate) fn own_menus(app: &App, items: &mut [MenuItem]) {
         && let Some(open) = file.iter().position(|m| m.command == "prompt_open")
     {
         let one = |caption: &str, command| {
-            let key = app.prefs.keymap.single_key_for(command, &Value::Null).cloned();
-            MenuItem { key, ..MenuItem::new(caption, command, &[]) }
+            let keys = app.prefs.keymap.keys_for(command, &Value::Null).unwrap_or_default();
+            MenuItem { keys, ..MenuItem::new(caption, command, &[]) }
         };
         file.splice(
             open..=open,
@@ -648,7 +664,7 @@ pub(crate) fn own_menus(app: &App, items: &mut [MenuItem]) {
             all.push(item);
         }
         for m in &mut all {
-            m.key = app.prefs.keymap.single_key_for(&m.command, &m.args).cloned();
+            m.keys = app.prefs.keymap.keys_for(&m.command, &m.args).unwrap_or_default();
         }
         items[i].children.splice(0..0, all);
     }

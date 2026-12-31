@@ -838,3 +838,85 @@ fn opens_huge_files_at_the_right_line() {
         t.app.close_view(v);
     }
 }
+
+#[test]
+fn a_file_has_one_text_in_all_windows() {
+    let mut t = Test::new("windows");
+    let file = t.file("a.txt", "one");
+    let first = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    let other = t.app.new_window();
+    let second = t.app.open_file(other, &file, Default::default()).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(t.app.view(first).buffer, t.app.view(second).buffer);
+    // Again in each window: no more tabs.
+    assert_eq!(t.app.open_file(t.w, &file, Default::default()), Some(first));
+    assert_eq!(t.app.open_file(other, &file, Default::default()), Some(second));
+}
+
+#[test]
+fn folders_below_others_are_watched_themselves() {
+    let mut t = Test::new("below");
+    let (a, b) = (t.file("p/a.txt", ""), t.file("p/sub/b.txt", ""));
+    t.app.open_file(t.w, &a, Default::default());
+    t.app.open_file(t.w, &b, Default::default());
+    let all = t.app.watched();
+    assert!(all.contains(a.parent().unwrap()));
+    assert_eq!(all.contains(b.parent().unwrap()), cfg!(not(target_os = "macos")));
+    // The whole folder is watched if it is open.
+    t.app.open_paths(t.w, &[t.home.join("p")], true);
+    assert!(!t.app.watched().contains(b.parent().unwrap()));
+}
+
+#[test]
+fn a_preview_of_goto_goes_with_it() {
+    let mut t = Test::new("preview");
+    let (a, b) = (t.file("p/a0.txt", ""), t.file("p/a1.txt", ""));
+    t.app.open_paths(t.w, &[t.home.join("p"), b], true);
+    t.settle();
+    t.keys("primary+p");
+    t.type_("a0");
+    assert!(t.app.view_of_file(&a).is_some());
+    t.keys("backspace");
+    t.type_("1");
+    t.keys("escape");
+    assert!(t.app.view_of_file(&a).is_none());
+    assert_eq!(t.app.window(t.w).unwrap().tabs().count(), 1);
+}
+
+#[test]
+fn pipes_and_missing_rights_open_no_tab() {
+    let mut t = Test::new("pipe");
+    let pipe = t.home.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|s| s.success()));
+    let before = t.app.window(t.w).unwrap().tabs().count();
+    assert_eq!(t.app.open_file(t.w, &pipe, Default::default()), None);
+    assert_eq!(t.app.window(t.w).unwrap().tabs().count(), before);
+    assert!(matches!(t.app.effects.last(), Some(Effect::Ask(text, ..)) if text.contains("pipe")));
+}
+
+#[test]
+fn a_new_file_that_another_program_makes_is_shown() {
+    let mut t = Test::new("made");
+    let file = t.home.join("new.txt");
+    let v = t.app.open_file(t.w, &file, Default::default()).unwrap();
+    std::fs::write(&file, "text").unwrap();
+    t.app.files_changed(&[file]);
+    t.settle();
+    assert_eq!(t.app.text(v), "text");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sessions_keep_names_that_are_no_text() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut t = Test::new("names");
+    let file = t.home.join(std::ffi::OsStr::from_bytes(b"caf\xE9.txt"));
+    std::fs::write(&file, "text").unwrap();
+    t.app.open_file(t.w, &file, Default::default());
+    let text = json::to_string(&t.app.session());
+    t.app.restore(&json::parse(&text).unwrap());
+    let last = t.app.windows.last().unwrap().active_view().unwrap();
+    assert_eq!(t.app.buffer(last).file.as_ref(), Some(&file));
+    assert_eq!(t.app.text(last), "text");
+}

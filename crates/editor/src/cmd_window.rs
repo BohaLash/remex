@@ -477,7 +477,23 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         "force_reopen_as" | "reopen" => {
             let encoding = args.str("encoding").and_then(remex_text::Encoding::from_name);
             if let Some(v) = active {
-                app.load_file(v, encoding);
+                let again = move |app: &mut App| {
+                    if app.views.contains_key(&v) {
+                        app.load_file(v, encoding);
+                    }
+                };
+                if !app.buffer(v).is_dirty() || app.buffer(v).file.is_none() {
+                    again(app);
+                    return true;
+                }
+                let name = app.buffer(v).display_name();
+                let text = format!("Load {name} again and lose your changes?");
+                let done = move |app: &mut App, choice: usize| {
+                    if choice == 0 {
+                        again(app);
+                    }
+                };
+                app.effects.push(Effect::Ask(text, vec!["Reload".into(), "Cancel".into()], Box::new(done)));
             }
         }
         "clone_file" => {
@@ -516,19 +532,19 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             let Some(at) = tab_at(app, w, args) else { return true };
             let x = app.window(w).expect("checked above");
             let group = &x.groups[x.group_of(at).unwrap_or(x.active_group)];
-            let i = group.tabs.iter().position(|v| *v == at).unwrap_or(0);
+            // The preview is the last one.
+            let tabs: Vec<ViewId> = group.tabs.iter().chain(&group.transient).copied().collect();
+            let i = tabs.iter().position(|v| *v == at).unwrap_or(0);
             let clean = |v: &ViewId| !app.buffer(*v).is_dirty();
             let deleted = |v: &ViewId| app.buffer(*v).file.as_ref().is_some_and(|f| !f.exists());
             let list: Vec<ViewId> = match name {
-                "close_others_by_index" => group.tabs.iter().copied().filter(|v| *v != at).collect(),
-                "close_to_right_by_index" => group.tabs[i..].iter().copied().skip(1).collect(),
+                "close_others_by_index" => tabs.iter().copied().filter(|v| *v != at).collect(),
+                "close_to_right_by_index" => tabs[i..].iter().copied().skip(1).collect(),
                 "close_selected" => group.selected.clone(),
-                "close_unselected" => {
-                    group.tabs.iter().copied().filter(|v| !group.selected.contains(v)).collect()
-                }
+                "close_unselected" => tabs.iter().copied().filter(|v| !group.selected.contains(v)).collect(),
                 "close_unmodified" => x.tabs().filter(clean).collect(),
                 "close_unmodified_to_right_by_index" => {
-                    group.tabs[i..].iter().copied().skip(1).filter(clean).collect()
+                    tabs[i..].iter().copied().skip(1).filter(clean).collect()
                 }
                 "close_deleted_files" => x.tabs().filter(deleted).collect(),
                 _ => x.tabs().collect(),
@@ -763,6 +779,10 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             let at = fields.iter().position(|f| x.panel_input == format!("{panel}:{f}")).unwrap_or(0) as i64;
             let to = (at + int("by").unwrap_or(1)).rem_euclid(fields.len() as i64) as usize;
             x.panel_input = format!("{panel}:{}", fields[to]);
+            if let Some(v) = x.widgets.get(&x.panel_input).copied() {
+                let end = app.buffer(v).rope.len();
+                app.select(v, vec![Region::new(0, end)]);
+            }
         }
         "build" => crate::exec::build(app, w, args),
         "exec" => crate::exec::exec(app, w, args),

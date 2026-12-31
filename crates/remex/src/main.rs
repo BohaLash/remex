@@ -29,13 +29,20 @@ fn bundle() -> Bundle {
 #[cfg(unix)]
 const SAVE_MEMORY: &str = "MallocSpaceEfficient";
 
+/// Set for an editor whose terminal waits for it to start.
+#[cfg(unix)]
+const STARTED: &str = "REMEX_STARTED_BY_TERMINAL";
+
 fn main() -> ExitCode {
     // Not for the programs that the editor starts.
     // Safety: there is only this thread yet.
     #[cfg(unix)]
-    unsafe {
+    let is_waited_for = unsafe {
         std::env::remove_var(SAVE_MEMORY);
-    }
+        std::env::var_os(STARTED).map(|_| std::env::remove_var(STARTED)).is_some()
+    };
+    #[cfg(not(unix))]
+    let is_waited_for = false;
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(a) => a,
         Err(text) => {
@@ -57,16 +64,21 @@ fn main() -> ExitCode {
         if let Some(code) = ipc::hand_over(&paths, &args) {
             return code;
         }
-        // The shell gets its prompt back right away.
-        if !args.foreground && !args.wait && ipc::from_terminal() && ipc::detach(&args) {
-            return ExitCode::SUCCESS;
+        // The shell gets its prompt back right away. Who waits for files does
+        // not wait for the editor to quit.
+        if !args.foreground && (args.wait || ipc::from_terminal()) {
+            if let Some(code) = ipc::detach(&paths, &args) {
+                return code;
+            }
+        } else if let Some(code) = ipc::become_first(&paths, &args) {
+            return code;
         }
     }
-    start(paths, args)
+    start(paths, args, is_waited_for)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn start(paths: Paths, args: Args) -> ExitCode {
+fn start(paths: Paths, args: Args, is_waited_for: bool) -> ExitCode {
     #[cfg(target_os = "linux")]
     use remex_linux as system;
     #[cfg(target_os = "macos")]
@@ -82,6 +94,9 @@ fn start(paths: Paths, args: Args) -> ExitCode {
             request.run(app, None);
         }),
         plugins: Box::new(move |app| {
+            if is_waited_for {
+                ipc::let_go();
+            }
             // Also without plugins, to remove one that makes trouble.
             remex_store::install(app);
             if !args.fresh {
@@ -95,7 +110,7 @@ fn start(paths: Paths, args: Args) -> ExitCode {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn start(_: Paths, _: Args) -> ExitCode {
+fn start(_: Paths, _: Args, _: bool) -> ExitCode {
     let _ = bundle;
     eprintln!("remex: there is no user interface for this system yet");
     ExitCode::FAILURE

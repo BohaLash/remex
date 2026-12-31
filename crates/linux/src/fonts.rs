@@ -439,9 +439,17 @@ impl Loaded {
     /// Finds the glyphs of a cluster and their places, for the size that is set.
     fn shape(&self, cluster: &str) -> (Vec<Shaped>, i32) {
         let plain = || {
-            let glyph = |c| Shaped { index: self.glyph_index(c), x: 0, y: 0 };
-            let list = cluster.chars().take(1).map(glyph).collect::<Vec<_>>();
-            (list, 0)
+            // Marks go over the character before them.
+            let (mut x, mut last, mut list) = (0, 0, vec![]);
+            for c in cluster.chars().filter(|c| !is_invisible(*c)) {
+                let index = self.glyph_index(c);
+                if !matches!(c, '\u{300}'..='\u{36F}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}') {
+                    last = x;
+                    x += (self.width(index) * self.size.get() as f32).round() as i32;
+                }
+                list.push(Shaped { index, x: last, y: 0 });
+            }
+            (list, x)
         };
         let Some(hb) = HarfBuzz::get() else { return plain() };
         // Safety: the buffer has what it is asked for, and is freed at the end.
@@ -474,9 +482,12 @@ impl Loaded {
 
     /// Does the font have all of what makes up a cluster?
     fn has(&self, cluster: &str) -> bool {
-        let invisible = |c: char| matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}');
-        cluster.chars().all(|c| invisible(c) || self.glyph_index(c) != 0)
+        cluster.chars().all(|c| is_invisible(c) || self.glyph_index(c) != 0)
     }
+}
+
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
 }
 
 /// Chooses a style of a font that has many in one file, from a text such as

@@ -11,6 +11,7 @@ use remex_config::{Map, Value};
 use remex_text::source::Stamp;
 use remex_text::{Encoding, FileSource, LineEnding, Rope, encoding, save, search};
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -58,11 +59,24 @@ struct Loaded {
     huge: Option<Arc<FileSource>>,
 }
 
+/// Pipes and devices may have no end, or wait forever.
+fn check_kind(meta: &std::fs::Metadata) -> std::io::Result<()> {
+    match meta.is_file() {
+        true => Ok(()),
+        false if meta.is_dir() => Err(std::io::Error::other("it is a folder")),
+        false => Err(std::io::Error::other("it is a pipe or device")),
+    }
+}
+
+/// Why a file cannot be opened. One that does not exist is a new one.
+fn why_not(path: &Path) -> Option<std::io::Error> {
+    let open = std::fs::metadata(path).and_then(|m| check_kind(&m)).and_then(|()| File::open(path));
+    open.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound)
+}
+
 fn load(path: &Path, fallback: Encoding, force: Option<Encoding>, huge_from: u64) -> std::io::Result<Loaded> {
     let meta = std::fs::metadata(path)?;
-    if meta.is_dir() {
-        return Err(std::io::Error::other("is a folder"));
-    }
+    check_kind(&meta)?;
     let stamp = Some(Stamp::of(&meta));
     if meta.len() >= huge_from && force.is_none() {
         let source = FileSource::open(path)?;
@@ -123,6 +137,14 @@ impl App {
                 v
             }
             None => {
+                if let Some(e) = why_not(&path) {
+                    let text = format!("Unable to open {}: {e}", path.display());
+                    match flags.transient || flags.background {
+                        true => self.status(Some(window), &text),
+                        false => self.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {}))),
+                    }
+                    return None;
+                }
                 let v = self.new_view(None, None);
                 self.buffer_mut(v).file = Some(path.clone());
                 self.add_tab(window, v, flags);
@@ -138,6 +160,15 @@ impl App {
         }
         self.redraw = true;
         Some(view)
+    }
+
+    /// Closes a preview that nobody wanted to keep.
+    pub(crate) fn drop_preview(&mut self, window: WindowId, view: ViewId) {
+        let Some(w) = self.window_mut(window) else { return };
+        let Some(g) = w.groups.iter_mut().find(|g| g.transient == Some(view)) else { return };
+        g.transient = None;
+        w.stack.retain(|v| *v != view);
+        self.drop_view(view);
     }
 
     /// Shows a tab that exists already; a preview may become a real tab.
@@ -339,7 +370,8 @@ impl App {
             let (v, b) = self.both(v);
             v.relayout(&b.rope, None);
             // Positions beyond the end move back into the text.
-            v.selection = v.selection.map(|r| Region::new(r.a.min(b.rope.len()), r.b.min(b.rope.len())));
+            let inside = |at: usize| b.rope.floor_char(at.min(b.rope.len()));
+            v.selection = v.selection.map(|r| Region::new(inside(r.a), inside(r.b)));
         }
         if is_huge {
             self.index_huge(view);
@@ -588,7 +620,8 @@ impl App {
             self.save_huge(view, path, then);
             return true;
         }
-        let result = save::save(&b.rope, &path, b.encoding, b.line_ending);
+        let atomic = self.view(view).settings.bool("atomic_save", true);
+        let result = save::save(&b.rope, &path, b.encoding, b.line_ending, atomic);
         let revision = self.buffer_mut(view).close_step();
         let ok = self.saved(view, &path, revision, result);
         then(self, ok);
@@ -827,16 +860,19 @@ impl App {
         if b.saving.is_some() {
             return;
         }
-        let (Some(path), Some(stamp)) = (&b.file, b.stamp) else { return };
+        let Some(path) = &b.file else { return };
+        // A new file has none, and another program may make it meanwhile.
+        let stamp = b.stamp;
         let now = Stamp::read(path);
-        let missing = now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let missing =
+            stamp.is_some() && now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         if missing != b.missing {
             self.buffer_mut(view).missing = missing;
             self.redraw = true;
         }
         let Ok(now) = now else { return };
         let b = self.buffer(view);
-        if now == stamp {
+        if Some(now) == stamp {
             return;
         }
         if b.is_dirty() {

@@ -484,6 +484,12 @@ impl Inner {
         weak.upgrade().expect("the connection is open while this runs")
     }
 
+    fn forget_partial(&mut self) {
+        if let Some(k) = &mut self.keys {
+            k.forget_partial();
+        }
+    }
+
     fn mouse_moved(&mut self) {
         let held = self.held();
         let Some(id) = self.mouse.over else { return };
@@ -1291,6 +1297,7 @@ on!(wl_pointer::WlPointer, (), |i, pointer, e, _| {
             let Some((id, at)) = i.mouse_place() else { return };
             if state == WEnum::Value(ButtonState::Pressed) {
                 i.mouse.pressed = serial;
+                i.forget_partial();
                 i.events.push(Event::Pressed(id, at, button, held, time));
             } else {
                 i.events.push(Event::Released(id, at, button, held));
@@ -1384,6 +1391,7 @@ on!(wl_keyboard::WlKeyboard, (), |i, _, e, _| {
         }
         E::Leave { .. } => {
             i.repeating = None;
+            i.forget_partial();
             if let Some(id) = i.focus.take() {
                 i.events.push(Event::Focus(id, false));
             }

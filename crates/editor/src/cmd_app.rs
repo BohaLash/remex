@@ -47,7 +47,8 @@ pub fn run(app: &mut App, name: &str, args: &Value) -> bool {
             if app.macros.recording {
                 app.macros.steps.clear();
             }
-            app.status(None, if app.macros.recording { "Recording macro" } else { "Macro recorded" });
+            // While it does, the status bar says so all the time.
+            app.status(None, if app.macros.recording { "" } else { "Macro recorded" });
         }
         "save_macro" => save_macro(app),
         "clear_recent_files" => {
@@ -103,13 +104,15 @@ impl App {
                 return self.close_views(lost, Box::new(App::quit));
             }
             if let Err(e) = self.save_session() {
-                let text = format!("The session could not be saved: {e}. Quit anyway?");
-                let done = |app: &mut App, choice: usize| {
-                    if choice == 0 {
-                        app.effects.push(Effect::Quit);
-                    }
+                let text =
+                    format!("The session could not be saved: {e}. Unsaved text will be lost if you quit.");
+                let done = |app: &mut App, choice: usize| match choice {
+                    0 => app.quit(),
+                    1 => app.effects.push(Effect::Quit),
+                    _ => {}
                 };
-                self.effects.push(Effect::Ask(text, vec!["Quit".into(), "Cancel".into()], Box::new(done)));
+                let buttons = ["Try Again", "Quit Anyway", "Cancel"].map(str::to_owned).to_vec();
+                self.effects.push(Effect::Ask(text, buttons, Box::new(done)));
                 return;
             }
             self.emit(Event::Exit);

@@ -669,7 +669,8 @@ impl Shell {
     fn edge_at(p: &Placement, (x, y): Point) -> Option<Edge> {
         let ([left, top, right, bottom], (w, h)) = (p.edges(), p.size);
         let inside = if p.shadow && p.is_free() { 3.0 } else { 5.0 };
-        let (l, r) = (left && x < inside, right && x >= w - inside);
+        // The scroll bar needs the most of its place.
+        let (l, r) = (left && x < inside, right && x >= w - inside.min(3.0));
         let (t, b) = (top && y < inside, bottom && y >= h - inside);
         if !(l || r || t || b) {
             return None;
@@ -792,6 +793,7 @@ impl Shell {
         }
         let app = &mut self.app;
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        w.ui.by_mouse = false;
         if w.ui.takes_keys() && w.ui.key(app, p) {
             return;
         }
@@ -928,7 +930,7 @@ impl Shell {
             Effect::OpenUrl(url) => desktop::open(&url, self.token()),
             Effect::Reveal(p) => {
                 let token = self.token();
-                let folder = p.parent().unwrap_or(&p).to_owned();
+                let folder = if p.is_dir() { &p } else { p.parent().unwrap_or(&p) }.to_owned();
                 let otherwise = move || desktop::open(&folder.to_string_lossy(), None);
                 match &mut self.bus {
                     Some(b) => b.reveal(&p, token, otherwise),
@@ -1021,11 +1023,26 @@ impl Shell {
     }
 
     fn dialog(&mut self, window: WindowId, dialog: FileDialog, done: PathsDone) {
+        // There is no dialog for both at once.
+        if let FileDialog::Open { folders: true, files: true, multiple, directory } = dialog {
+            let answer = move |app: &mut App, choice: usize| {
+                let (folders, files) = (choice == 0, choice == 1);
+                match choice {
+                    0 | 1 => {
+                        let dialog = FileDialog::Open { folders, files, multiple, directory };
+                        app.effects.push(Effect::Dialog(window, dialog, done));
+                    }
+                    _ => done(app, vec![]),
+                }
+            };
+            let buttons = ["Folder", "File", "Cancel"].map(str::to_owned).to_vec();
+            let text = "Do you want to open a folder or a file?".to_owned();
+            return self.app.effects.push(Effect::Ask(text, buttons, Box::new(answer)));
+        }
         let Some(bus) = &mut self.bus else { return self.other_dialog(window, dialog, done) };
         let (title, choice) = match &dialog {
-            // There is no dialog for both at once.
-            FileDialog::Open { folders, files, multiple, directory } => {
-                let folders = *folders && !files;
+            FileDialog::Open { folders, multiple, directory, .. } => {
+                let folders = *folders;
                 let title = if folders { "Open Folder" } else { "Open File" };
                 (title, Choice::Open { folders, multiple: *multiple, directory: directory.clone() })
             }

@@ -565,6 +565,9 @@ impl App {
         for b in self.buffers.values_mut() {
             b.highlighter.set_metadata(meta.clone());
         }
+        // It also tells which names are symbols.
+        self.index.forget_files();
+        self.windows.iter().map(|w| w.id).collect::<Vec<_>>().into_iter().for_each(|w| self.index_folders(w));
         self.redraw = true;
     }
 

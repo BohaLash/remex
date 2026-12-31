@@ -6,14 +6,16 @@ use crate::display::Event;
 use remex_editor::WindowId;
 use remex_ui::Rect;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use x11rb::protocol::Event as X;
+use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{ConnectionExt as _, *};
 use x11rb::rust_connection::RustConnection;
 use x11rb::x11_utils::X11Error;
 use xim::x11rb::X11rbClient;
 use xim::{
-    AHashMap, AttributeName, Client, ClientError, ClientHandler, CommitData, Feedback, ForwardEventFlag,
-    InputStyle, PreeditDrawStatus, Request,
+    AHashMap, AttributeName, Client, ClientCore, ClientError, ClientHandler, CommitData, Feedback,
+    ForwardEventFlag, InputStyle, PreeditDrawStatus, Request,
 };
 
 type Server = X11rbClient<Rc<RustConnection>>;
@@ -28,13 +30,19 @@ pub struct Method {
 #[derive(Default)]
 struct State {
     im: u16,
-    /// For the window that has the keys.
-    ic: Option<u16>,
+    /// One for each window, as long as that is there: servers remember in them
+    /// whether the user switched the input method on.
+    contexts: AHashMap<Window, u16>,
+    /// The window for which a context was asked for.
+    asking: Option<Window>,
     ready: bool,
+    /// The one that has the keys and a caret, or zero.
     window: Window,
-    asked_for: Window,
     caret: (i16, i16),
     composed: Vec<char>,
+    /// When unfinished text was dropped. What comes until the server knows is
+    /// old.
+    reset: Option<Instant>,
     out: Vec<Said>,
 }
 
@@ -45,15 +53,17 @@ enum Said {
 }
 
 impl State {
-    /// Asks for a context of the window, after the old one is gone.
+    /// The context that gets the keys.
+    fn context(&self) -> Option<u16> {
+        self.contexts.get(&self.window).copied()
+    }
+
+    /// Asks for a context of the window if it has none.
     fn create(&mut self, client: &mut Server) -> Done {
-        if !self.ready || self.window == 0 || self.asked_for == self.window {
+        if !self.ready || self.window == 0 || self.asking.is_some() || self.context().is_some() {
             return Ok(());
         }
-        if let Some(ic) = self.ic.take() {
-            client.destroy_ic(self.im, ic)?;
-        }
-        self.asked_for = self.window;
+        self.asking = Some(self.window);
         let caret = xim::Point { x: self.caret.0, y: self.caret.1 };
         let wanted = client
             .build_ic_attributes()
@@ -65,6 +75,35 @@ impl State {
             })
             .build();
         client.create_ic(self.im, wanted)
+    }
+
+    /// Moves the keys to another window, or to none.
+    fn focus(&mut self, client: &mut Server, window: Window) -> Done {
+        if let Some(ic) = self.context() {
+            self.drop_text(client)?;
+            client.unset_focus(self.im, ic)?;
+        }
+        self.window = window;
+        // It is told again.
+        self.caret = (i16::MIN, i16::MIN);
+        match self.context() {
+            Some(ic) => client.set_focus(self.im, ic),
+            None => self.create(client),
+        }
+    }
+
+    /// Ends unfinished text without taking it.
+    fn drop_text(&mut self, client: &mut Server) -> Done {
+        let (true, Some(ic)) = (!self.composed.is_empty(), self.context()) else { return Ok(()) };
+        self.composed.clear();
+        self.reset = Some(Instant::now());
+        client.send_req(Request::ResetIc { input_method_id: self.im, input_context_id: ic })
+    }
+
+    /// Is what comes for this context still wanted?
+    fn is_wanted(&self, ic: u16) -> bool {
+        const LONGEST: Duration = Duration::from_millis(500);
+        self.context() == Some(ic) && self.reset.is_none_or(|t| t.elapsed() > LONGEST)
     }
 
     fn compose(&mut self, text: Vec<char>, caret: usize) {
@@ -98,15 +137,23 @@ impl ClientHandler<Server> for State {
     }
 
     fn handle_create_ic(&mut self, client: &mut Server, im: u16, ic: u16) -> Done {
-        if self.asked_for != self.window {
-            client.destroy_ic(im, ic)?;
-            return self.create(client);
+        match self.asking.take() {
+            // That one is closed already.
+            None | Some(0) => client.destroy_ic(im, ic)?,
+            Some(w) => {
+                self.contexts.insert(w, ic);
+                if w == self.window {
+                    return client.set_focus(im, ic);
+                }
+            }
         }
-        self.ic = Some(ic);
-        client.set_focus(im, ic)
+        self.create(client)
     }
 
-    fn handle_commit(&mut self, _: &mut Server, _: u16, _: u16, text: &str) -> Done {
+    fn handle_commit(&mut self, _: &mut Server, _: u16, ic: u16, text: &str) -> Done {
+        if !self.is_wanted(ic) {
+            return Ok(());
+        }
         self.compose(vec![], 0);
         self.out.push(Said::Text(text.to_owned()));
         Ok(())
@@ -130,7 +177,7 @@ impl ClientHandler<Server> for State {
         &mut self,
         _: &mut Server,
         _: u16,
-        _: u16,
+        ic: u16,
         caret: i32,
         first: i32,
         len: i32,
@@ -138,6 +185,9 @@ impl ClientHandler<Server> for State {
         text: &str,
         _: Vec<Feedback>,
     ) -> Done {
+        if !self.is_wanted(ic) {
+            return Ok(());
+        }
         let mut all = self.composed.clone();
         let first = (first.max(0) as usize).min(all.len());
         let end = (first + len.max(0) as usize).min(all.len());
@@ -146,21 +196,24 @@ impl ClientHandler<Server> for State {
         Ok(())
     }
 
-    fn handle_preedit_done(&mut self, _: &mut Server, _: u16, _: u16) -> Done {
-        self.compose(vec![], 0);
+    fn handle_preedit_done(&mut self, _: &mut Server, _: u16, ic: u16) -> Done {
+        if self.is_wanted(ic) {
+            self.compose(vec![], 0);
+        }
         Ok(())
     }
 }
 
-/// Can the text in a message be read? The library ends the program otherwise.
-fn is_readable(bytes: &[u8]) -> bool {
+/// The message, if its text can be read. The library ends the program otherwise.
+fn readable(bytes: &[u8]) -> Option<Request> {
     let good = |text: &[u8]| xim_ctext::compound_text_to_utf8(text).is_ok();
-    match xim::read(bytes) {
-        Ok(Request::Commit { data: CommitData::Chars { commited, .. }, .. }) => good(&commited),
-        Ok(Request::PreeditDraw { preedit_string, .. }) => good(&preedit_string),
-        Ok(_) => true,
-        Err(_) => false,
-    }
+    let request = xim::read(bytes).ok()?;
+    let is_good = match &request {
+        Request::Commit { data: CommitData::Chars { commited, .. }, .. } => good(commited),
+        Request::PreeditDraw { preedit_string, .. } => good(preedit_string),
+        _ => true,
+    };
+    is_good.then_some(request)
 }
 
 impl X11 {
@@ -168,7 +221,22 @@ impl X11 {
         self.asked_method = true;
         // Most people have none.
         let name = std::env::var("XMODIFIERS").unwrap_or_default();
-        if name.strip_prefix("@im=").is_none_or(|n| n.is_empty() || n == "none" || n == "local") {
+        let name = name.strip_prefix("@im=").filter(|n| !matches!(*n, "" | "none" | "local"));
+        let Some(name) = name else { return };
+        if self.method_selection == 0
+            && let Some(a) = self.c.intern_atom(false, format!("@server={name}").as_bytes()).ok()
+            && let Ok(a) = a.reply()
+        {
+            // It may start later, or again.
+            self.method_selection = a.atom;
+            let change = SelectionEventMask::SET_SELECTION_OWNER
+                | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                | SelectionEventMask::SELECTION_CLIENT_CLOSE;
+            drop(self.c.xfixes_select_selection_input(self.root, a.atom, change));
+        }
+        // The library would wait for an answer if there is none.
+        let owner = self.c.get_selection_owner(self.method_selection).ok().and_then(|o| o.reply().ok());
+        if owner.is_none_or(|o| o.owner == x11rb::NONE) {
             return;
         }
         let client = X11rbClient::init(self.c.clone(), self.screen, None);
@@ -193,8 +261,11 @@ impl X11 {
                 8 => Some(m.data.as_data8().to_vec()),
                 _ => None,
             };
-            if bytes.is_some_and(|b| !is_readable(&b)) {
-                return None;
+            if let Some(b) = bytes {
+                let request = readable(&b)?;
+                if let (Request::ResetIcReply { .. }, Some(m)) = (request, &mut self.method) {
+                    m.state.reset = None;
+                }
             }
         }
         let m = self.method.as_mut()?;
@@ -205,7 +276,7 @@ impl X11 {
             Ok(true) => None,
             Err(ClientError::XimError(..) | ClientError::InvalidReply) => None,
             Err(_) => {
-                self.method = None;
+                self.lose_method();
                 None
             }
         }
@@ -226,10 +297,10 @@ impl X11 {
     /// Lets the input method see a key first. Returns whether it does.
     pub(super) fn forward(&mut self, e: &KeyPressEvent) -> bool {
         let Some(m) = &mut self.method else { return false };
-        let Some(ic) = m.state.ic else { return false };
+        let Some(ic) = m.state.context() else { return false };
         let sent = m.client.forward_event(m.state.im, ic, ForwardEventFlag::empty(), e);
         if sent.is_err() {
-            self.method = None;
+            self.lose_method();
         }
         self.method.is_some()
     }
@@ -239,33 +310,44 @@ impl X11 {
         const SEND_EVENT: u8 = 25;
         let to_nobody = e.error_kind == x11rb::protocol::ErrorKind::Window && e.major_opcode == SEND_EVENT;
         if to_nobody && self.method.is_some() && self.windows.iter().all(|w| w.x != e.bad_value) {
-            self.method = None;
+            self.lose_method();
             self.asked_method = false;
+        }
+    }
+
+    /// The input method ended, or another one took its place.
+    pub(super) fn methods_changed(&mut self) {
+        self.lose_method();
+        self.asked_method = false;
+    }
+
+    /// Goes on without input method. What it had not finished is kept.
+    fn lose_method(&mut self) {
+        let Some(m) = self.method.take().filter(|m| !m.state.composed.is_empty()) else { return };
+        if let Some(id) = self.focus {
+            self.out.push(Event::Committed(id, m.state.composed.into_iter().collect()));
         }
     }
 
     pub(super) fn focus_method(&mut self, window: Option<Window>) {
         let Some(m) = &mut self.method else { return };
         let window = window.unwrap_or(0);
-        if window == m.state.window {
-            return;
-        }
-        m.state.window = window;
-        if window == 0 {
-            m.state.asked_for = 0;
-            if let Some(ic) = m.state.ic.take() {
-                let _ = m.client.destroy_ic(m.state.im, ic);
-            }
-            m.state.compose(vec![], 0);
-            self.handle_said();
-        } else {
-            let _ = m.state.create(&mut m.client);
+        if window != m.state.window {
+            let _ = m.state.focus(&mut m.client, window);
         }
     }
 
+    /// A window is closed.
     pub(super) fn leave_method(&mut self, window: Window) {
-        if self.method.as_ref().is_some_and(|m| m.state.window == window) {
-            self.focus_method(None);
+        let Some(m) = &mut self.method else { return };
+        if m.state.window == window {
+            let _ = m.state.focus(&mut m.client, 0);
+        }
+        if m.state.asking == Some(window) {
+            m.state.asking = Some(0);
+        }
+        if let Some(ic) = m.state.contexts.remove(&window) {
+            let _ = m.client.destroy_ic(m.state.im, ic);
         }
     }
 
@@ -285,7 +367,7 @@ impl X11 {
         let Some(m) = &mut self.method else { return };
         if m.state.caret != caret {
             m.state.caret = caret;
-            let Some(ic) = m.state.ic else { return };
+            let Some(ic) = m.state.context() else { return };
             let caret = xim::Point { x: caret.0, y: caret.1 };
             let build = m.client.build_ic_attributes();
             let place = build.nested_list(AttributeName::PreeditAttributes, |b| {
@@ -296,13 +378,10 @@ impl X11 {
         }
     }
 
-    /// Drops unfinished text with a new context.
-    pub(super) fn restart_method(&mut self, _id: WindowId) {
-        let Some(m) = &mut self.method else { return };
-        if !m.state.composed.is_empty() {
-            m.state.composed.clear();
-            m.state.asked_for = 0;
-            let _ = m.state.create(&mut m.client);
+    /// Drops unfinished text: the editor has it already.
+    pub(super) fn restart_method(&mut self) {
+        if let Some(m) = &mut self.method {
+            let _ = m.state.drop_text(&mut m.client);
         }
     }
 }

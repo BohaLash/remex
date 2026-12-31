@@ -40,8 +40,12 @@ pub fn is_wide(c: char) -> bool {
 
 /// Characters that attach to the one before.
 pub fn is_extender(c: char) -> bool {
+    // The blocks of Indian scripts have their vowel signs at the same places.
+    if let 0x900..=0xD7F = c as u32 {
+        return matches!(c as u32 % 0x80, 0x01..=0x03 | 0x3C | 0x3E..=0x4D | 0x51..=0x57 | 0x62 | 0x63);
+    }
     matches!(c as u32, 0x300..=0x36F | 0x483..=0x489 | 0x591..=0x5BD | 0x610..=0x61A | 0x64B..=0x65F
-        | 0x93C | 0x941..=0x94D | 0xE31 | 0xE34..=0xE3A | 0xE47..=0xE4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
+        | 0xE31 | 0xE34..=0xE3A | 0xE47..=0xE4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
         | 0x200C | 0x200D | 0x20D0..=0x20FF | 0x302A..=0x302F | 0x3099 | 0x309A | 0xFE00..=0xFE0F
         | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
 }
@@ -52,10 +56,20 @@ pub fn cluster_len(text: &str) -> usize {
     let mut chars = text.char_indices();
     let Some((_, first)) = chars.next() else { return 0 };
     let flag = |c: char| matches!(c as u32, 0x1F1E6..=0x1F1FF);
+    // Consonants join after a sign that takes away the vowel.
+    let conjunct = |a: char, b: char| {
+        let (a, b) = (a as u32, b as u32);
+        a / 0x80 == b / 0x80
+            && matches!(a, 0x94D | 0x9CD | 0xACD | 0xC4D)
+            && (0x15..=0x39).contains(&(b % 0x80))
+    };
     let mut prev = first;
     let mut flags = usize::from(flag(first));
     for (i, c) in chars {
-        let joined = is_extender(c) || prev == '\u{200D}' || (flag(c) && flag(prev) && flags % 2 == 1);
+        let joined = is_extender(c)
+            || prev == '\u{200D}'
+            || conjunct(prev, c)
+            || (flag(c) && flag(prev) && flags % 2 == 1);
         if !joined || first.is_ascii_control() {
             return i;
         }

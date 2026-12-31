@@ -16,7 +16,9 @@ files=$all/files
 # All of this only makes the program smaller. What draws and what colors text is
 # still made for speed, and nothing that was measured got slower.
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-small() { echo "--config profile.release.package.$1.opt-level=\"s\""; }
+small() { for name; do echo "--config profile.release.package.$name.opt-level=\"s\""; done; }
+# These run so seldom that only their size counts.
+tiny() { for name; do echo "--config profile.release.package.$name.opt-level=\"z\""; done; }
 flags="-Clink-arg=-Wl,--no-eh-frame-hdr,-T,$PWD/scripts/linux.ld"
 case $processor in
 	x86_64) deb=amd64 flags="$flags -Cllvm-args=-inline-threshold=50 -Clink-arg=-Wl,--icf=all" ;;
@@ -25,7 +27,9 @@ case $processor in
 esac
 # shellcheck disable=SC2046
 RUSTFLAGS="${RUSTFLAGS:-} $flags" cargo build --release -p remex --target "$target" \
-	$(small remex-editor) $(small remex-ui) $(small remex-theme)
+	$(small remex-editor remex-ui remex-theme) \
+	$(tiny remex-store remex-legacy remex-lua mlua x11rb x11rb-protocol xim xim-parser \
+		wayland-client wayland-backend wayland-protocols)
 
 rm -rf "$all" "$dist/deb"
 share=$files/share

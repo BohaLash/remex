@@ -1,7 +1,10 @@
 //! The user interface of a window, independent of the platform: it turns the
 //! state of the editor into shapes, and mouse events into commands.
 
+pub mod atlas;
 mod chrome;
+pub mod controls;
+pub mod float;
 mod html;
 pub mod menu;
 mod overlay;

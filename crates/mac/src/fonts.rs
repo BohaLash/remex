@@ -1,6 +1,5 @@
 //! Fonts and glyph bitmaps from Core Text.
 
-use crate::atlas::Atlas;
 use objc2_app_kit::NSBitmapImageRep;
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFRange, CFRetained, CFString, CFType, CGFloat, CGPoint, CGRect, CGSize,
@@ -16,6 +15,7 @@ use objc2_foundation::NSData;
 use remex_config::Settings;
 use remex_editor::layout::Measure;
 use remex_theme::Image;
+use remex_ui::atlas::Atlas;
 use remex_ui::{Backend, FontId, FontMetrics, FontSpec, Sprite};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -372,7 +372,7 @@ impl Backend for Fonts {
         }
         let sprite = load().filter(|i| i.width > 0 && i.height > 0).and_then(|mut i| {
             let size = [i.width as f32, i.height as f32];
-            while i.width.max(i.height) > crate::atlas::SIZE / 2 {
+            while i.width.max(i.height) > remex_ui::atlas::SIZE / 2 {
                 i = half(&i);
             }
             let (w, h) = (i.width, i.height);

@@ -31,6 +31,11 @@ pub trait Platform {
     fn measure(&self, settings: &Settings) -> Rc<dyn Measure>;
     fn clipboard(&self) -> Option<String>;
     fn set_clipboard(&self, text: &str);
+    /// The text that was selected last, in systems that paste it with the
+    /// middle button of the mouse.
+    fn selected_elsewhere(&self) -> Option<String> {
+        None
+    }
     /// Wakes the main thread to run tasks.
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync>;
     /// Finds misspelled words in the background. Without a language it is found
@@ -71,6 +76,9 @@ pub enum Effect {
     Trash(PathBuf),
     ContextMenu(WindowId, String),
     FullScreen(WindowId),
+    Minimize(WindowId),
+    /// Makes a window as large as the screen, or as it was before.
+    Maximize(WindowId),
     MenuChanged,
     ThemeChanged,
     Quit,
@@ -163,6 +171,11 @@ pub struct App {
     /// Save the session now and then, not only when quitting.
     pub keeps_session: bool,
     pub(crate) session_due: bool,
+    /// Where there is no menu without a window, closing the last one quits.
+    pub quits_with_last_window: bool,
+    /// Allows us to come to the front. Some desktops want this from whoever
+    /// asked us to open something.
+    pub activation: Option<String>,
     /// Whoever waits for files to be closed.
     pub(crate) waiting: Vec<(Vec<ViewId>, Box<dyn FnOnce()>)>,
     /// Keys typed so far of a longer binding.
@@ -223,6 +236,8 @@ impl App {
             written: HashMap::new(),
             keeps_session: false,
             session_due: false,
+            quits_with_last_window: false,
+            activation: None,
             waiting: vec![],
             pending_keys: vec![],
             redraw: true,
@@ -398,6 +413,16 @@ impl App {
         layers.push(self.prefs.syntax_settings(b.syntax()));
         layers.push(b.settings.clone());
         layers
+    }
+
+    /// The platform draws other fonts now, though the settings did not change.
+    pub fn fonts_changed(&mut self) {
+        for id in self.views.keys().copied().collect::<Vec<_>>() {
+            let measure = self.platform.measure(&self.views[&id].settings);
+            let (v, b) = self.both(id);
+            v.relayout(&b.rope, Some(measure));
+        }
+        self.redraw = true;
     }
 
     /// Computes the settings of a view anew.

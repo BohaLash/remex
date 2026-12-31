@@ -720,16 +720,7 @@ impl Win {
     fn update_title(&mut self, app: &App) {
         let Some(window) = app.window(self.id) else { return };
         let view = window.active_view();
-        let folder = window.side_bar.folders.first().and_then(|f| f.path.file_name());
-        let project = window.project_file.as_ref().and_then(|p| p.file_stem()).or(folder);
-        let project = project.map(|p| p.to_string_lossy().into_owned());
-        let name = view.map(|v| app.buffer(v).title());
-        let title = match (name, project) {
-            (Some(n), Some(p)) => format!("{n} — {p}"),
-            (Some(n), None) => n,
-            (None, Some(p)) => p,
-            (None, None) => "Remex".into(),
-        };
+        let title = app.window_title(self.id);
         // Tabs take the place of the title and its icon. The title is still in
         // the Window menu.
         let tabs = window.has_tab_bar() && self.ui.title_bar.0 > 0.0;
@@ -829,6 +820,16 @@ fn run_effect(e: Effect) {
         Effect::FullScreen(id) => {
             if let Some(w) = ns_window(id) {
                 w.toggleFullScreen(None);
+            }
+        }
+        Effect::Minimize(id) => {
+            if let Some(w) = ns_window(id) {
+                w.miniaturize(None);
+            }
+        }
+        Effect::Maximize(id) => {
+            if let Some(w) = ns_window(id) {
+                w.zoom(None);
             }
         }
         Effect::MenuChanged => {
@@ -1098,17 +1099,9 @@ fn file_dialog(
     }
 }
 
-/// The first sentence or paragraph is the title of a dialog, whichever is
-/// shorter.
-fn split_title(text: &str) -> (&str, &str) {
-    let first = text.split("\n\n").next().unwrap_or(text);
-    let end = first.find(". ").map_or(first.len(), |i| i + 1);
-    (&text[..end], text[end..].trim_start())
-}
-
 fn ask(mtm: MainThreadMarker, text: &str, buttons: &[String], done: ChoiceDone) {
     let alert = NSAlert::new(mtm);
-    let (title, rest) = split_title(text);
+    let (title, rest) = remex_ui::float::split_title(text);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(rest));
     for (i, b) in buttons.iter().enumerate() {
@@ -1432,20 +1425,5 @@ impl Delegate {
             );
         }
         this
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::split_title;
-
-    #[test]
-    fn titles_of_dialogs() {
-        assert_eq!(split_title("Quit?"), ("Quit?", ""));
-        assert_eq!(split_title("It is there. Remove it."), ("It is there.", "Remove it."));
-        assert_eq!(
-            split_title("Install “x” 1.0?\n\nFrom y. Not z.\n\nA. B"),
-            ("Install “x” 1.0?", "From y. Not z.\n\nA. B")
-        );
     }
 }

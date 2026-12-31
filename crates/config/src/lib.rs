@@ -40,5 +40,29 @@ pub fn file_url(path: &std::path::Path) -> String {
     out
 }
 
+/// The file that has this address, if it is one.
+pub fn path_of_url(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.strip_prefix("file:")?;
+    // The name of a computer may be in front of the path.
+    let path = match rest.strip_prefix("//") {
+        Some(r) => &r[r.find('/')?..],
+        None => rest,
+    };
+    let (b, mut out) = (path.as_bytes(), vec![]);
+    let mut i = 0;
+    while i < b.len() {
+        let code = path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match code.filter(|_| b[i] == b'%') {
+            Some(c) => (out.push(c), i += 3).0,
+            None => (out.push(b[i]), i += 1).0,
+        }
+    }
+    #[cfg(unix)]
+    let path = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out).into();
+    #[cfg(not(unix))]
+    let path = String::from_utf8_lossy(&out).into_owned().into();
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests;

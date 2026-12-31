@@ -1,5 +1,6 @@
 //! What lies on top of the window: lists with an input, completions, popups.
 
+use crate::float;
 use crate::html;
 use crate::paint::Painter;
 use crate::panel;
@@ -22,6 +23,7 @@ pub fn draw(ui: &mut Ui, p: &mut Painter, app: &mut App) {
     let taken = completions(ui, p, app);
     popup(ui, p, app, taken);
     list(ui, p, app);
+    float::draw(ui, p);
 }
 
 fn shadow(p: &mut Painter, r: Rect) {

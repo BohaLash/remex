@@ -18,7 +18,12 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-type Res<T> = Result<T, ParseError>;
+/// What is wrong and where. It costs nothing to make, as many are only made to
+/// find out that something is not a key.
+#[derive(Clone, Copy)]
+struct Fail(&'static str, usize);
+
+type Res<T> = Result<T, Fail>;
 
 struct Parser<'a> {
     src: &'a [u8],
@@ -27,8 +32,15 @@ struct Parser<'a> {
     depth: usize,
 }
 
-pub fn parse(text: &str) -> Res<Value> {
+pub fn parse(text: &str) -> Result<Value, ParseError> {
     let text = text.trim_start_matches('\u{FEFF}');
+    document(text).map_err(|Fail(message, at)| {
+        let line = text.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count() + 1;
+        ParseError { message: message.to_owned(), line }
+    })
+}
+
+fn document(text: &str) -> Res<Value> {
     let mut p = Parser { src: text.as_bytes(), pos: 0, anchors: vec![], depth: 0 };
     p.next_content();
     while p.peek() == b'%' {
@@ -79,12 +91,8 @@ fn resolve(s: &str) -> Value {
 }
 
 impl Parser<'_> {
-    fn err(&self, message: &str) -> ParseError {
-        let end = self.pos.min(self.src.len());
-        ParseError {
-            message: message.to_owned(),
-            line: self.src[..end].iter().filter(|&&b| b == b'\n').count() + 1,
-        }
+    fn err(&self, message: &'static str) -> Fail {
+        Fail(message, self.pos.min(self.src.len()))
     }
 
     /// Current byte, or 0 at the end.

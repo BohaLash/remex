@@ -1,7 +1,6 @@
 //! The macOS application: windows, Metal drawing, fonts and input.
 #![cfg(target_os = "macos")]
 
-mod atlas;
 pub mod fonts;
 mod keys;
 mod menubar;

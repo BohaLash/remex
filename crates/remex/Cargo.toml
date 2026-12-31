@@ -18,6 +18,9 @@ remex-syntax.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 remex-mac.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+remex-linux.workspace = true
+
 [build-dependencies]
 remex-config.workspace = true
 remex-syntax.workspace = true

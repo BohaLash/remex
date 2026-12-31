@@ -687,6 +687,19 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             toggle(app, w, |x| &mut x.distraction_free);
         }
         "toggle_full_screen" => app.effects.push(Effect::FullScreen(w)),
+        "minimize_window" => app.effects.push(Effect::Minimize(w)),
+        "maximize_window" => app.effects.push(Effect::Maximize(w)),
+        "bring_window_to_front" => {
+            let id = args.get("id").and_then(Value::as_f64).map_or(w, |id| WindowId(id as u64));
+            app.effects.push(Effect::BringToFront(id));
+        }
+        "about" => {
+            let text = format!(
+                "Remex {}\n\nA small, fast text editor that works like Sublime Text.",
+                env!("CARGO_PKG_VERSION"),
+            );
+            app.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {})));
+        }
         "show_panel" => {
             let Some(panel) = args.str("panel").map(str::to_owned) else { return true };
             let shown = app.window(w).and_then(|x| x.panel.clone()).as_deref() == Some(&panel);

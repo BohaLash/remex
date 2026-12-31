@@ -189,6 +189,9 @@ fn tabs(ui: &mut Ui, p: &mut Painter, app: &mut App, g: usize, r: Rect, is_activ
         let [left, top, ..] = set.margin("content_margin");
         // Some room always stays free to move the window.
         let free = if ui.title_bar.0 > 0.0 && r.y < ui.title_bar.0 { 32.0 } else { 0.0 };
+        // The buttons of the window may be at the right as well.
+        let last = free > 0.0 && r.right() > ui.size.0 - 1.0;
+        let free = free + if last { ui.controls.room().1 } else { 0.0 };
         let strip = r.inset([left.max(lead), top.min(8.0), free, 0.0]);
         // Sizes first: a tab is as wide as its name if there is room.
         let sample = p.props("tab_control", Attrs::default());

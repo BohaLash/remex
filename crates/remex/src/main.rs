@@ -63,11 +63,17 @@ fn main() -> ExitCode {
     start(paths, args)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn start(paths: Paths, args: Args) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    use remex_linux as system;
+    #[cfg(target_os = "macos")]
+    use remex_mac as system;
     let (home, request) = (paths.clone(), args.request());
     let open = args.open.iter().map(|o| o.0.clone()).collect();
-    remex_mac::run(remex_mac::Options {
+    system::run(system::Options {
+        #[cfg(target_os = "linux")]
+        local: paths.local(),
         preloaded: remex_editor::preload::start(paths, bundle, open, !args.fresh),
         open: Box::new(move |app| {
             app.keeps_session = !args.fresh;
@@ -86,7 +92,7 @@ fn start(paths: Paths, args: Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn start(_: Paths, _: Args) -> ExitCode {
     let _ = bundle;
     eprintln!("remex: there is no user interface for this system yet");

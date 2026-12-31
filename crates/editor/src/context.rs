@@ -159,7 +159,7 @@ pub fn check(app: &mut App, c: &Condition) -> bool {
 }
 
 /// A key as the platform reports it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KeyPress {
     /// The key without the effect of shift and other modifiers.
     pub key: Key,

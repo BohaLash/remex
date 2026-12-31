@@ -86,6 +86,11 @@ pub fn run(app: &mut App, v: ViewId, name: &str, args: &Value) -> bool {
                 paste(app, v, &text, true);
             }
         }
+        "paste_selection_clipboard" => {
+            if let Some(text) = app.platform.selected_elsewhere() {
+                paste(app, v, &text, false);
+            }
+        }
         "paste_text" => paste(app, v, args.str("text").unwrap_or(""), false),
         "indent" | "unindent" => crate::cmd_lines::shift(app, v, name == "indent"),
         "reindent" => crate::indent::reindent(app, v, flag("force_indent", true), flag("single_line", true)),

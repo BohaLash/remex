@@ -857,6 +857,21 @@ impl App {
         }
     }
 
+    /// What a window is called outside of it: its tab and its project.
+    pub fn window_title(&self, window: WindowId) -> String {
+        let Some(w) = self.window(window) else { return String::new() };
+        let folder = w.side_bar.folders.first().and_then(|f| f.path.file_name());
+        let project = w.project_file.as_ref().and_then(|p| p.file_stem()).or(folder);
+        let project = project.map(|p| p.to_string_lossy().into_owned());
+        let name = w.active_view().map(|v| self.buffer(v).title());
+        match (name, project) {
+            (Some(n), Some(p)) => format!("{n} — {p}"),
+            (Some(n), None) => n,
+            (None, Some(p)) => p,
+            (None, None) => "Remex".into(),
+        }
+    }
+
     /// Loads the file again, keeping the cursors.
     pub fn revert(&mut self, view: ViewId) {
         let b = self.buffer(view);
@@ -1012,6 +1027,9 @@ impl App {
     /// Closes a window. Unsaved text is kept in the session if hot exit is on.
     pub fn close_window(&mut self, window: WindowId) {
         let Some(w) = self.window(window) else { return };
+        if self.quits_with_last_window && self.windows.len() == 1 {
+            return self.quit();
+        }
         let views: Vec<ViewId> = w.tabs().collect();
         self.emit(Event::PreCloseWindow(window));
         self.close_views(views, Box::new(move |app| app.discard_window(window)));

@@ -18,7 +18,7 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
-    fn new(caption: impl Into<String>, command: &str, args: &[(&str, Value)]) -> MenuItem {
+    pub(crate) fn new(caption: impl Into<String>, command: &str, args: &[(&str, Value)]) -> MenuItem {
         MenuItem {
             caption: caption.into(),
             command: command.into(),
@@ -37,6 +37,9 @@ pub fn load(app: &mut App, name: &str) -> Vec<MenuItem> {
         }
     }
     let mut out: Vec<MenuItem> = out.into_iter().flat_map(|m| expand(app, m)).collect();
+    if name == "Main" && cfg!(not(target_os = "macos")) {
+        crate::float::own_menus(app, &mut out);
+    }
     name_items(app, &mut out);
     tidy(&mut out);
     disable(app, &mut out);

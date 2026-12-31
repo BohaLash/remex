@@ -120,6 +120,12 @@ impl Args {
         m.insert("add", self.add);
         m.insert("wait", self.wait);
         m.insert("background", self.background);
+        // Desktops only let those come to the front who can show one of these.
+        let token =
+            ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].into_iter().find_map(|k| std::env::var(k).ok());
+        if let Some(t) = token {
+            m.insert("token", t);
+        }
         Request(Value::Object(m))
     }
 }
@@ -156,6 +162,7 @@ impl Request {
             app.run_in(Some(window), None, name, &json::parse(args).unwrap_or_default());
         }
         if !get("background") && !(open.is_empty() && front.is_none()) {
+            app.activation = v.str("token").map(str::to_owned);
             app.effects.push(Effect::BringToFront(window));
         }
         if let Some(closed) = closed {

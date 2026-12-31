@@ -49,7 +49,7 @@ pub mod view;
 pub mod walk;
 pub mod window;
 
-pub use app::{App, Effect, Platform};
+pub use app::{App, ChoiceDone, Effect, Platform};
 pub use region::{Region, Selection};
 pub use view::ViewId;
 pub use window::WindowId;

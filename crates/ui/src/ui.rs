@@ -1,5 +1,7 @@
 //! The state of one window's interface, and what the mouse does.
 
+use crate::controls::{self, Control, Controls};
+use crate::float::{Menu, Question};
 use crate::paint::{Animations, Painter};
 use crate::scene::{Backend, Instance, Rect, Scene};
 use crate::text::{self, ViewCache};
@@ -40,6 +42,12 @@ pub enum Target {
     Tabs(usize),
     /// The top of the window where there are no tabs.
     TitleBar,
+    /// A button of the window itself.
+    Control(Control),
+    /// An item of a menu: how deep the menu is, and which one.
+    MenuRow(usize, usize),
+    /// A button below a question.
+    Answer(usize),
     /// The icon of the file in the title bar, to drag it to other apps.
     FileIcon(PathBuf),
     SideBar,
@@ -58,6 +66,10 @@ pub enum Target {
     Popup,
     /// Outside of an overlay: closes it.
     Outside,
+}
+
+fn button_is_left(held: Option<(Button, u8)>) -> bool {
+    held.is_some_and(|h| h.0 == Button::Left)
 }
 
 /// How far the wheel turns for one command, in points.
@@ -266,6 +278,12 @@ pub struct Ui {
     /// Height of the title bar, which the tabs share with the buttons of the
     /// window, and where these buttons end. Zero if there is none.
     pub title_bar: (f32, f32),
+    /// The buttons of the window, if it draws them itself.
+    pub controls: Controls,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) questions: Vec<Question>,
+    /// What a button went down on, if it does something when it goes up.
+    pressed: Option<Target>,
 }
 
 impl Ui {
@@ -305,6 +323,10 @@ impl Ui {
             content: Rect::default(),
             title_color: Color::BLACK,
             title_bar: (0.0, 0.0),
+            controls: Controls::default(),
+            menu: None,
+            questions: vec![],
+            pressed: None,
         }
     }
 
@@ -544,6 +566,7 @@ impl Ui {
             if tabs {
                 chrome::own_file(self, p, app);
             }
+            controls::draw(self, p, app, !tabs);
         });
         p.mouse = self.mouse.filter(|_| self.drag.is_none());
         overlay::draw(self, &mut p, app);
@@ -671,6 +694,11 @@ impl Ui {
         }
     }
 
+    /// Is a button of the mouse down?
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
     // Mouse
 
     /// Rectangle of the text of a view as drawn last.
@@ -710,7 +738,13 @@ impl Ui {
         app.active_window = Some(self.window);
         app.redraw = true;
         app.pending_keys.clear();
-        let Some((area, target)) = self.target(at) else { return };
+        let found = self.target(at);
+        self.pressed = found.as_ref().map(|t| t.1.clone());
+        if self.takes_keys() && self.press_float(app, &self.pressed.clone()) {
+            self.held = None;
+            return;
+        }
+        let Some((area, target)) = found else { return };
         let w = self.window;
         if !matches!(target, Target::CompletionRow(_) | Target::CompletionScroll) {
             app.completions.hide();
@@ -846,6 +880,7 @@ impl Ui {
                     app.run_text(v, "commit_completion", &Value::Null);
                 }
             }
+            Target::Control(Control::Menu) => self.use_control(app, Control::Menu),
             Target::Link(from, link) => self.follow(app, from, &link.href),
             _ => {}
         }
@@ -1001,12 +1036,19 @@ impl Ui {
     ) {
         let pos = self.text_at(app, v, at);
         let on_selection = is_selected(app, v, pos);
-        if button == Button::Right {
+        // Many desktops keep the alt key for themselves.
+        let columns = cfg!(not(target_os = "macos")) && button == Button::Right && held & mods::SHIFT != 0;
+        if button == Button::Right && !columns {
             if !on_selection {
                 app.select(v, vec![Region::caret(pos)]);
             }
             let menu = if app.view(v).is_widget() { "Widget Context" } else { "Context" };
             return app.effects.push(remex_editor::Effect::ContextMenu(self.window, menu.into()));
+        }
+        if cfg!(not(target_os = "macos")) && button == Button::Middle && held == 0 {
+            app.select(v, vec![Region::caret(pos)]);
+            app.run_text(v, "paste_selection_clipboard", &Value::Null);
+            return;
         }
         let output = app.view(v).element.as_deref().is_some_and(|e| e.starts_with("output."));
         let results = output || app.buffer(v).syntax().ends_with("Find Results.sublime-syntax");
@@ -1018,7 +1060,7 @@ impl Ui {
             app.run_in(Some(self.window), None, "open_result", &Value::Null);
             return;
         }
-        let column = held & mods::ALT != 0 || button == Button::Middle;
+        let column = held & mods::ALT != 0 || button == Button::Middle || columns;
         let by = match clicks {
             _ if column => "columns",
             0 | 1 => "characters",
@@ -1027,7 +1069,7 @@ impl Ui {
         };
         // The command key adds a cursor on macOS, elsewhere it is control.
         let add = held & (if cfg!(target_os = "macos") { mods::SUPER } else { mods::CTRL }) != 0;
-        let shift = held & mods::SHIFT != 0;
+        let shift = held & mods::SHIFT != 0 && !columns;
         let mut args = Map::new();
         args.insert("by", by);
         args.insert("additive", add);
@@ -1095,6 +1137,7 @@ impl Ui {
     pub fn mouse_move(&mut self, app: &mut App, at: (f32, f32)) {
         self.mouse = Some(at);
         app.redraw = true;
+        self.menu_mouse(at);
         let Some(mut drag) = self.drag.take() else { return };
         if !matches!(drag, Drag::Select { .. } | Drag::Columns { .. } | Drag::Text { .. }) {
             self.shifted = Some(Instant::now());
@@ -1310,6 +1353,21 @@ impl Ui {
             && matches!(self.target(at), Some((_, Target::Tab(..) | Target::Tabs(_) | Target::TabClose(_))))
     }
 
+    /// The part of the last scene that is in a rectangle, as a scene of its own
+    /// that shows what is dragged.
+    pub fn picture_of(&self, area: Rect) -> Scene {
+        let [l, t, r, b] = [area.x, area.y, area.right(), area.bottom()].map(|v| (v * self.scale).round());
+        let part = |i: &Instance| {
+            let [x, y, w, h] = i.rect;
+            let c = [i.clip[0].max(l), i.clip[1].max(t), i.clip[2].min(r), i.clip[3].min(b)];
+            let is_seen = x < c[2] && x + w > c[0] && y < c[3] && y + h > c[1] && c[0] < c[2] && c[1] < c[3];
+            let clip = [c[0] - l, c[1] - t, c[2] - l, c[3] - t];
+            is_seen.then_some(Instance { rect: [x - l, y - t, w, h], clip, ..*i })
+        };
+        let instances = self.scene.instances.iter().filter_map(part).collect();
+        Scene { background: self.title_color, instances }
+    }
+
     /// Where the first tab starts.
     pub fn first_tab(&self) -> f32 {
         self.tab_rows.first().map_or(0.0, |r| r.strip.x)
@@ -1395,6 +1453,17 @@ impl Ui {
         self.mouse = Some(at);
         app.redraw = true;
         self.last_click = Some((Instant::now(), at.0, at.1));
+        let (target, pressed) = (self.target(at).map(|t| t.1), self.pressed.take());
+        if self.takes_keys() && self.drag.is_none() {
+            self.held = None;
+            return self.release_float(app, target, pressed);
+        }
+        if let (Some(Target::Control(c)), true) = (&target, target == pressed)
+            && *c != Control::Menu
+            && button_is_left(self.held)
+        {
+            self.use_control(app, *c);
+        }
         if let Some(Drag::Text { view, moved }) = self.drag.take() {
             app.view_mut(view).regions.remove("drop_target");
             let to = self.text_at(app, view, at);
@@ -1462,6 +1531,9 @@ impl Ui {
     pub fn scroll(&mut self, app: &mut App, at: (f32, f32), dx: f32, dy: f32, held: u8) {
         (self.mouse, self.shifted) = (Some(at), Some(Instant::now()));
         app.redraw = true;
+        if self.takes_keys() {
+            return self.scroll_menu(at, dy);
+        }
         let in_list = |t: &Target| {
             matches!(
                 t,

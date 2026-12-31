@@ -40,6 +40,10 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.remex-legacy]
 opt-level = "s"
+[profile.release.package.remex-mac]
+opt-level = "s"
+[profile.release.package.remex-config]
+opt-level = "s"
 # As fast as Lua is by default. With more it is 60 KB larger, and hardly faster.
 [profile.release.package.mlua-sys]
 opt-level = 2

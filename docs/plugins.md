@@ -227,3 +227,25 @@ command, event, timer or other function.
 
 A plugin runs on the thread of the editor. One that does not return for 10
 seconds is stopped; use `remex.spawn` or `remex.start` for work that takes long.
+
+## Fast and small
+
+Lua is quick at calling the editor, and at the functions that come with it. Loops
+over each character are slow.
+
+- Get a text once with `view:text()` or `view:substr`, instead of many small parts,
+  and change it once with `view:edit`.
+- Use `string.find`, `gmatch` and `gsub` instead of loops over characters.
+  `string.find(text, "\n", at, true)` is the quickest way to the next line.
+- Put parts into a list and join them with `table.concat`, as `s = s .. part` copies
+  all of `s` each time.
+- With `changes = true`, `modified` tells what is new, so that the text does not have
+  to be read again.
+- Do long work in slices, with a coroutine and `remex.set_timeout`, so that typing goes
+  on meanwhile. [Remex JSON](../packages/native/Remex%20JSON/json.lua) does this.
+- Each table takes 56 bytes and more. For many thousands of things, lists of numbers
+  are much smaller than a table for each.
+- Forget what belongs to a view with the event `close`.
+
+Once no plugin has done anything for two seconds, the editor collects the garbage of a
+large job, so there is no need to call `collectgarbage`.

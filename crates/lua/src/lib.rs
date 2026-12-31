@@ -4,6 +4,7 @@
 //! console, so it costs nothing otherwise.
 
 mod process;
+mod watch;
 
 use mlua::{Function, Lua, MultiValue, Table, Value as LuaValue, Variadic};
 use process::Process;
@@ -16,9 +17,13 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
+use watch::Watch;
 
-/// A plugin that blocks the editor longer than this is stopped.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// Garbage is collected once no plugin did anything for this time, if there may
+/// be as many bytes of it. It takes so long at once, and nobody notices that.
+const IDLE: Duration = Duration::from_secs(2);
+const GARBAGE: usize = 1 << 20;
+const SLICE: Duration = Duration::from_millis(4);
 
 /// The name of the metatable that lists have, as an empty one looks like any
 /// other table.
@@ -36,8 +41,13 @@ pub struct Host {
     own: OnceCell<Table>,
     /// The editor, while one of its functions is waiting for Lua.
     app: Cell<Option<NonNull<App>>>,
-    /// When the editor began to wait.
-    since: Cell<Option<Instant>>,
+    watch: Watch,
+    /// When a plugin did something last, and the memory of Lua after garbage was
+    /// collected.
+    acted: Cell<Instant>,
+    kept: Cell<usize>,
+    /// Garbage is about to be collected.
+    tidies: Cell<bool>,
     /// Running programs by the number of their callback.
     processes: RefCell<Vec<(i64, Process)>>,
     /// The changes that a plugin hears of right now.
@@ -51,7 +61,10 @@ pub fn install(app: &mut App) {
         lua: OnceCell::new(),
         own: OnceCell::new(),
         app: Cell::new(None),
-        since: Cell::new(None),
+        watch: Watch::default(),
+        acted: Cell::new(Instant::now()),
+        kept: Cell::new(0),
+        tidies: Cell::new(false),
         processes: RefCell::default(),
         piped: Cell::default(),
         me: me.clone(),
@@ -87,10 +100,11 @@ impl Host {
     /// Makes the editor available to Lua while `f` runs.
     fn enter<R>(&self, app: &mut App, f: impl FnOnce() -> R) -> R {
         let outer = self.app.replace(Some(NonNull::from(app)));
-        let begin = self.since.get();
-        self.since.set(begin.or_else(|| Some(Instant::now())));
+        let first = self.watch.begin();
         let out = f();
-        self.since.set(begin);
+        if first {
+            self.watch.end();
+        }
         self.app.set(outer);
         out
     }
@@ -173,15 +187,7 @@ impl Host {
                 lua.traceback(Some(&text), 1)
             })?,
         )?;
-        let me = self.me.clone();
-        let triggers = mlua::HookTriggers::new().every_nth_instruction(1_000_000);
-        lua.set_global_hook(triggers, move |_, _| {
-            let since = me.upgrade().and_then(|h| h.since.get());
-            if since.is_some_and(|s| s.elapsed() > PATIENCE) {
-                return Err(mlua::Error::runtime("stopped, because it blocked the editor for too long"));
-            }
-            Ok(mlua::VmState::Continue)
-        })?;
+        self.watch.install(lua)?;
         lua.load(include_str!("runtime.lua")).set_name("=remex").call::<()>((call, own.clone()))?;
         Ok(own)
     }
@@ -195,13 +201,56 @@ impl Host {
     ) -> Option<R> {
         self.lua(app);
         let f: Function = self.own.get()?.get(name).ok()?;
-        match self.enter(app, || f.call::<R>(args)) {
+        let result = self.enter(app, || f.call::<R>(args));
+        self.tidy_later(app);
+        match result {
             Ok(r) => Some(r),
             Err(e) => {
                 app.log(e.to_string());
                 None
             }
         }
+    }
+
+    /// Lua only collects garbage while it needs memory. What a large job left
+    /// would stay until a plugin does something again.
+    fn tidy_later(&self, app: &mut App) {
+        self.acted.set(Instant::now());
+        let used = self.lua.get().map_or(0, Lua::used_memory);
+        if used > self.kept.get() + GARBAGE && !self.tidies.replace(true) {
+            self.tidy_after(app, IDLE, 2);
+        }
+    }
+
+    fn tidy_after(&self, app: &mut App, wait: Duration, cycles: u8) {
+        let me = self.me.clone();
+        app.after(wait, move |app| me.upgrade().iter().for_each(|host| host.tidy(app, cycles)));
+    }
+
+    /// The first cycle may have begun before the last garbage was there, so there
+    /// are two.
+    fn tidy(&self, app: &mut App, mut cycles: u8) {
+        let Some(lua) = self.lua.get() else { return };
+        let left = IDLE.saturating_sub(self.acted.get().elapsed());
+        if !left.is_zero() {
+            return self.tidy_after(app, left, 2);
+        }
+        let begin = Instant::now();
+        // What is collected may have a function for that.
+        self.enter(app, || {
+            while cycles > 0 && begin.elapsed() < SLICE {
+                match lua.gc_step() {
+                    Ok(is_end) => cycles -= u8::from(is_end),
+                    Err(_) => cycles = 0,
+                }
+            }
+        });
+        if cycles > 0 {
+            return self.tidy_after(app, Duration::from_millis(1), cycles);
+        }
+        self.kept.set(lua.used_memory());
+        self.tidies.set(false);
+        give_back();
     }
 
     fn args(&self, args: &Value) -> LuaValue {
@@ -447,6 +496,25 @@ impl PluginHost for Host {
                 self.load(app, &p);
             }
         }
+    }
+}
+
+/// The system does not get memory back by itself that is free again, but only
+/// keeps it for later.
+fn give_back() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: this may be called at any time. It is for all zones, and as
+        // much as there is.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: this may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 

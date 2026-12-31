@@ -12,6 +12,17 @@ List.is_list = true
 function remex.list(t) return setmetatable(t or {}, List) end
 remex.null = host.null
 
+-- As the one of Lua, but the editor has to know which coroutine runs.
+function coroutine.wrap(f)
+  local co = coroutine.create(f)
+  local function pass(fine, ...)
+    if fine then return ... end
+    if coroutine.status(co) == "dead" then coroutine.close(co) end
+    error((...), 0)
+  end
+  return function(...) return pass(coroutine.resume(co, ...)) end
+end
+
 -- Regions
 
 local Region = {}

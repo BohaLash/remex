@@ -410,23 +410,104 @@ fn encoded_text() {
     assert_eq!(std::fs::read(&path).unwrap(), "\u{feff}é\r\nx".as_bytes());
 }
 
-/// Also in coroutines, which have their own state.
+/// Also in coroutines, which have their own state, and if a plugin goes on.
 #[test]
 fn endless_plugins_are_stopped() {
     let mut t = with(
         "lua-endless",
         r#"
+        local function spin() while true do end end
         remex.app_command("spin", function()
-          print(coroutine.resume(coroutine.create(function() while true do end end)))
+          print("resume", coroutine.resume(coroutine.create(spin)))
+          print("wrap", pcall(coroutine.wrap(spin)))
+          print("inner", coroutine.wrap(function()
+            coroutine.wrap(function() end)()
+            return coroutine.resume(coroutine.create(spin))
+          end)())
+          print("pcall", pcall(spin))
+          spin()
+        end)
+        remex.app_command("count", function()
+          local n = 0
+          for i = 1, 3000000 do n = n + 1 end
+          print("counted", n)
         end)
         "#,
     );
+    let begin = Instant::now();
     run(&mut t, "spin", "null");
-    assert!(
-        t.app.console.iter().any(|l| l.contains("blocked the editor for too long")),
-        "{:?}",
-        t.app.console
+    assert!(begin.elapsed() > Duration::from_secs(10));
+    let console = std::mem::take(&mut t.app.console);
+    let stopped = |l: &String| l.contains("tool.lua:2: stopped, because it blocked the editor for too long");
+    assert_eq!(console.len(), 5, "{console:?}");
+    assert!(console.iter().all(stopped), "{console:?}");
+    for (line, what) in console.iter().zip(["resume\tfalse", "wrap\tfalse", "inner\tfalse", "pcall\tfalse"]) {
+        assert!(line.starts_with(what), "{line}");
+    }
+    assert!(console[4].contains("stack traceback"), "{console:?}");
+    // The next one has all of its time again.
+    run(&mut t, "count", "null");
+    assert_eq!(t.app.console, ["counted\t3000000"]);
+}
+
+/// These are not those of Lua, as the editor has to know which one runs.
+#[test]
+fn coroutines_work_as_usual() {
+    let mut t = with("lua-coroutines", "");
+    let mut eval = |code: &str| {
+        t.app.console.clear();
+        let host = t.app.plugins.hosts[0].clone();
+        host.run_window(&mut t.app, None, "eval", &map! { "code" => code }.into());
+        t.app.console.join("|")
+    };
+    assert_eq!(
+        eval("f = coroutine.wrap(function(a, b) local c = coroutine.yield(a + b, nil) return c, nil end)"),
+        ""
     );
+    assert_eq!(eval("select('#', f(1, 2))"), "2");
+    assert_eq!(eval("f('x')"), "x\tnil");
+    assert!(eval("f()").contains("cannot resume dead coroutine"));
+    assert!(eval("coroutine.wrap(function() error('no') end)()").contains("no"));
+    assert_eq!(eval("select(2, pcall(coroutine.wrap(function() error({ 7 }) end)))[1]"), "7");
+    assert_eq!(
+        eval("coroutine.resume(coroutine.create(function(...) return select('#', ...) end), nil, nil)"),
+        "true\t2"
+    );
+    assert!(eval("coroutine.resume(1)").contains("thread expected"));
+    assert!(eval("coroutine.close(coroutine.running())").contains("cannot close a running coroutine"));
+    assert_eq!(
+        eval(
+            "co = coroutine.create(function() local x <close> = setmetatable({}, { __close = function() print('closed') end }) coroutine.yield() end)"
+        ),
+        ""
+    );
+    assert_eq!(eval("coroutine.resume(co)"), "true");
+    assert_eq!(eval("coroutine.close(co)"), "closed|true");
+}
+
+/// Garbage does not stay until a plugin does something again.
+#[test]
+fn garbage_is_collected() {
+    let mut t = with(
+        "lua-garbage",
+        r#"
+        remex.app_command("waste", function()
+          -- Only the editor does it now.
+          collectgarbage("stop")
+          for i = 1, 100 do local s = ("x"):rep(100000) .. i end
+          setmetatable({}, { __gc = function() print(remex.active_window() ~= nil) end })
+        end)
+        remex.app_command("used", function() print(collectgarbage("count") < 1000) end)
+        "#,
+    );
+    run(&mut t, "waste", "null");
+    run(&mut t, "used", "null");
+    assert_eq!(t.app.console, ["false"]);
+    until_said(&mut t, "true");
+    // The rest is in later slices, and then nothing is left to do.
+    assert!(t.until(|app| app.next_timer().is_none()));
+    run(&mut t, "used", "null");
+    assert_eq!(t.app.console, ["false", "true", "true"]);
 }
 
 fn until_said(t: &mut Test, what: &str) {

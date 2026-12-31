@@ -18,7 +18,7 @@ mod linux {
     use remex_editor::prefs::{Bundle, Paths, Prefs};
     use remex_editor::{App, Platform};
     use remex_linux::fonts::{Fonts, ViewFont};
-    use remex_linux::raster::{Canvas, Frame, Raster, Shown};
+    use remex_raster::{Canvas, Frame, Raster, Shown};
     use remex_ui::{Backend, Button, Ui};
     use std::path::{Path, PathBuf};
     use std::rc::Rc;

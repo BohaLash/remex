@@ -67,7 +67,7 @@ pub fn dialog_command(d: &FileDialog) -> Option<Command> {
                 c.arg(start(directory, ""));
             }
             FileDialog::Save { directory, name } => {
-                drop(c.arg("--getsavefilename").arg(start(directory, name)))
+                c.arg("--getsavefilename").arg(start(directory, name));
             }
         }
         return Some(c);

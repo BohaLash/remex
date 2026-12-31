@@ -9,7 +9,6 @@ pub mod fonts;
 mod keys;
 mod memory;
 mod picture;
-pub mod raster;
 mod shell;
 mod spelling;
 mod tabs;

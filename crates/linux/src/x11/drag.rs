@@ -2,8 +2,8 @@
 
 use super::X11;
 use crate::display::{Dragged, Event, Point, parse_uris};
-use crate::raster::{Canvas, Frame, Raster};
 use remex_editor::WindowId;
+use remex_raster::{Canvas, Frame, Raster};
 use remex_ui::Scene;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt as _, *};

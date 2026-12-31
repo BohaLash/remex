@@ -2,7 +2,7 @@
 
 use remex_config::{Map, Value};
 use remex_editor::keymap::Key;
-use remex_editor::{App, WindowId};
+use remex_editor::{App, WindowId, quick};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuItem {
@@ -71,7 +71,7 @@ fn merge(into: &mut Vec<MenuItem>, items: &[Value]) {
     // Entries go behind the section or item with the same id.
     let mut at = into.len();
     for v in items {
-        let caption = v.str("caption").unwrap_or("").to_owned();
+        let caption = quick::caption(v.str("caption").unwrap_or("")).into_owned();
         let command = v.str("command").unwrap_or("").to_owned();
         let own = v.str("id").map(str::to_owned);
         let id = own.clone().unwrap_or_else(|| caption.to_lowercase());

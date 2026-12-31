@@ -614,9 +614,22 @@ fn question(ui: &mut Ui, p: &mut Painter) {
 }
 
 /// What the window and help menus have where the system adds nothing to them.
+/// There is also no dialog that opens both files and folders.
 pub(crate) fn own_menus(app: &App, items: &mut [MenuItem]) {
     let line = || MenuItem { separator: true, ..MenuItem::default() };
-    let [window, help] = ["window", "help"].map(|id| items.iter().position(|m| m.id == id));
+    let [file, window, help] = ["file", "window", "help"].map(|id| items.iter().position(|m| m.id == id));
+    if let Some(file) = file.map(|i| &mut items[i].children)
+        && let Some(open) = file.iter().position(|m| m.command == "prompt_open")
+    {
+        let one = |caption: &str, command| {
+            let key = app.prefs.keymap.single_key_for(command, &Value::Null).cloned();
+            MenuItem { key, ..MenuItem::new(caption, command, &[]) }
+        };
+        file.splice(
+            open..=open,
+            [one("Open File…", "prompt_open_file"), one("Open Folder…", "prompt_open_folder")],
+        );
+    }
     if let Some(i) = window {
         let mut all = vec![
             MenuItem::new("Minimize", "minimize_window", &[]),

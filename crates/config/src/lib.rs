@@ -14,6 +14,17 @@ pub use packages::Packages;
 pub use settings::Settings;
 pub use value::{Map, Value};
 
+/// The program that downloads: every Mac has it, and most others.
+pub const CURL: &str = if cfg!(target_os = "macos") { "/usr/bin/curl" } else { "curl" };
+
+/// What to tell when a program does not start.
+pub fn not_started(program: &str, e: &std::io::Error) -> String {
+    match e.kind() == std::io::ErrorKind::NotFound && !program.starts_with('/') {
+        true => format!("{program} is missing. Install it with the package manager of your system."),
+        false => format!("{program}: {e}"),
+    }
+}
+
 /// Replaces `%20` and the like in an address.
 pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();

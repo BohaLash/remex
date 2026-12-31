@@ -576,6 +576,7 @@ dependencies = [
  "miniz_oxide",
  "remex-config",
  "remex-editor",
+ "remex-raster",
  "remex-theme",
  "remex-ui",
  "wayland-client",
@@ -616,6 +617,13 @@ dependencies = [
  "remex-config",
  "remex-editor",
  "remex-theme",
+ "remex-ui",
+]
+
+[[package]]
+name = "remex-raster"
+version = "0.2.0"
+dependencies = [
  "remex-ui",
 ]
 

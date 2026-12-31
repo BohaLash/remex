@@ -1,7 +1,8 @@
 //! Installs and removes the Python that legacy plugins need.
 
 use crate::{Host, packages, python, with_host};
-use remex_config::sha256;
+use remex_config::zip::Zip;
+use remex_config::{CURL, not_started, sha256};
 use remex_editor::quick::{self, Item};
 use remex_editor::{App, Effect};
 use std::path::{Path, PathBuf};
@@ -9,16 +10,29 @@ use std::process::Command;
 
 /// Sublime Text runs plugins with the same version.
 const RELEASE: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215";
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const FILE: (&str, &str) = (
     "cpython-3.14.11+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
     "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c",
 );
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
 const FILE: (&str, &str) = (
     "cpython-3.14.11+20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
     "9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191",
 );
+#[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+const FILE: (&str, &str) = (
+    "cpython-3.14.11+20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+    "0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758",
+);
+#[cfg(all(not(target_os = "macos"), not(target_arch = "aarch64")))]
+const FILE: (&str, &str) = (
+    "cpython-3.14.11+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+    "af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19",
+);
+
+/// Unpacks what was downloaded.
+const TAR: &str = if cfg!(target_os = "macos") { "/usr/bin/tar" } else { "tar" };
 
 /// Translates plugins that were made for Python 2.
 const CONVERTER: (&str, &str) = (
@@ -34,7 +48,7 @@ Plugins that were written for Sublime Text in Python are called legacy here. The
 process that uses more memory, starts later, and can make the editor slower. Plugins written in Lua, themes, \
 color schemes, syntaxes, snippets and key bindings do not need this.
 
-It downloads Python 3.14 (24 MB, 66 MB on disk) from github.com/astral-sh/python-build-standalone, and fissix \
+It downloads Python 3.14 ({size}) from github.com/astral-sh/python-build-standalone, and fissix \
 (0.2 MB) from pypi.org, which translates plugins that were made for Python 2.";
 
 const TRANSLATE: &str = "\
@@ -50,7 +64,7 @@ Update the Python of legacy plugins?
 New versions of many plugins need Python 3.14, which Sublime Text uses as well. It replaces the older one. A few \
 plugins that were made for Python 3.8 only stop working.
 
-It downloads Python 3.14 (24 MB, 66 MB on disk) from github.com/astral-sh/python-build-standalone.";
+It downloads Python 3.14 ({size}) from github.com/astral-sh/python-build-standalone.";
 
 pub fn folder(app: &App) -> PathBuf {
     app.prefs.paths.local().join("Legacy Plugins")
@@ -80,8 +94,9 @@ pub fn ask(app: &mut App) {
         _ => (ABOUT, "Install"),
     };
     let buttons = vec![button.to_owned(), "Cancel".to_owned()];
+    let size = if cfg!(target_os = "macos") { "24 MB, 66 MB on disk" } else { "33 MB, 101 MB on disk" };
     app.effects.push(Effect::Ask(
-        text.to_owned(),
+        text.replace("{size}", size),
         buttons,
         Box::new(move |app, i| {
             if i == 0 {
@@ -116,7 +131,7 @@ fn download(app: &mut App, with_python: bool) {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
-    let out = Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+    let out = Command::new(program).args(args).output().map_err(|e| not_started(program, &e))?;
     match out.status.success() {
         true => Ok(()),
         false => Err(format!("{program}: {}", String::from_utf8_lossy(&out.stderr).trim())),
@@ -133,6 +148,18 @@ pub fn fetch_converter(folder: &Path) -> Result<(), String> {
     get(folder, CONVERTER.0, CONVERTER.1, "converter")
 }
 
+fn unzip(archive: &Path, to: &Path) -> std::io::Result<()> {
+    let zip = Zip::open(archive).ok_or(std::io::ErrorKind::InvalidData)?;
+    for name in zip.names().filter(|n| !n.ends_with('/')) {
+        let is_inside = Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        let body = zip.read(name).filter(|_| is_inside).ok_or(std::io::ErrorKind::InvalidData)?;
+        let file = to.join(name);
+        std::fs::create_dir_all(file.parent().unwrap_or(to))?;
+        std::fs::write(file, body)?;
+    }
+    Ok(())
+}
+
 /// Downloads, checks and unpacks an archive as `folder/name`. Nothing is left
 /// behind if that fails.
 fn get(folder: &Path, from: &str, sum: &str, name: &str) -> Result<(), String> {
@@ -142,12 +169,16 @@ fn get(folder: &Path, from: &str, sum: &str, name: &str) -> Result<(), String> {
     let archive = new.join("archive");
     let result = (|| {
         let (to, all) = (archive.to_string_lossy(), new.join("all"));
-        run("/usr/bin/curl", &["-fsSL", "--proto", "=https", "--retry", "2", "-o", &to, from])?;
+        run(CURL, &["-fsSL", "--proto", "=https", "--retry", "2", "-o", &to, from])?;
         let file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
         if sha256::hex(file).map_err(|e| e.to_string())? != sum {
             return Err("the download is damaged, or not what it should be".to_owned());
         }
-        run("/usr/bin/tar", &["-xf", &to, "-C", &all.to_string_lossy()])?;
+        // Not every tar knows this kind, which wheels are.
+        match from.ends_with(".whl") {
+            true => unzip(&archive, &all).map_err(|e| e.to_string())?,
+            false => run(TAR, &["-xf", &to, "-C", &all.to_string_lossy()])?,
+        }
         // Some archives have everything in a folder with the same name.
         let inner = all.join(name);
         let _ = std::fs::remove_dir_all(folder.join(name));

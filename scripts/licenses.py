@@ -1,7 +1,9 @@
-"""Prints the licenses of everything that is in the app, for `bundle.sh`."""
+"""Prints the licenses of everything that is in the app, for `bundle.sh`
+and `linux.sh`. They can name another target than that of Macs."""
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,7 +22,8 @@ def text_of(folder):
 
 
 def main():
-    tree = cargo("tree", "-p", "remex", "-e", "normal", "--prefix", "none", "--target", "aarch64-apple-darwin", "--format", "{p}")
+    target = sys.argv[1] if len(sys.argv) > 1 else "aarch64-apple-darwin"
+    tree = cargo("tree", "-p", "remex", "-e", "normal,no-proc-macro", "--prefix", "none", "--target", target, "--format", "{p}")
     used = {tuple(line.split()[:2]) for line in tree.splitlines() if line}
     packages = json.loads(cargo("metadata", "--format-version", "1"))["packages"]
     texts = {}
@@ -32,8 +35,9 @@ def main():
             notice = header[header.rindex("/****") :].strip("/*\n ").replace("\n* ", "\n").replace("\n*", "\n")
             texts.setdefault(notice.strip(), []).append("Lua 5.4")
         elif p["source"] and (p["name"], "v" + p["version"]) in used:
-            assert "MIT" in p["license"], f"{name} has the license {p['license']}"
-            texts.setdefault(text_of(folder), []).append(name)
+            text = text_of(folder) if "MIT" in p["license"] else (folder / "LICENSE").read_text().strip()
+            assert "MIT" in p["license"] or p["license"] == "Apache-2.0", f"{name} has the license {p['license']}"
+            texts.setdefault(text, []).append(name)
     rust = "Copyright (c) The Rust Project Contributors\n\n" + MIT
     texts.setdefault(rust, []).append("The standard library of Rust")
     vendored = (ROOT / "packages/vendor/LICENSE").read_text().strip()

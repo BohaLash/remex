@@ -529,6 +529,14 @@ pub fn accept(app: &mut App, w: WindowId, side_by_side: bool) {
 }
 
 /// Reads the captions of all `.sublime-commands` files.
+/// Only Macs have a Finder.
+pub fn caption(text: &str) -> std::borrow::Cow<'_, str> {
+    match text.contains("Reveal in Finder") && cfg!(not(target_os = "macos")) {
+        true => text.replace("Reveal in Finder", "Open Containing Folder").into(),
+        false => text.into(),
+    }
+}
+
 pub fn show_commands(app: &mut App, w: WindowId, text: &str) {
     let mut found: Vec<(Item, (String, Value))> = Vec::new();
     for path in app.prefs.packages.with_extension("sublime-commands") {
@@ -539,7 +547,7 @@ pub fn show_commands(app: &mut App, w: WindowId, text: &str) {
             if !app.is_enabled(command, &args) {
                 continue;
             }
-            let mut item = Item::new(caption);
+            let mut item = Item::new(self::caption(caption));
             item.annotation = app.prefs.keymap.keys_for(command, &args).unwrap_or_default();
             if let Some(label) = app.command_label(command) {
                 item.annotation = format!("{label}  {}", item.annotation).trim_end().to_owned();

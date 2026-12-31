@@ -1,9 +1,9 @@
 //! What the application needs of a display server, which is either Wayland or
 //! X11.
 
-use crate::raster::{Frame, Raster};
 use remex_editor::WindowId;
 use remex_editor::context::KeyPress;
+use remex_raster::{Frame, Raster};
 use remex_ui::{Button, Rect, Scene};
 use std::ops::Range;
 use std::os::fd::RawFd;

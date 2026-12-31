@@ -15,6 +15,7 @@ remex-config = { path = "crates/config" }
 remex-editor = { path = "crates/editor" }
 remex-legacy = { path = "crates/legacy" }
 remex-linux = { path = "crates/linux" }
+remex-raster = { path = "crates/raster" }
 remex-lua = { path = "crates/lua" }
 remex-mac = { path = "crates/mac" }
 remex-regex = { path = "crates/regex" }
@@ -42,6 +43,22 @@ opt-level = "s"
 [profile.release.package.remex-legacy]
 opt-level = "s"
 [profile.release.package.remex-mac]
+opt-level = "s"
+[profile.release.package.remex-linux]
+opt-level = "s"
+[profile.release.package.x11rb]
+opt-level = "s"
+[profile.release.package.x11rb-protocol]
+opt-level = "s"
+[profile.release.package.xim]
+opt-level = "s"
+[profile.release.package.xim-parser]
+opt-level = "s"
+[profile.release.package.wayland-client]
+opt-level = "s"
+[profile.release.package.wayland-backend]
+opt-level = "s"
+[profile.release.package.wayland-protocols]
 opt-level = "s"
 [profile.release.package.remex-config]
 opt-level = "s"

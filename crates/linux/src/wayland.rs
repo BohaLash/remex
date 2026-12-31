@@ -5,9 +5,9 @@ use crate::display::{
 };
 use crate::keys::{Keyboard, Pressed};
 use crate::memory::Memory;
-use crate::raster::{Canvas, Frame, Raster, Shown};
 use remex_editor::WindowId;
 use remex_editor::keymap::mods;
+use remex_raster::{Canvas, Frame, Raster, Shown};
 use remex_ui::{Button, Rect, Scene};
 use std::collections::HashMap;
 use std::io::{Read, Write};

@@ -4,7 +4,6 @@
 use crate::bus::{Bus, Choice, Look, News, font_name};
 use crate::display::{Board, Display, Dragged, Edge, Event, Placement, Point, Shape, Wanted};
 use crate::fonts::{Fonts, ViewFont};
-use crate::raster::Raster;
 use crate::tabs::TabDrag;
 use crate::watch::{Folders, Watcher};
 use crate::{desktop, spelling, trash};
@@ -17,6 +16,7 @@ use remex_editor::prefs::Prefs;
 use remex_editor::preload::Preloaded;
 use remex_editor::spell::Checked;
 use remex_editor::{App, Effect, Platform, ViewId, WindowId, quick};
+use remex_raster::Raster;
 use remex_ui::controls::{Control, Controls};
 use remex_ui::scene::FontSpec;
 use remex_ui::{Backend, Button, Cursor, Rect, Ui};
@@ -85,6 +85,7 @@ pub(crate) struct Shell {
     pub raster: Raster,
     bus: Option<Bus>,
     known: Known,
+    is_gnome: bool,
     local: PathBuf,
     watcher: Option<Watcher>,
     /// What to do with the files of dialogs that are open.
@@ -291,6 +292,7 @@ pub fn run(o: Options) {
         raster: Raster::default(),
         bus: None,
         known,
+        is_gnome: std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|n| n == "GNOME")),
         local: o.local,
         watcher: None,
         dialogs: HashMap::new(),
@@ -500,7 +502,9 @@ impl Shell {
                 };
                 list.split(',').filter_map(one).collect()
             };
-            let layout = self.known.look.buttons.as_deref().unwrap_or(":minimize,maximize,close");
+            // Others may only have the setting because something of GNOME is there.
+            let layout = self.known.look.buttons.as_deref().filter(|_| self.is_gnome);
+            let layout = layout.unwrap_or(":minimize,maximize,close");
             let (left, right) = layout.split_once(':').unwrap_or((layout, ""));
             c.left.splice(0..0, side(left));
             c.right = side(right);

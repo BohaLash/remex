@@ -661,7 +661,7 @@ impl Fonts {
             images: RefCell::default(),
             generation: Cell::new(0),
         };
-        match f.find("sans-serif", false, false, None) {
+        match f.find(["sans-serif"; 2], false, false, None) {
             Some(_) => Ok(f),
             None => Err("there are no fonts".into()),
         }
@@ -693,11 +693,17 @@ impl Fonts {
     }
 
     /// Opens a font, or takes the one that is open already.
-    fn find(&self, family: &str, bold: bool, italic: bool, cluster: Option<&str>) -> Option<Rc<Loaded>> {
+    fn find(
+        &self,
+        [family, otherwise]: [&str; 2],
+        bold: bool,
+        italic: bool,
+        cluster: Option<&str>,
+    ) -> Option<Rc<Loaded>> {
         let c = Config::get()?;
         with_pattern(c, |p| unsafe {
             let picture = cluster.is_some_and(is_emoji);
-            for name in [if picture { "emoji" } else { family }, "monospace"] {
+            for name in [if picture { "emoji" } else { family }, otherwise] {
                 let name = CString::new(name).ok()?;
                 c.FcPatternAddString(p, c"family".as_ptr(), name.as_ptr());
             }
@@ -745,13 +751,13 @@ impl Fonts {
     fn load(&self, spec: &FontSpec) -> Font {
         let system = self.system.borrow();
         let family = match spec.family.as_str() {
-            "" | "system" => system[0].as_deref().unwrap_or("sans-serif"),
-            "monospace" => system[1].as_deref().unwrap_or("monospace"),
-            name => name,
+            "" | "system" => [system[0].as_deref().unwrap_or("sans-serif"), "sans-serif"],
+            "monospace" => [system[1].as_deref().unwrap_or("monospace"), "monospace"],
+            name => [name, "monospace"],
         };
         let main = self.find(family, spec.bold, spec.italic, None);
         let main =
-            main.or_else(|| self.find("sans-serif", false, false, None)).expect("one was found before");
+            main.or_else(|| self.find(["sans-serif"; 2], false, false, None)).expect("one was found before");
         // Safety: the face is open.
         let (units, up, down, height) = unsafe {
             let f = &*main.face;
@@ -782,7 +788,7 @@ impl Fonts {
         let other = known.unwrap_or_else(|| {
             let one = first.to_string();
             let wanted = if key.3 { cluster } else { &one[..] };
-            let found = self.find(&font.spec.family, font.spec.bold, font.spec.italic, Some(wanted));
+            let found = self.find([&font.spec.family, "monospace"], font.spec.bold, font.spec.italic, Some(wanted));
             let found = found.filter(|f| f.glyph_index(first) != 0);
             self.others.borrow_mut().insert(key, found.clone());
             found

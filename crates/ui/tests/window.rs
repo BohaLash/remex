@@ -714,6 +714,8 @@ fn status_bar_below_a_long_side_bar() {
     assert!(!w.side_bar_visible && w.groups[0].tabs.len() == tabs);
 }
 
+const REVEAL: &str = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Open Containing Folder" };
+
 #[test]
 fn menu_of_a_tab() {
     let mut s = Screen::new("ui-tab-menu");
@@ -723,13 +725,13 @@ fn menu_of_a_tab() {
     };
     // Without a file there is nothing to reveal.
     s.t.open("", "text");
-    assert!(!on(&mut s, "Copy File Path") && !on(&mut s, "Reveal in Finder"));
+    assert!(!on(&mut s, "Copy File Path") && !on(&mut s, REVEAL));
     assert!(!on(&mut s, "Reveal in Side Bar") && on(&mut s, "Close"));
     // The side bar only has files of its folders.
     let file = s.t.file("in/one.txt", "text");
     s.t.app.open_file(s.t.w, &file, Default::default());
     s.t.settle();
-    assert!(on(&mut s, "Copy File Path") && on(&mut s, "Reveal in Finder"));
+    assert!(on(&mut s, "Copy File Path") && on(&mut s, REVEAL));
     assert!(!on(&mut s, "Reveal in Side Bar"));
     s.t.app.add_folder(s.t.w, file.parent().unwrap());
     assert!(on(&mut s, "Reveal in Side Bar"));

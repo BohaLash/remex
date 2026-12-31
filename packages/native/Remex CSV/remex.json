@@ -1,5 +1,5 @@
 {
 	"name": "Remex CSV",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Shows CSV files as a table: aligned columns, sort, filter, move, add and delete"
 }

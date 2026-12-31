@@ -337,6 +337,8 @@ local function cursors(t, pause)
   return columns, found
 end
 
+local NOTHING = {}
+
 -- Changes rows one by one. `edit(rows)` returns places and new texts within the
 -- row, as `{ from, to, text }` with `to` behind the end. `column_after` tells
 -- where the column of a cursor is then, or that it is gone.
@@ -345,10 +347,10 @@ local function change_rows(t, pause, found, edit, column_after)
   local carets, next_caret = {}, 1
   while rows:next() do
     if rows.open then return never_closed(t, rows) end
-    local list = rows.kind == "row" and edit(rows) or {}
+    local list = rows.kind == "row" and edit(rows) or NOTHING
     local here = found[next_caret] and found[next_caret].first == rows.first
     local start = here and position(rows.first) + moved
-    local parts, from = {}, rows.first
+    local parts, from = here and {}, rows.first
     for _, e in ipairs(list) do
       local old = t.text:sub(e[1], e[2] - 1)
       if old ~= e[3] then
@@ -503,7 +505,8 @@ command("csv_sort", function(view, args)
     local columns, found = cursors(t, pause)
     if #columns == 0 then return end
     local down = args.reverse == true
-    local rows, first, stop, keys = rows_of(t, true), {}, {}, {}
+    -- `parts` is one table for all rows, as each has a part for each column.
+    local rows, first, stop, keys, parts = rows_of(t, true), {}, {}, {}, {}
     local header = t.header
     while rows:next() do
       if rows.open then return never_closed(t, rows) end
@@ -511,7 +514,6 @@ command("csv_sort", function(view, args)
         if header then
           header = false
         else
-          local parts = {}
           for i, c in ipairs(columns) do
             local value = R.value(rows:cell(c))
             local number = value ~= "" and R.number(value, t.sep)
@@ -551,7 +553,7 @@ command("csv_sort", function(view, args)
     local note = t.header and ", without the header" or ""
     if low > n then return say("already sorted by %s%s", by, note) end
     -- Rows change places. Line breaks, blank lines and comments between them stay.
-    local parts, carets, wanted = {}, view:sel(), {}
+    local pieces, carets, wanted = {}, view:sel(), {}
     for _, c in ipairs(found) do
       wanted[c.first] = wanted[c.first] or {}
       table.insert(wanted[c.first], c)
@@ -568,12 +570,12 @@ command("csv_sort", function(view, args)
         c.new = at + length(t, row:sub(1, cells:from(c.column) + c.offset - 1))
       end
       local gap = i < high and t.text:sub(stop[i], first[i + 1] - 1) or ""
-      parts[#parts + 1] = row
-      parts[#parts + 1] = gap
+      pieces[#pieces + 1] = row
+      pieces[#pieces + 1] = gap
       at = at + length(t, row) + length(t, gap)
       pause(0.8 + 0.2 * i / high)
     end
-    local whole = table.concat(parts)
+    local whole = table.concat(pieces)
     local last = position(stop[high])
     for _, c in ipairs(found) do
       if c.new then carets[c.index] = remex.region(c.new) end
@@ -727,7 +729,8 @@ end)
 
 -- Filter
 
-local function escape(s) return (s:gsub("[&<>]", { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;" })) end
+local entities = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;" }
+local function escape(s) return (s:gsub("[&<>]", entities)) end
 
 -- A function that tells whether a value is wanted.
 local function test_of(query, sep)

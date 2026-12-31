@@ -35,7 +35,9 @@ Rows.__index = Rows
 function M.rows(text, sep, comment, count, strict)
   return setmetatable({
     text = text, sep = sep, comment = comment ~= "" and comment or nil, count = count, strict = strict,
-    any = "[" .. sep .. "\n]", at = 1, quote = 0, cut = 0, cuts = {}, n = 0,
+    -- The first byte tells most rows from comments.
+    mark = comment and byte(comment),
+    at = 1, quote = 0, cut = 0, cuts = {}, n = 0,
   }, Rows)
 end
 
@@ -69,19 +71,21 @@ function Rows:next()
     while true do
       n = n + 1
       local from = at
-      local _, quote = find(text, '^ *"', at)
+      -- Most cells begin with neither of these, and no pattern is needed.
+      local c, _, quote = byte(text, at), nil, nil
+      if c == 34 then quote = at elseif c == 32 then _, quote = find(text, '^ *"', at) end
       if quote then
         from = behind_quotes(text, quote + 1)
         if not from then
           self.open = self.open or quote
           from = self.strict and size + 1 or quote + 1
         end
+        -- Line breaks in quotes belong to the cell.
+        if from > stop then stop = find(text, "\n", from, true) or size + 1 end
       end
-      local cut = find(text, self.any, from) or size + 1
-      if cut > size or byte(text, cut) == 10 then
-        stop = cut
-        break
-      end
+      if self.cut < from then self.cut = find(text, sep, from, true) or size + 1 end
+      local cut = self.cut
+      if cut >= stop then break end
       cuts[n], at = cut, cut + 1
     end
   end
@@ -91,7 +95,7 @@ function Rows:next()
   self.kind = "row"
   if n == 1 and (find(text, "[^ ]", first) or stop) >= stop then
     self.kind = "blank"
-  elseif self.comment and sub(text, first, first + #self.comment - 1) == self.comment then
+  elseif self.mark and byte(text, first) == self.mark and sub(text, first, first + #self.comment - 1) == self.comment then
     -- `# id,name,n` are names, and `#1` may be a value, but `# one, two` is none.
     if n ~= (self.count or n) or n < 3 and find(text, "^%s", first + #self.comment) then self.kind = "comment" end
   end
@@ -136,6 +140,8 @@ end
 
 -- What a cell says, without blanks around it and quotes.
 function M.value(cell)
+  local first = byte(cell)
+  if first ~= 32 and first ~= 34 and byte(cell, -1) ~= 32 then return cell end
   local s = cell:match("^ *(.*)")
   if byte(s, -1) == 32 then s = s:match("^.*[^ ]") or "" end
   if byte(s) ~= 34 then return s end
@@ -147,8 +153,10 @@ end
 -- The number that a value stands for. `1,234` is a thousand and more, unless
 -- the comma cannot be anything but a decimal one.
 function M.number(s, sep)
-  -- The pattern below is slow with many digits.
-  if #s > 100 or find(s, "[^%d.,eE+%%-]") then return nil end
+  -- The patterns are slow with many digits, and most values are words or plain numbers.
+  if #s > 100 or not find(s, "^[-+%d.,]") then return nil end
+  if find(s, "^-?%d+%.?%d*$") then return tonumber(s) end
+  if find(s, "[^%d.,eE+%%-]") then return nil end
   if not find(s, "^[-+]?[%d.,]*%d[%d.,]*[eE]?[-+]?%d*%%?$") then return nil end
   s = s:gsub("%%$", ""):gsub("^%+", "")
   if find(s, ",", 1, true) then

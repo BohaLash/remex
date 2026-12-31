@@ -9,7 +9,7 @@ remex-config.workspace = true
 remex-editor.workspace = true
 remex-raster.workspace = true
 remex-theme.workspace = true
-remex-ui.workspace = true
+remex-ui = { workspace = true, features = ["float"] }
 
 # Libraries of the system, such as FreeType, are opened when the program runs. So
 # it needs nothing of them to be built, and starts where some are missing.

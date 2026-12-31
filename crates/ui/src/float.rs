@@ -11,6 +11,10 @@ use remex_editor::{App, ChoiceDone};
 use remex_theme::{Attrs, Color};
 use std::time::{Duration, Instant};
 
+/// Can there be any? Otherwise what draws them is left out of the program, which
+/// makes that for the Mac smaller.
+const EXIST: bool = cfg!(feature = "float");
+
 const ROW: f32 = 24.0;
 const LINE: f32 = 9.0;
 const PAD: f32 = 5.0;
@@ -333,6 +337,9 @@ impl Ui {
 
     /// The mouse moved over a menu.
     pub(crate) fn menu_mouse(&mut self, at: (f32, f32)) {
+        if !EXIST {
+            return;
+        }
         let target = self.target(at).map(|t| t.1);
         let Some(m) = &mut self.menu else { return };
         match target {
@@ -383,6 +390,9 @@ impl Ui {
     /// A button went down while there is a menu or a question. Returns whether
     /// that was all.
     pub(crate) fn press_float(&mut self, app: &mut App, target: &Option<Target>) -> bool {
+        if !EXIST {
+            return false;
+        }
         match (target, &mut self.menu) {
             (Some(Target::MenuRow(l, i)), Some(m)) => {
                 m.pressed = true;
@@ -409,6 +419,9 @@ impl Ui {
     }
 
     pub(crate) fn release_float(&mut self, app: &mut App, target: Option<Target>, pressed: Option<Target>) {
+        if !EXIST {
+            return;
+        }
         match (target, &mut self.menu) {
             (Some(Target::MenuRow(l, i)), Some(m))
                 if m.has(l, i) && (m.pressed || m.opened.elapsed() > CLICK) =>
@@ -426,6 +439,9 @@ impl Ui {
     }
 
     pub(crate) fn scroll_menu(&mut self, at: (f32, f32), dy: f32) {
+        if !EXIST {
+            return;
+        }
         if let (Some((_, Target::MenuRow(l, _))), Some(m)) = (self.target(at), &mut self.menu)
             && let Some(level) = m.levels.get_mut(l)
         {
@@ -436,6 +452,9 @@ impl Ui {
 }
 
 pub(crate) fn draw(ui: &mut Ui, p: &mut Painter) {
+    if !EXIST {
+        return;
+    }
     if !ui.questions.is_empty() {
         question(ui, p);
     }

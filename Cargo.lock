@@ -649,6 +649,7 @@ dependencies = [
  "remex-syntax",
  "remex-text",
  "remex-theme",
+ "remex-ui",
 ]
 
 [[package]]

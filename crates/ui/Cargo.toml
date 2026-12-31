@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Menus and questions that are drawn in the window.
+float = []
+
 [dependencies]
 remex-config.workspace = true
 remex-editor.workspace = true
@@ -12,4 +16,5 @@ remex-text.workspace = true
 remex-theme.workspace = true
 
 [dev-dependencies]
+remex-ui = { path = ".", features = ["float"] }
 remex-config.workspace = true

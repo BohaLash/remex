@@ -265,13 +265,13 @@ pub const NAMES: &[&str] = &[
     "view_resource",
 ];
 
-/// Commands of plugins may rely on a file that is saved when they go on.
 /// Where something new goes: into a folder, or beside a file.
 fn target_folder(app: &App, w: WindowId, args: &Value) -> Option<PathBuf> {
     let path = target_paths(app, w, args).into_iter().next()?;
     Some(if path.is_dir() { path } else { path.parent()?.to_owned() })
 }
 
+/// Commands of plugins may rely on a file that is saved when they go on.
 fn save(app: &mut App, v: ViewId) {
     if app.is_from_user() {
         app.save_when_ready(v);
@@ -713,10 +713,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
             app.effects.push(Effect::BringToFront(id));
         }
         "about" => {
-            let text = format!(
-                "Remex {}\n\nA small, fast text editor that works like Sublime Text.",
-                env!("CARGO_PKG_VERSION"),
-            );
+            let text = format!("Remex {}\n\nA lightweight, fast text editor.", env!("CARGO_PKG_VERSION"));
             app.effects.push(Effect::Ask(text, vec!["OK".into()], Box::new(|_, _| {})));
         }
         "show_panel" => {

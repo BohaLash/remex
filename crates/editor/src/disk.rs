@@ -18,7 +18,6 @@ fn what_happened(path: &Path) -> &'static str {
 }
 
 impl App {
-    /// The window started or stopped to get the keyboard input.
     /// The tab that was found with ctrl+tab becomes the last one used.
     pub fn control_released(&mut self, window: WindowId) {
         if self.window(window).is_some_and(|w| w.stack_at > 0) {
@@ -26,6 +25,7 @@ impl App {
         }
     }
 
+    /// The window started or stopped to get the keyboard input.
     pub fn window_focused(&mut self, window: WindowId, on: bool) {
         let view = self.window(window).and_then(|w| w.active_view());
         if on {

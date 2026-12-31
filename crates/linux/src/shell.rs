@@ -76,9 +76,9 @@ pub(crate) struct Win {
 const PAUSE: Duration = Duration::from_secs(2);
 /// Height of the title bar, which has the tabs in it.
 const TITLE_BAR: f32 = 34.0;
-/// Clicks that come so close are counted together.
 /// Questions so soon after a command or click are the answer to it.
 const ANSWERS: Duration = Duration::from_millis(1500);
+/// Clicks that come so close are counted together.
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 pub(crate) type Screen = Rc<RefCell<Box<dyn Display>>>;

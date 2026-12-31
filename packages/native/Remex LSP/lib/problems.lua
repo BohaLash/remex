@@ -68,12 +68,15 @@ end
 
 -- The text changed; the server will tell more soon.
 function M.move(view, changes)
-  for _, p in ipairs(known[view:buffer_id()] or {}) do
-    for _, c in ipairs(changes) do
-      local from, to, more = c.region[1], c.region[2], (utf8.len(c.text) or 0) - c.region:size()
+  local list = known[view:buffer_id()]
+  if not list or #list == 0 then return end
+  for _, c in ipairs(changes) do
+    local from, to, more = c.region[1], c.region[2], (utf8.len(c.text) or 0) - c.region:size()
+    for _, p in ipairs(list) do
+      local region = p.region
       for i = 1, 2 do
-        local at = p.region[i]
-        if at >= to and at > from then p.region[i] = at + more elseif at > from then p.region[i] = from end
+        local at = region[i]
+        if at >= to and at > from then region[i] = at + more elseif at > from then region[i] = from end
       end
     end
   end
@@ -100,8 +103,13 @@ end
 local function first_line(message) return message:match("^%s*([^\r\n]*)") end
 
 function M.show_status(view)
-  local caret = view:sel()[1]
-  local p = caret and M.at(view, caret[2])[1]
+  local list, p = known[view:buffer_id()], nil
+  local caret = list and #list > 0 and view:sel()[1]
+  if caret then
+    for _, x in ipairs(list) do
+      if (not p or (x.severity or 1) < (p.severity or 1)) and x.region:contains(caret[2]) then p = x end
+    end
+  end
   local now = p and kind(p).name .. ": " .. first_line(p.message) or ""
   if view:get_status("lsp_problem") ~= now then view:set_status("lsp_problem", now) end
 end

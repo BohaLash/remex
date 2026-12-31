@@ -1,6 +1,6 @@
 {
 	"name": "Remex LSP",
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"description": "Language servers: completions, errors, fixes, definitions, renaming and formatting",
 	"remex": "0.2.0"
 }

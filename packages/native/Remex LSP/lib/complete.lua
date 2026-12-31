@@ -20,6 +20,8 @@ local KINDS = {
 
 local function short(s, most)
   s = tostring(s):gsub("%s+", " ")
+  -- There are at least as many bytes as letters.
+  if #s <= most then return s end
   return utf8.len(s) and utf8.len(s) > most and s:sub(1, utf8.offset(s, most) - 1) .. "…" or s
 end
 
@@ -57,13 +59,12 @@ function M.ask(session, view, prefix, at, answer)
     last = last + 1
     offered[session] = { id = last, items = items, view = view, at = at, prefix = prefix, session = session }
     -- Equal matches are shown in the order of the list.
-    local order = {}
+    local order, keys = {}, {}
     for i, item in ipairs(items) do
-      if type(item.label) == "string" then order[#order + 1] = i end
+      if type(item.label) == "string" then order[#order + 1], keys[i] = i, item.sortText or item.label end
     end
-    local key = function(i) return items[i].sortText or items[i].label end
     table.sort(order, function(a, b)
-      if key(a) ~= key(b) then return key(a) < key(b) end
+      if keys[a] ~= keys[b] then return keys[a] < keys[b] end
       return a < b
     end)
     local list = {}
@@ -120,6 +121,13 @@ function M.describe(contents, show)
 end
 
 function M.forget(session) asked[session] = nil end
+
+-- A tab was closed. There may be thousands of items, so they do not stay.
+function M.closed(view)
+  for session, o in pairs(offered) do
+    if o.view == view then offered[session] = nil end
+  end
+end
 
 -- What the snippets of the editor do not know: a choice becomes its first one.
 local function to_snippet(s)
@@ -188,10 +196,14 @@ end
 
 -- How many characters of a line the units of an encoding are.
 function M.characters(line, units, encoding)
+  if units <= 0 then return 0 end
+  if encoding == "utf-8" then return utf8.len(line, 1, math.min(units, #line)) or 0 end
+  -- Only characters of four bytes are two units.
+  if not line:find("[\xF0-\xF7]") then return math.min(units, utf8.len(line) or 0) end
   local n = 0
   for _, c in utf8.codes(line) do
     if units <= 0 then break end
-    units = units - (encoding == "utf-16" and (c > 0xffff and 2 or 1) or #utf8.char(c))
+    units = units - (c > 0xffff and 2 or 1)
     n = n + 1
   end
   return n

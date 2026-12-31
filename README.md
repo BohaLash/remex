@@ -47,6 +47,9 @@ Security**. Up to macOS 14, a right click on the app and **Open** does the same.
   renaming and more. 22 packages for servers were tried, see
   [Language servers](docs/sublime.md#language-servers).
 - **New plugins are written in Lua**, see [Plugins in Lua](docs/plugins.md).
+- **Has its own packages**, which are optional: [language servers](docs/lsp.md),
+  [Git](docs/git.md), [Markdown preview](docs/markdown.md), [CSV](docs/csv.md),
+  [JSON](docs/json.md) and [rustfmt](docs/rustfmt.md).
 - **Installs packages** from a list, from a link to a Git repository, or from a
   folder or zip file, see [Packages](docs/packages.md).
 - **Edits files of many gigabytes.** They stay on the disk, and only what you

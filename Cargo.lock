@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "remex"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "remex-config",
@@ -372,14 +372,14 @@ dependencies = [
 
 [[package]]
 name = "remex-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "miniz_oxide",
 ]
 
 [[package]]
 name = "remex-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "memchr",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "remex-legacy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "remex-config",
  "remex-editor",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "remex-lua"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "mlua",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "remex-mac"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -435,11 +435,11 @@ dependencies = [
 
 [[package]]
 name = "remex-regex"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "remex-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "remex-config",
  "remex-editor",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "remex-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "remex-config",
  "remex-regex",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "remex-text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "memchr",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "remex-theme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "miniz_oxide",
  "remex-config",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "remex-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "remex-config",
  "remex-editor",

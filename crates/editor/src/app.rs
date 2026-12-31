@@ -750,7 +750,15 @@ impl App {
         args: &Value,
     ) -> bool {
         let post = self.depth == 0;
-        self.run_with(window, view, name, args, true, post)
+        let before = std::mem::replace(&mut self.plugins.may_wait, post);
+        let done = self.run_with(window, view, name, args, true, post);
+        self.plugins.may_wait = before;
+        done
+    }
+
+    /// Did the user give the command that runs now, and not another command?
+    pub(crate) fn is_from_user(&self) -> bool {
+        self.plugins.may_wait && self.depth == 1
     }
 
     /// Runs a command that a plugin gave to a window. Listeners hear of it.

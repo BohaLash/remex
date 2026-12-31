@@ -4,17 +4,21 @@ use crate::HOST;
 use remex_config::Value;
 use remex_editor::api::Callbacks;
 use remex_editor::app::Handle;
-use remex_editor::{App, environment};
+use remex_editor::{App, ViewId, cmd_diff, environment};
+use remex_text::Rope;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::os::fd::OwnedFd;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::rc::Weak;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Input that a program did not read yet. More than this is refused.
 const WAITING: usize = 64 << 20;
+/// How much of a text is read at once for a program.
+const PART: usize = 1 << 20;
 /// How long a program has to end by itself when it is stopped.
 const GRACE: Duration = Duration::from_secs(1);
 
@@ -146,35 +150,170 @@ impl Shared {
     }
 }
 
+/// Starts a program in a group of its own, together with those that it starts.
+/// Nothing if it was stopped by then.
+fn launch(mut c: Command, shared: &Shared) -> Option<std::io::Result<Child>> {
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    {
+        let mut state = shared.lock();
+        if state.stopped {
+            return None;
+        }
+        state.group = STARTING;
+    }
+    // Without the lock, as it takes a moment.
+    let child = c.spawn();
+    let mut state = shared.lock();
+    state.group = child.as_ref().map_or(0, |c| c.id() as i32);
+    state.open = 2;
+    if state.stopped {
+        state.signal(libc::SIGTERM);
+    }
+    Some(child)
+}
+
+/// Waits for the end of a program, and ends all that it started.
+fn ended(child: &mut Child, shared: &Shared) -> Option<i32> {
+    // It keeps its number until the others of its group are gone.
+    let pid = child.id();
+    // SAFETY: waits for our own child; the struct is only written to.
+    unsafe {
+        let mut info = std::mem::zeroed();
+        while libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) == -1
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {}
+    }
+    let mut state = shared.lock();
+    state.signal(libc::SIGKILL);
+    state.group = 0;
+    child.wait().ok()?.code()
+}
+
+pub type Edits = Vec<(Range<usize>, Vec<u8>)>;
+
+/// What a program made of a text.
+#[derive(Default)]
+pub struct Piped {
+    pub code: Option<i32>,
+    pub error: Vec<u8>,
+    /// Why it was stopped.
+    pub why: Option<&'static str>,
+    pub changes: Edits,
+}
+
+/// The text that a program was given.
+#[derive(Clone, Copy)]
+pub struct Source {
+    pub view: ViewId,
+    pub count: u64,
+}
+
+impl Source {
+    pub fn is_same(&self, app: &App) -> bool {
+        app.views.contains_key(&self.view) && app.buffer(self.view).change_count == self.count
+    }
+}
+
+fn piped(app: &mut App, id: i64, source: Source, result: Piped) {
+    if let Some(host) = HOST.with_borrow(Weak::upgrade) {
+        host.piped(app, id, source, result);
+    }
+}
+
+/// Stops the program once nobody can use its result any more.
+fn watch(app: &mut App, id: i64, source: Source, end: Option<Instant>) {
+    let pause = Duration::from_millis(100);
+    let pause = end.map_or(pause, |e| pause.min(e.saturating_duration_since(Instant::now())));
+    app.after(pause, move |app| {
+        let is_late = end.is_some_and(|e| Instant::now() >= e);
+        let why = if is_late { Some("late") } else { Some("changed").filter(|_| !source.is_same(app)) };
+        if why.is_some() {
+            piped(app, id, source, Piped { why, ..Piped::default() });
+        } else if HOST.with_borrow(Weak::upgrade).is_some_and(|h| h.has_process(id)) {
+            watch(app, id, source, end);
+        }
+    });
+}
+
+/// The output of a program as the text has it: files that stay on the disk keep
+/// their line endings and the mark at the start.
+fn like(old: &Rope, mut new: Vec<u8>) -> Vec<u8> {
+    const BOM: &[u8] = "\u{FEFF}".as_bytes();
+    let breaks = old.find_byte(b'\n', 0).is_some_and(|i| i > 0 && old.bytes(i - 1..i) == b"\r");
+    if breaks || new.contains(&b'\r') {
+        let mut out = Vec::with_capacity(new.len() + new.len() / 16);
+        for line in new.split_inclusive(|b| *b == b'\n') {
+            match line.strip_suffix(b"\r\n").or(line.strip_suffix(b"\n")) {
+                Some(text) => {
+                    out.extend(text);
+                    out.extend(if breaks { &b"\r\n"[..] } else { b"\n" });
+                }
+                None => out.extend(line),
+            }
+        }
+        new = out;
+    }
+    if old.bytes(0..BOM.len().min(old.len())) == BOM && !new.starts_with(BOM) {
+        new.splice(0..0, BOM.iter().copied());
+    }
+    new
+}
+
 /// A program that runs until it ends or this is dropped.
 pub struct Process(Arc<Shared>);
 
 impl Process {
+    /// Sends the text of a view through a program. All of it happens on other
+    /// threads, and a file that stays on the disk is read from there.
+    pub fn pipe(app: &mut App, view: ViewId, what: &Value, options: &Value, id: i64) -> Process {
+        let c = command(app, what, options);
+        let (rope, source) = (app.rope(view), Source { view, count: app.buffer(view).change_count });
+        let limit = options.get("limit").and_then(Value::as_f64);
+        let end = limit.map(|ms| Instant::now() + Duration::from_millis(ms.clamp(0.0, 1e9) as u64));
+        watch(app, id, source, end);
+        let handle = app.handle();
+        let shared = Arc::<Shared>::default();
+        let process = Process(shared.clone());
+        std::thread::spawn(move || {
+            let mut result = Piped::default();
+            match launch(c(), &shared) {
+                None => return,
+                Some(Err(e)) => result.error = e.to_string().into_bytes(),
+                Some(Ok(mut child)) => {
+                    let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+                    let (out, error) = std::thread::scope(|s| {
+                        s.spawn(|| {
+                            let Some(mut pipe) = stdin else { return };
+                            let parts = (0..rope.len()).step_by(PART);
+                            let mut parts = parts.map(|at| rope.bytes(at..(at + PART).min(rope.len())));
+                            parts.all(|part| pipe.write_all(&part).is_ok());
+                        });
+                        let err = s.spawn(move || read(err));
+                        (read(out), err.join().unwrap_or_default())
+                    });
+                    (result.code, result.error) = (ended(&mut child, &shared), error);
+                    if shared.lock().stopped {
+                        return;
+                    }
+                    if std::str::from_utf8(&out).is_err() {
+                        (result.code, result.error) = (None, b"the result is no text".to_vec());
+                    } else if result.code == Some(0) {
+                        result.changes = cmd_diff::edits(&rope, like(&rope, out));
+                    }
+                }
+            }
+            handle.post(move |app| piped(app, id, source, result));
+        });
+        process
+    }
+
     pub fn start(app: &App, what: &Value, options: &Value, id: i64) -> Process {
         let c = command(app, what, options);
         let handle = app.handle();
         let shared = Arc::<Shared>::default();
         let process = Process(shared.clone());
         std::thread::spawn(move || {
-            let mut c = c();
-            // Together with programs that it starts.
-            std::os::unix::process::CommandExt::process_group(&mut c, 0);
-            {
-                let mut state = shared.lock();
-                if state.stopped {
-                    return;
-                }
-                state.group = STARTING;
-            }
-            // Without the lock, as it takes a moment.
-            let child = c.spawn();
-            let mut state = shared.lock();
-            state.group = child.as_ref().map_or(0, |c| c.id() as i32);
-            state.open = 2;
-            if state.stopped {
-                state.signal(libc::SIGTERM);
-            }
-            drop(state);
+            let Some(child) = launch(c(), &shared) else { return };
             let mut child = match child {
                 Ok(child) => child,
                 Err(e) => return tell(&handle, &shared, id, EXIT, e.to_string().into_bytes(), None),
@@ -187,29 +326,14 @@ impl Process {
                 let (pipe, handle, shared) = (file(pipe), handle.clone(), shared.clone());
                 std::thread::spawn(move || follow(pipe, &handle, &shared, id, kind));
             }
-            // It keeps its number until the others of its group are gone.
-            let pid = child.id();
-            // SAFETY: waits for our own child; the struct is only written to.
-            unsafe {
-                let mut info = std::mem::zeroed();
-                while libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) == -1
-                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                {
-                }
-            }
-            let status = {
-                let mut state = shared.lock();
-                state.signal(libc::SIGKILL);
-                state.group = 0;
-                child.wait()
-            };
+            let code = ended(&mut child, &shared);
             // What it wrote comes first, unless somebody else keeps the pipe.
             let (mut state, begin) = (shared.lock(), Instant::now());
             while state.open > 0 && !state.stopped && begin.elapsed() < GRACE {
                 state = shared.1.wait_timeout(state, GRACE).unwrap().0;
             }
             drop(state);
-            tell(&handle, &shared, id, EXIT, vec![], status.ok().and_then(|s| s.code()));
+            tell(&handle, &shared, id, EXIT, vec![], code);
         });
         process
     }

@@ -250,6 +250,20 @@ fn app_call(app: &mut App, back: &Rc<dyn Callbacks>, method: &str, a: &Args) -> 
             Ok(()) => Value::Null,
             Err(e) => e.as_str().into(),
         },
+        // The number of a save, which waits from now on, but not longer than this.
+        "hold_save" => {
+            let v = ViewId(a.int(0, 0) as u64);
+            let limit = Duration::from_millis(a.int(1, 1000).clamp(0, 60_000) as u64);
+            if !app.views.contains_key(&v) {
+                return Ok(Value::Null);
+            }
+            app.hold_save(v, limit).map(|n| n as i64).into()
+        }
+        "is_save_held" => app.is_save_held(a.int(0, 0) as u64).into(),
+        "finish_save" => {
+            app.finish_save(a.int(0, 0) as u64);
+            Value::Null
+        }
         // What an item of the list of completions inserts, and HTML about it.
         "describe_completion" => {
             crate::complete::describe(app, a.str(0)?, a.text(1));

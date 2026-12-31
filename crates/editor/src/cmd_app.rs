@@ -90,6 +90,9 @@ fn save_macro(app: &mut App) {
 impl App {
     /// Quits. With hot exit unsaved text is kept, otherwise it asks.
     pub fn quit(&mut self) {
+        for id in self.plugins.saves.keys().copied().collect::<Vec<_>>() {
+            self.release_save(id);
+        }
         let hot =
             self.prefs.global().get("hot_exit").is_none_or(|v| v.truthy() && v.as_str() != Some("disabled"));
         if hot {

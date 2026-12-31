@@ -53,6 +53,12 @@ scope at the first cursor has to match (text commands only).
   other units, `utf16` and `utf8`. Each counts in the text that the ones before it
   left. A small file that another program changed is `modified`, while a large
   one gets another `load`, which has no changes.
+- `pre_save(view, wait)`: to do something slow before the file is saved, such as
+  formatting it, call `wait(ms)`. It returns a function that saves, which you have to
+  call later, and one that tells whether the file still waits. Ask that before you
+  change the text: after `ms` milliseconds, 1000 if left out, or if the user closes
+  the tab, the file is saved anyway. Several plugins can wait. `wait` is `nil` if
+  nobody can, as when a plugin or a build saves the file.
 - `post_command(view, name, args)` after a command that the user ran. `view` is
   `nil` if there was none.
 - With a window: `new_window`, `pre_close_window`.
@@ -99,6 +105,13 @@ The methods of views and windows have the names of the API of Sublime Text:
   as when a program has answered, it is still undone in one step. Unlike `insert`
   and `replace`, it never turns tabs into spaces. It returns `false` if the text is
   read-only.
+- `view:pipe(command, { cwd, env, limit }, f)` sends the text through a program, such as
+  a formatter, and never makes the editor wait, however large the file is. `f` gets
+  `{code, stderr, stopped, places, apply}`. Call `apply()` there to change the text: only
+  what differs is replaced, at so many `places`, so that cursors, folds and marks stay.
+  It returns `false` if that is not possible. `stopped` is `"changed"` if someone changed
+  the text meanwhile, and `"late"` if it took more than `limit` milliseconds. `pipe`
+  returns a function that stops the program.
 - `view:settings()` has `get`, `set`, `has`, `erase` and `all`.
 - `view:changes()` lists the changes that the gutter shows: `region` has the
   lines, and is empty where some were deleted. `old` is the text from before.

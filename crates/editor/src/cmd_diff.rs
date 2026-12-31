@@ -247,6 +247,141 @@ fn parts(old: &Rope, new: &Rope, h: &Hunk) -> (Vec<Range<usize>>, Vec<Range<usiz
     (changed(&x, &wx, i, a.start), changed(&y, &wy, j, b.start))
 }
 
+/// The most pairs of words that are compared for [`edits`].
+const PAIRS: usize = 1 << 26;
+/// If more differs than this, words are not compared, and lines that are close
+/// together are one change, so that there are not many more changes than `PIECES`.
+const BY_WORDS: usize = 1 << 20;
+const PIECES: usize = 20_000;
+
+/// Small changes that make the new text out of the old one. Lines that only differ
+/// in blanks are the same line, so that carets stay when code is formatted. This can
+/// take seconds for large texts, so it is meant for other threads.
+pub fn edits(old: &Rope, new: Vec<u8>) -> Vec<(Range<usize>, Vec<u8>)> {
+    let new = Rope::from_vec(new);
+    let (a, b) = differing(old, &new);
+    let y = new.bytes(b);
+    let x = old.bytes(a.clone());
+    let (lx, ly) = (lines(&x), lines(&y));
+    let hashes = |text: &[u8], lines: &[Range<usize>]| -> Vec<u64> {
+        let hash = |l: &Range<usize>| {
+            let mut h = DefaultHasher::new();
+            text[l.clone()].iter().filter(|b| !b.is_ascii_whitespace()).for_each(|b| h.write_u8(*b));
+            h.finish()
+        };
+        lines.iter().map(hash).collect()
+    };
+    let mut hunks = vec![];
+    compare(&hashes(&x, &lx), &hashes(&y, &ly), 0, 0, &mut hunks);
+    hunks.push(Hunk { old: lx.len()..lx.len(), new: ly.len()..ly.len() });
+
+    let by_words = x.len().max(y.len()) <= BY_WORDS;
+    let least = if by_words { 0 } else { x.len().max(y.len()) / PIECES };
+    let mut out: Vec<(Range<usize>, Vec<u8>)> = vec![];
+    let mut add = |from: Range<usize>, to: &[u8]| match out.last_mut() {
+        _ if from.is_empty() && to.is_empty() => {}
+        Some((r, text)) if by_words && r.end == from.start || from.end - r.start <= least => {
+            text.extend(&x[r.end..from.start]);
+            r.end = from.end;
+            text.extend(to);
+        }
+        _ => out.push((from, to.to_vec())),
+    };
+    let mut left = PAIRS;
+    let mut part = |p: Range<usize>, q: Range<usize>| {
+        let (s, t) = (&x[p.clone()], &y[q]);
+        if s == t {
+            return;
+        }
+        if !by_words {
+            return add(p, t);
+        }
+        let (ws, wt) = (words(s), words(t));
+        let pairs = ws.len() * wt.len();
+        if pairs > left {
+            return add(p, t);
+        }
+        left -= pairs;
+        let pick =
+            |text, words: &[Range<usize>]| words.iter().map(|r| &<[u8]>::as_ref(text)[r.clone()]).collect();
+        let (vs, vt): (Vec<&[u8]>, Vec<&[u8]>) = (pick(s, &ws), pick(t, &wt));
+        let (mut i, mut j) = (0, 0);
+        for (k, l) in common(&vs, &vt) {
+            add(p.start + i..p.start + ws[k].start, &t[j..wt[l].start]);
+            (i, j) = (ws[k].end, wt[l].end);
+        }
+        add(p.start + i..p.end, &t[j..]);
+    };
+    let span = |lines: &[Range<usize>], r: &Range<usize>, len| {
+        let at = |i: usize| lines.get(i).map_or(len, |l| l.start);
+        at(r.start)..at(r.end)
+    };
+    let (mut i, mut j) = (0, 0);
+    for h in hunks {
+        for (p, q) in lx[i..h.old.start].iter().zip(&ly[j..h.new.start]) {
+            part(p.clone(), q.clone());
+        }
+        part(span(&lx, &h.old, x.len()), span(&ly, &h.new, y.len()));
+        (i, j) = (h.old.end, h.new.end);
+    }
+    out.iter_mut().for_each(|(r, _)| *r = r.start + a.start..r.end + a.start);
+    out
+}
+
+/// Where a place in the old text is after [`edits`]. Large changes are looked at
+/// more closely there, if `old` is given.
+fn moved(list: &[(Range<usize>, Vec<u8>)], at: usize, old: Option<&Rope>) -> usize {
+    // How much longer the text before is, in two sums.
+    let (mut more, mut less) = (0, 0);
+    for (r, text) in list {
+        // A new line goes behind the end of this one.
+        if at <= r.start && (!r.is_empty() || at < r.start || text.starts_with(b"\n")) {
+            break;
+        }
+        if at < r.end {
+            let inside = match old {
+                Some(old) if r.len().max(text.len()) <= PARTS => {
+                    let part = Rope::from_vec(old.bytes(r.clone()));
+                    moved(&edits(&part, text.clone()), at - r.start, None)
+                }
+                _ => 0,
+            };
+            return r.start + more - less + inside;
+        }
+        more += text.len();
+        less += r.len();
+    }
+    at + more - less
+}
+
+/// Makes these changes, as one step for undo. Carets stay at their words.
+pub fn replace(app: &mut App, v: ViewId, list: &[(Range<usize>, Vec<u8>)]) -> bool {
+    if app.buffer(v).read_only {
+        return false;
+    }
+    if list.is_empty() {
+        return true;
+    }
+    let old = app.rope(v);
+    let to = |at| moved(list, at, Some(&old));
+    let after = app.view(v).selection.clone().map(|r| Region::new(to(r.a), to(r.b)));
+    app.step(v, "", &Value::Null, |app| {
+        app.edit_all(v, list);
+        app.set_selection(v, after);
+        true
+    })
+}
+
+/// Lines with their breaks.
+fn lines(text: &[u8]) -> Vec<Range<usize>> {
+    let mut at = 0;
+    let line = |l: &[u8]| {
+        at += l.len();
+        at - l.len()..at
+    };
+    text.split_inclusive(|b| *b == b'\n').map(line).collect()
+}
+
 /// Words, blanks, and single other characters.
 fn words(text: &[u8]) -> Vec<Range<usize>> {
     let kind = |b: u8| match b {
@@ -373,6 +508,58 @@ pub fn highlighter(app: &mut App, v: ViewId) -> Option<&mut Highlighter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn applied(old: &str, new: &str) -> Vec<(Range<usize>, Vec<u8>)> {
+        let list = edits(&Rope::from_vec(old.into()), new.into());
+        let mut text = old.as_bytes().to_vec();
+        assert!(list.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        for (r, t) in list.iter().rev() {
+            assert!(old.is_char_boundary(r.start) && old.is_char_boundary(r.end));
+            text.splice(r.clone(), t.iter().copied());
+        }
+        assert_eq!(String::from_utf8(text).unwrap(), new, "from {old:?}");
+        list
+    }
+
+    #[test]
+    fn edits_make_the_new_text() {
+        let mut seed = 7u64;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let pieces =
+            ["a", "é", "𝒳y", " ", "  ", "\t", "\n", "\n", "\n\n", "{", "}", "x = 1;", "end\n", "\u{a0}"];
+        for _ in 0..3000 {
+            let mut old: Vec<&str> = (0..random(40)).map(|_| pieces[random(pieces.len())]).collect();
+            let before = old.concat();
+            for _ in 0..random(8) {
+                let at = random(old.len() + 1);
+                match random(3) {
+                    0 if at < old.len() => drop(old.remove(at)),
+                    1 if at < old.len() => old[at] = pieces[random(pieces.len())],
+                    _ => old.insert(at, pieces[random(pieces.len())]),
+                }
+            }
+            applied(&before, &old.concat());
+            assert_eq!(applied(&before, &before), []);
+        }
+        // Another indentation in each line of a long text leaves the words alone.
+        let old: String = (0..5000).map(|i| format!("  let x{} = {{ f({i}) }};\n", i % 7)).collect();
+        let list = applied(&old, &old.replace("  let", "    let"));
+        assert_eq!(list.len(), 5000);
+        assert!(list.iter().all(|(r, t)| r.len() <= 2 && t.iter().all(|b| *b == b' ')));
+        // There are fewer changes in very long ones, but carets still find their words.
+        let old: String = (0..60_000).map(|i| format!("  let x{i} = {{ f({i}) }};\n")).collect();
+        let new = old.replace("  let", "    let");
+        let list = applied(&old, &new);
+        assert!((1000..=PIECES * 2).contains(&list.len()), "{}", list.len());
+        let rope = Rope::from_vec(old.clone().into());
+        for i in (0..60_000).step_by(997) {
+            let place = |t: &str| t.find(&format!("f({i})")).unwrap();
+            assert_eq!(moved(&list, place(&old), Some(&rope)), place(&new));
+        }
+    }
 
     #[test]
     fn finds_the_same_as_a_comparison_of_everything() {

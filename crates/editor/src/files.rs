@@ -1,8 +1,8 @@
 //! Opening, saving and closing files.
 
 use crate::app::{App, Effect, FileDialog};
-use crate::buffer::{Huge, Saved, Saving};
-use crate::plugin::Event;
+use crate::buffer::{BufferId, Huge, Saved, Saving};
+use crate::plugin::{Event, HeldSave};
 use crate::region::{Region, Selection};
 use crate::sidebar::{Filters, Folder};
 use crate::view::ViewId;
@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// Files from this size on stay on disk while they are edited.
 const HUGE: u64 = 128 << 20;
@@ -498,7 +499,87 @@ impl App {
             then(self, false);
             return false;
         }
+        // What plugins still do is too late for this one.
+        let id = self.buffer(view).id;
+        self.plugins.saves.remove(&id);
         self.emit(Event::PreSave(view));
+        self.write(view, path, then)
+    }
+
+    /// Saves a file for the user, who does not mind if plugins need a moment before
+    /// that. They get it with [`App::hold_save`].
+    pub fn save_when_ready(&mut self, view: ViewId) {
+        let b = self.buffer(view);
+        let id = b.id;
+        if b.file.is_none() || b.saving.is_some() {
+            self.save(view);
+            return;
+        }
+        if self.plugins.saves.contains_key(&id) {
+            return;
+        }
+        self.plugins.saves.insert(id, HeldSave { view, asking: true, by: vec![] });
+        self.emit(Event::PreSave(view));
+        if let Some(s) = self.plugins.saves.get_mut(&id) {
+            s.asking = false;
+            if s.by.is_empty() {
+                self.release_save(id);
+            }
+        }
+    }
+
+    /// Can plugins hold back the save that they are told of?
+    pub fn can_hold_save(&self, view: ViewId) -> bool {
+        self.plugins.saves.get(&self.buffer(view).id).is_some_and(|s| s.asking)
+    }
+
+    /// The file is not saved before [`App::finish_save`], or until this much time has
+    /// passed. Nothing if it does not wait.
+    pub fn hold_save(&mut self, view: ViewId, limit: Duration) -> Option<u64> {
+        if !self.can_hold_save(view) {
+            return None;
+        }
+        let (id, hold) = (self.buffer(view).id, self.next_id());
+        self.plugins.saves.get_mut(&id)?.by.push(hold);
+        self.after(limit, move |app| {
+            if app.is_save_held(hold) {
+                app.finish_save(hold);
+                if app.buffers.get(&id).is_some_and(|b| !b.is_dirty())
+                    && let Some(v) = app.views_of(id).first().copied()
+                {
+                    let text = format!("Saved {}, but a plugin took too long", app.buffer(v).display_name());
+                    app.status(app.window_of(v), &text);
+                }
+            }
+        });
+        Some(hold)
+    }
+
+    /// Does the file still wait for this plugin?
+    pub fn is_save_held(&self, hold: u64) -> bool {
+        self.plugins.saves.values().any(|s| s.by.contains(&hold))
+    }
+
+    pub fn finish_save(&mut self, hold: u64) {
+        let Some((id, s)) = self.plugins.saves.iter_mut().find(|(_, s)| s.by.contains(&hold)) else { return };
+        s.by.retain(|h| *h != hold);
+        if s.by.is_empty() && !s.asking {
+            let id = *id;
+            self.release_save(id);
+        }
+    }
+
+    /// Saves a file at once that waits for plugins. Returns whether there was one.
+    pub fn release_save(&mut self, id: BufferId) -> bool {
+        let Some(s) = self.plugins.saves.remove(&id) else { return false };
+        let view = Some(s.view).filter(|v| self.views.get(v).is_some_and(|v| v.buffer == id));
+        let Some(view) = view.or_else(|| self.views_of(id).first().copied()) else { return false };
+        let Some(path) = self.buffer(view).file.clone() else { return false };
+        self.write(view, path, Box::new(|_, _| {}));
+        true
+    }
+
+    fn write(&mut self, view: ViewId, path: PathBuf, then: Saved) -> bool {
         self.clean_up(view);
         let b = self.buffer(view);
         if b.huge.is_some() {
@@ -830,6 +911,10 @@ impl App {
                 continue;
             }
             let last = self.views_of(self.buffer(view).id).len() == 1;
+            if last {
+                // Someone who saves and closes at once is not to be asked about it.
+                self.release_save(self.buffer(view).id);
+            }
             if last && let Some(s) = &mut self.buffer_mut(view).saving {
                 // Wait for the file, then look again.
                 s.then.push(Box::new(move |app, ok| {
@@ -884,6 +969,9 @@ impl App {
     pub fn close_view(&mut self, view: ViewId) {
         if !self.views.contains_key(&view) {
             return;
+        }
+        if self.views_of(self.buffer(view).id).len() == 1 {
+            self.release_save(self.buffer(view).id);
         }
         self.emit(Event::PreClose(view));
         let to_right = !self.view(view).settings.bool("select_previous_tab_on_close", false);

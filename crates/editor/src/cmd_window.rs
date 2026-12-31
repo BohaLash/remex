@@ -265,6 +265,15 @@ pub const NAMES: &[&str] = &[
     "view_resource",
 ];
 
+/// Commands of plugins may rely on a file that is saved when they go on.
+fn save(app: &mut App, v: ViewId) {
+    if app.is_from_user() {
+        app.save_when_ready(v);
+    } else {
+        app.save(v);
+    }
+}
+
 pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: &Value) -> bool {
     let Some(window) = app.window(w) else { return false };
     let active = window.active_view();
@@ -445,7 +454,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         }
         "save" => {
             if let Some(v) = text {
-                app.save(v);
+                save(app, v);
             }
         }
         "prompt_save_as" => {
@@ -456,7 +465,7 @@ pub fn run(app: &mut App, w: WindowId, _view: Option<ViewId>, name: &str, args: 
         "save_all" => {
             for v in app.window(w).expect("checked above").tabs().collect::<Vec<_>>() {
                 if app.buffer(v).is_dirty() && !app.buffer(v).scratch {
-                    app.save(v);
+                    save(app, v);
                 }
             }
         }

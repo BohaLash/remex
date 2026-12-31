@@ -1,6 +1,7 @@
 //! How plugins take part, whatever language they are written in.
 
 use crate::app::App;
+use crate::buffer::BufferId;
 use crate::keymap::Condition;
 use crate::view::ViewId;
 use crate::window::WindowId;
@@ -15,6 +16,7 @@ pub enum Event {
     Load(ViewId),
     Activated(ViewId),
     Deactivated(ViewId),
+    /// A plugin may hold this back with [`App::hold_save`] if the user asked for it.
     PreSave(ViewId),
     PostSave(ViewId),
     PreClose(ViewId),
@@ -128,6 +130,15 @@ pub struct Rename {
     pub held: bool,
 }
 
+/// A file that is saved once plugins have done what they want to do before.
+pub struct HeldSave {
+    pub view: ViewId,
+    /// Plugins are still being told.
+    pub asking: bool,
+    /// Those that are not ready.
+    pub by: Vec<u64>,
+}
+
 #[derive(Default)]
 pub struct Plugins {
     pub hosts: Vec<Rc<dyn PluginHost>>,
@@ -139,6 +150,10 @@ pub struct Plugins {
     pub wants_files: bool,
     /// Renames by the user that have begun, and whether a plugin holds them back.
     pub renames: HashMap<u64, Rename>,
+    /// Saves that the user asked for, and that wait for plugins.
+    pub saves: HashMap<BufferId, HeldSave>,
+    /// The command that runs came from the user, so it may take a while.
+    pub may_wait: bool,
     /// What changed, during [`Event::Modified`].
     pub changes: Rc<Vec<Value>>,
 }

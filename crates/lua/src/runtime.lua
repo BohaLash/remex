@@ -283,6 +283,21 @@ function Window:show_input_panel(caption, text, on_done, on_change, on_cancel)
   end))
 end
 
+-- Sends the text through a program without blocking the editor. Options: cwd, env,
+-- limit in milliseconds. `result.apply()` changes what differs. Returns a function
+-- that stops it.
+function View:pipe(command, o, f)
+  local id = once(function(result)
+    result.apply = function() return host.apply(nil, nil, 0) end
+    f(result)
+  end)
+  host.pipe(command, { view = self.id, cwd = o.cwd, env = o.env, limit = o.limit }, id)
+  return function()
+    callbacks[id] = nil
+    host.stop(nil, nil, id)
+  end
+end
+
 -- Settings files
 
 local Settings = {}
@@ -465,6 +480,14 @@ function host.event(event, target, a, b)
     end
     for _, l in ipairs(all) do guarded(l.plugin, l.f, a[1], a[2], wait) end
     return
+  elseif event == "pre_save" then
+    -- Plugins only get this if the file can wait.
+    local id = target
+    a = a and function(limit)
+      local hold = call("app.hold_save", id, limit and math.ceil(limit))
+      return function() call("app.finish_save", hold) end,
+        function() return hold ~= nil and call("app.is_save_held", hold) end
+    end or nil
   elseif event == "completion_selected" then
     local contents = a
     b = function(html) call("app.describe_completion", contents, html) end

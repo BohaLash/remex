@@ -40,6 +40,8 @@ pub struct Host {
     since: Cell<Option<Instant>>,
     /// Running programs by the number of their callback.
     processes: RefCell<Vec<(i64, Process)>>,
+    /// The changes that a plugin hears of right now.
+    piped: Cell<Option<(process::Source, process::Edits)>>,
     me: Weak<Host>,
 }
 
@@ -51,6 +53,7 @@ pub fn install(app: &mut App) {
         app: Cell::new(None),
         since: Cell::new(None),
         processes: RefCell::default(),
+        piped: Cell::default(),
         me: me.clone(),
     });
     HOST.set(Rc::downgrade(&host));
@@ -150,7 +153,7 @@ impl Host {
             bytes.map(|b| lua.create_string(b)).transpose()
         })?;
         own.set("encoded", encoded)?;
-        for name in ["spawn", "start", "find_program", "write", "stop"] {
+        for name in ["spawn", "start", "pipe", "apply", "find_program", "write", "stop"] {
             let me = self.me.clone();
             let f = move |_: &Lua, (a, b, id): (LuaValue, LuaValue, i64)| host(&me)?.program(name, a, b, id);
             own.set(name, lua.create_function(f)?)?;
@@ -211,6 +214,12 @@ impl Host {
         let at = self.processes.borrow().iter().position(|p| p.0 == id);
         match (what, at) {
             ("write", None) | ("stop", None) => return Ok(false),
+            ("apply", _) => {
+                let Some((source, changes)) = self.piped.take() else { return Ok(false) };
+                return self.with(|app| {
+                    source.is_same(app) && remex_editor::cmd_diff::replace(app, source.view, &changes)
+                });
+            }
             ("stop", Some(at)) => {
                 self.processes.borrow_mut().remove(at);
                 return Ok(true);
@@ -232,6 +241,13 @@ impl Host {
         self.with(|app| match what {
             "spawn" => process::spawn(app, &a, &b, input, id),
             "start" => self.processes.borrow_mut().push((id, Process::start(app, &a, &b, id))),
+            "pipe" => {
+                let view = ViewId(b.get("view").and_then(Value::as_f64).unwrap_or(0.0) as u64);
+                if app.views.contains_key(&view) {
+                    let process = Process::pipe(app, view, &a, &b, id);
+                    self.processes.borrow_mut().push((id, process));
+                }
+            }
             _ => process::find(app, &a, &b, id),
         })?;
         Ok(true)
@@ -248,6 +264,33 @@ impl Host {
         };
         if let Ok(result) = table(self.lua(app)) {
             self.run::<()>(app, "callback", (id, result));
+        }
+    }
+
+    fn has_process(&self, id: i64) -> bool {
+        self.processes.borrow().iter().any(|p| p.0 == id)
+    }
+
+    /// A program is done with a text, or was stopped.
+    fn piped(&self, app: &mut App, id: i64, source: process::Source, mut result: process::Piped) {
+        let Some(at) = self.processes.borrow().iter().position(|p| p.0 == id) else { return };
+        // This also ends it if it still runs.
+        self.processes.borrow_mut().remove(at);
+        if !source.is_same(app) {
+            result.why = Some("changed");
+        }
+        let table = |lua: &Lua| {
+            let t = lua.create_table()?;
+            t.set("code", result.code)?;
+            t.set("stderr", lua.create_string(&result.error)?)?;
+            t.set("stopped", result.why)?;
+            t.set("places", result.changes.len())?;
+            Ok::<_, mlua::Error>(t)
+        };
+        if let Ok(t) = table(self.lua(app)) {
+            self.piped.set(Some((source, result.changes)));
+            self.run::<()>(app, "callback", (id, t));
+            self.piped.set(None);
         }
     }
 
@@ -335,6 +378,7 @@ impl PluginHost for Host {
                 let paths = [old, new].map(|p| Value::from(p.to_string_lossy().as_ref()));
                 (self.args(&Value::Array(paths.to_vec())), LuaValue::Integer(*id as i64))
             }
+            Event::PreSave(v) => (LuaValue::Boolean(app.can_hold_save(*v)), LuaValue::Nil),
             Event::CompletionSelected(_, contents) => (self.args(&contents.as_str().into()), LuaValue::Nil),
             Event::Modified(_) => (self.args(&Value::Array((*app.plugins.changes).clone())), LuaValue::Nil),
             _ => (LuaValue::Nil, LuaValue::Nil),

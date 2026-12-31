@@ -78,6 +78,8 @@ desktop's portal for file dialogs and dark mode. More is in
 
 ## Numbers
 
+### macOS
+
 | | Remex | Sublime Text | Zed | Lapce | VS Code |
 |---|--:|--:|--:|--:|--:|
 | Version | | 4215 | 1.33.0 | 0.4.6 | 1.151.1 |
@@ -190,8 +192,29 @@ Measured earlier, without Lapce and VS Code:
 `cargo run --release -p remex-mac --example startup -- PROGRAM FILE` measures
 launch time and memory of any editor.
 
+### Linux
+
+| | Window after | Memory | Memory, screen with scale 2 |
+|---|--:|--:|--:|
+| An empty window | | 10 MB | 14 MB |
+| A source file with 800 lines | 22 ms | 16 MB | 28 MB |
+| A Rust file with 57,000 lines | | 24 MB | 37 MB |
+| A log of 200 MB | 30 ms | | |
+| A log of 1 GB | 33 ms | 17 MB | 29 MB |
+
+A letter takes about 2 ms of processor time and a step of the wheel 1.4 ms, with all
+of the drawing.
+
+Measured on December 31, 2026, on a virtual server with a Xeon at 2.1 GHz, 4 cores and
+no graphics chip, in a window of 1100 × 760 points under Sway. These are not to be
+compared with those of the Mac above, as another computer and another way of
+measuring were used. The times are medians of 15 starts, from the launch until the
+first picture is given to the desktop, with files already in the cache of the system.
+The memory is the proportional share (PSS), in which what the desktop uses as well,
+such as the pictures, counts only in part; without such sharing it is 19 to 57 MB.
+
 \* For any single processor architecture: 4.7 MB for Apple silicon and 4.8 MB for
-Intel. A build for several architectures contains the program once for each, so
+Intel; 4.96 MB on Linux for x86_64 and 4.6 MB for ARM, as downloads 2.3 to 2.9 MB. A build for several architectures contains the program once for each, so
 it can exceed that: the one for both kinds of Mac takes 8.6 MB, and 4.7 MB as a
 download.
 
